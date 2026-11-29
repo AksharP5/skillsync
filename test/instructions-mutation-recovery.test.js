@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -26,10 +26,11 @@ test('a failed managed link replacement keeps the old instructions readable unti
   const { options, destination } = await fixture(t);
   const next = globalInstructionsVaultPath(options.vaultPath, 'next');
   await writeFile(next, '# Next\n');
+  const canonicalNext = await realpath(next);
   const selectNext = () => selectGlobalInstructionsProfile({ ...options, profile: 'next' });
   const originalSymlink = fs.symlink;
   const mock = t.mock.method(fs, 'symlink', async (target, link, ...args) => {
-    if (path.resolve(path.dirname(link), target) === next) {
+    if (path.resolve(path.dirname(link), target) === canonicalNext) {
       throw Object.assign(new Error('Simulated symlink failure'), { code: 'EIO' });
     }
     return originalSymlink(target, link, ...args);
