@@ -705,6 +705,15 @@ async function readUpdateState(root) {
   };
 }
 
+function updateFailurePath(localPath) {
+  return path.join(path.dirname(localPath), `${path.basename(localPath, '.json')}-update-failure.json`);
+}
+
+async function readUpdateFailure(localPath, legacyFailure) {
+  const failure = await readJson(updateFailurePath(localPath)).catch(() => undefined);
+  return failure === null || typeof failure === 'string' ? failure : legacyFailure;
+}
+
 /**
  * Keeps this device's plugins current, at most once a day. Runs after a sync has released the
  * apply lock, under its own lease so that two syncs do not update at once, and within `deadlineMs`.
@@ -722,12 +731,14 @@ export async function updatePlugins({
   if (!provider.update || !targets) return null;
   const localPath = await localPluginStatePath(vaultPath, agent);
   const local = await readLocalPluginState(localPath);
+  const previousFailure = await readUpdateFailure(localPath, local.update_failure);
   // Runs after the sync has pushed, so a failure here is recorded and reported, never thrown.
   const recordFailure = async (failure) => {
-    if (failure !== local.update_failure) {
-      await writePrivateJson(localPath, { version: 1, ...local, update_failure: failure }).catch(() => {});
+    if (failure !== previousFailure) {
+      // A daily update can overlap a sync, which owns the install failures and warnings.
+      await writePrivateJson(updateFailurePath(localPath), failure).catch(() => {});
     }
-    return failure ? { errors: [failure], errorsChanged: failure !== local.update_failure } : null;
+    return failure ? { errors: [failure], errorsChanged: failure !== previousFailure } : null;
   };
   try {
     const root = await pluginUpdateRoot(vaultPath, agent);
@@ -769,15 +780,17 @@ async function localPluginStatePath(vaultPath, agent) {
  * the warnings from the last sync, and when plugins were last updated and what failed then.
  */
 export async function loadLocalPluginState(vaultPath, agent = 'codex') {
+  const localPath = await localPluginStatePath(vaultPath, agent);
   const [local, update] = await Promise.all([
-    readLocalPluginState(await localPluginStatePath(vaultPath, agent)),
+    readLocalPluginState(localPath),
     readUpdateState(await pluginUpdateRoot(vaultPath, agent)),
   ]);
+  const updateFailure = await readUpdateFailure(localPath, local.update_failure);
   return {
     failed: local.failed,
     warnings: local.warnings,
     updated_at: update.updated_at,
-    update_errors: [...(local.update_failure ? [local.update_failure] : []), ...update.update_errors],
+    update_errors: [...(updateFailure ? [updateFailure] : []), ...update.update_errors],
   };
 }
 
@@ -786,7 +799,7 @@ async function readLocalPluginState(filePath) {
   return {
     failed: isPlainObject(state?.failed) ? state.failed : {},
     warnings: Array.isArray(state?.warnings) ? state.warnings : [],
-    // Set when the update step itself fails, since its own directory may be what is broken.
+    // Keep reading failures recorded by clients that shared this file with the updater.
     update_failure: typeof state?.update_failure === 'string' ? state.update_failure : null,
   };
 }

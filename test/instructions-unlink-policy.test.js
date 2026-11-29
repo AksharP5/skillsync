@@ -42,10 +42,10 @@ async function fixture(t, { installed = true, manual = false, claudeOnly = false
 
   const bin = path.join(home, 'bin');
   await mkdir(bin);
-  await writeFile(path.join(bin, 'sh'), `#!/bin/sh
-if [ "$2" = 'command -v claude' ]; then [ "$SKILLSYNC_TEST_CLAUDE" = true ]; exit $?; fi
-exec /bin/sh "$@"
-`, { mode: 0o755 });
+  const { stdout: gitExecutable } = await execFileAsync('sh', ['-c', 'command -v git']);
+  await symlink(gitExecutable.trim(), path.join(bin, 'git'));
+  await symlink('/bin/sh', path.join(bin, 'sh'));
+  if (installed) await writeFile(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   await writeFile(path.join(home, 'prompts.mjs'), `
 export async function select({message, choices}) {
   if (!process.env.SKILLSYNC_CAPTURE_CHOICES) throw Error('Unexpected prompt: ' + message);
@@ -74,8 +74,7 @@ if (process.env.SKILLSYNC_CAPTURE_CHOICES) process.stdin.isTTY = true;
   ], {
     env: {
       ...process.env, HOME: home, XDG_CONFIG_HOME: configHome,
-      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-      SKILLSYNC_TEST_CLAUDE: String(installed), ...options.env,
+      PATH: bin, ...options.env,
     },
     timeout: 15000,
   });

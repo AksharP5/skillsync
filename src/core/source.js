@@ -1,8 +1,8 @@
-import { mkdtemp, readdir, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { exists, readSkillName } from './fs.js';
+import { readSkillName } from './fs.js';
 import { git } from './git.js';
 import { vendorOfFolder } from './vendor.js';
 
@@ -20,8 +20,10 @@ export function supportedImportSources() {
 
 export function importSourceForAgent(source, env = process.env) {
   const normalized = source?.toLowerCase();
+  if (!Object.hasOwn(IMPORT_SOURCES, normalized)) {
+    throw new Error(`Usage: skillsync import ${supportedImportSources().join('|')}`);
+  }
   const importSource = IMPORT_SOURCES[normalized];
-  if (!importSource) throw new Error(`Usage: skillsync import ${supportedImportSources().join('|')}`);
   if (normalized === 'opencode' && env.XDG_CONFIG_HOME && path.isAbsolute(env.XDG_CONFIG_HOME)) {
     return { ...importSource, root: path.join(env.XDG_CONFIG_HOME, 'opencode', 'skills') };
   }
@@ -57,7 +59,7 @@ export async function cloneSkillSource(rawSource) {
   const dir = path.join(temporary, name);
   const args = ['clone', '--depth', '1'];
   if (ref) args.push('--branch', ref);
-  args.push(cloneUrl, dir);
+  args.push('--', cloneUrl, dir);
   try {
     await git(args);
     return {
@@ -74,7 +76,11 @@ export async function discoverSkillFolders(root, { fullDepth = false, skipVendor
   const results = [];
 
   async function walk(dir, relative = '.') {
-    if (await exists(path.join(dir, 'SKILL.md'))) {
+    const skillFile = await lstat(path.join(dir, 'SKILL.md')).catch((error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (skillFile?.isFile()) {
       const name = await readSkillName(dir) || path.basename(dir);
       results.push({ name, path: dir, relative });
       if (!fullDepth) return;
@@ -86,7 +92,7 @@ export async function discoverSkillFolders(root, { fullDepth = false, skipVendor
     });
     if (skipVendor && relative !== '.' && vendorOfFolder(dir, entries)) return;
     for (const entry of entries) {
-      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      if (!entry.isDirectory() || entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'SKILL.md') continue;
       await walk(path.join(dir, entry.name), relative === '.' ? entry.name : path.posix.join(relative, entry.name));
     }
   }

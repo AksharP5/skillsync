@@ -28,7 +28,9 @@ import {
 import {
   applyGlobalInstructions,
   reconcileGlobalInstructionProviders,
+  restoreReferencedSweptInstructionProfiles,
 } from './instructions.js';
+import { acquireDirectoryLease } from './lease.js';
 import { syncPlugins, updatePlugins } from './plugins.js';
 import { REGISTRY_FILE, ensureVault, mergeRegistryConflict, refreshChangedRegistryEntries } from './registry.js';
 
@@ -96,6 +98,12 @@ async function remnantCandidates(vaultPath) {
   const candidates = [];
   for (const entry of await readdir(root, { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
+    try {
+      assertSafePathSegment(entry.name, 'Skill name');
+    } catch {
+      // Vault validation handles invalid names. They are ineligible for deferred recovery.
+      continue;
+    }
     const info = await pathInfo(path.join(root, entry.name));
     if (!info?.isDirectory()) continue;
     candidates.push(directoryIdentity(entry.name, info));
@@ -135,7 +143,7 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
   for (const file of deleted.split('\0').filter(Boolean)) {
     const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file);
     if (!match) continue;
-    const name = assertSafePathSegment(match[1], 'Skill name');
+    const name = match[1];
     const candidate = candidates.get(name);
     if (!candidate) continue;
     // A rebased local deletion may since have been pushed upstream by the user.
@@ -189,8 +197,28 @@ function mergePluginResults(previous, next) {
  * `updatePlugins` runs the daily plugin update after the apply lock is released.
  * `pluginCommands` replaces `commandAvailable` and `runCommand` for the agent CLIs in tests.
  */
-export function syncVault(options = {}) {
-  return withGitPrivatePathCache(() => sync(options));
+export function syncVault({ updatePlugins: runPluginUpdates = false, ...options } = {}) {
+  return withGitPrivatePathCache(async () => {
+    const syncRoot = await gitPrivatePath(options.vaultPath, 'sync');
+    const release = syncRoot ? await acquireDirectoryLease(syncRoot, { label: 'sync' }) : null;
+    let result;
+    try {
+      result = await sync(options);
+    } finally {
+      await release?.();
+    }
+    // Agent updates can take minutes. The Git and projection work is already complete.
+    if (runPluginUpdates && options.deviceId) {
+      for (const [key, agent] of PLUGIN_RESULTS) {
+        const update = await updatePlugins({
+          vaultPath: options.vaultPath, agent, targets: result[key]?.updateTargets,
+          runCommand: options.pluginCommands?.runCommand,
+        });
+        if (update) result[key] = mergePluginResults(result[key], { ...result[key], ...update });
+      }
+    }
+    return result;
+  });
 }
 
 async function sync({
@@ -201,7 +229,6 @@ async function sync({
   discardLocalChanges = false,
   replaceUnmanagedPaths = [],
   retryFailedPlugins = false,
-  updatePlugins: runPluginUpdates = false,
   pluginCommands = {},
 } = {}) {
   await assertNoGitConflicts(vaultPath);
@@ -238,7 +265,7 @@ async function sync({
     await mergeRegistryConflict(vaultPath);
     return true;
   }
-  // Skills deleted by automatic cleanup stay listed here until that deletion is pushed.
+  // Record cleanup intent before deleting any files, including when a later deletion fails.
   const sweptPath = await gitPrivatePath(vaultPath, 'swept-skills.json');
   const readSwept = async () => (await readJson(sweptPath, []))
     .map((name) => assertSafePathSegment(name, 'Swept skill name'));
@@ -256,8 +283,15 @@ async function sync({
           pending.push(name);
           continue;
         }
-        const restored = await git(['checkout', '@{u}', '--', `skills/${name}`], vaultPath).then(() => true, () => false);
-        if (restored) result.restoredSkills.push(name);
+        const skillPath = path.join(vaultPath, 'skills', name);
+        if (await pathInfo(path.join(skillPath, 'SKILL.md'))) continue;
+        const relative = path.posix.join('skills', name);
+        const { stdout: upstream } = await git([
+          '--literal-pathspecs', 'ls-tree', '--name-only', '-z', '@{u}', '--', relative,
+        ], vaultPath);
+        if (!upstream) continue;
+        await git(['--literal-pathspecs', 'checkout', '@{u}', '--', relative], vaultPath);
+        result.restoredSkills.push(name);
       }
       await writePrivateJson(sweptPath, pending);
     });
@@ -274,10 +308,15 @@ async function sync({
     prunedInstructionProfiles: [],
     prunedSkills: [],
   };
+  async function restoreSweptItems() {
+    await restoreReferencedSweptSkills();
+    const restored = await restoreReferencedSweptInstructionProfiles({ vaultPath });
+    result.prunedInstructionProfiles = result.prunedInstructionProfiles.filter((profile) => !restored.includes(profile));
+  }
   if (pull && await isGitRepo(vaultPath)) {
     await pullRebase(vaultPath, { beforePull, resolveConflicts });
     await afterPull();
-    await restoreReferencedSweptSkills();
+    await restoreSweptItems();
   }
   let pluginsReconciled = false;
   async function reconcileLocalState() {
@@ -321,11 +360,12 @@ async function sync({
         if (pull) {
           const pruned = await sweepUnusedSkills({
             vaultPath, deviceId, detected: scanned.detected, inventoryRevision,
+            beforeDelete: sweptPath ? async (name) => {
+              const swept = await readSwept();
+              if (!swept.includes(name)) await writePrivateJson(sweptPath, [...swept, name].sort());
+            } : undefined,
           });
           result.prunedSkills.push(...pruned);
-          if (pruned.length && sweptPath) {
-            await writePrivateJson(sweptPath, [...new Set([...await readSwept(), ...pruned])].sort());
-          }
         }
         await checkVault(vaultPath);
         await markDeviceApplied({
@@ -349,7 +389,7 @@ async function sync({
         resolveConflicts,
         afterPullRebase: async () => {
           await afterPull();
-          await restoreReferencedSweptSkills();
+          await restoreSweptItems();
           await reconcileLocalState();
           committed = await commitAllIfChanged(vaultPath, commitMessage) || committed;
         },
@@ -359,13 +399,6 @@ async function sync({
       rebasedBeforePush = pushResult.rebased;
     }
     if (sweptPath && !await hasLocalCommitsToPush(vaultPath)) await rm(sweptPath, { force: true });
-  }
-  // Plugin updates can take minutes, so they run after skill sync has released the apply lock.
-  for (const [key, agent] of runPluginUpdates && deviceId ? PLUGIN_RESULTS : []) {
-    const update = await updatePlugins({
-      vaultPath, agent, targets: result[key]?.updateTargets, runCommand: pluginCommands.runCommand,
-    });
-    if (update) result[key] = mergePluginResults(result[key], { ...result[key], ...update });
   }
   return {
     committed,

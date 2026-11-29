@@ -28,7 +28,7 @@ async function makeSkill(directory, body = '# Standalone demo\n') {
 }
 
 async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = false, targetAlias = false, pendingConflict = false,
-  action = 'uninstall', confirmed = true, allowConfirmation = true } = {}) {
+  action = 'uninstall', confirmed = true, allowConfirmation = true, replacementOnConfirm } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-local-management-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -73,7 +73,8 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   const confirmationMessage = action === 'update'
     ? 'Replace 1 local detected skill folder with vault-managed links/copies?'
     : 'Uninstall demo from this device?';
-  await writeFile(path.join(root, 'prompts.mjs'), `let menus = 0;
+  await writeFile(path.join(root, 'prompts.mjs'), `import { writeFile } from 'node:fs/promises';
+let menus = 0;
 export async function select({message}) {
   if (message === 'SkillSync') return menus++ === 0 ? 'installed' : 'quit';
   if (message === 'Manage 1 selected skill') return ${JSON.stringify(action)};
@@ -86,6 +87,7 @@ export async function checkbox({message}) {
 export async function confirm({message, default: defaultValue}) {
   if (!${JSON.stringify(allowConfirmation)}) throw Error('Unexpected replacement confirmation');
   if (message !== ${JSON.stringify(confirmationMessage)} || defaultValue !== false) throw Error('Unexpected confirmation');
+  ${replacementOnConfirm === undefined ? '' : `await writeFile(${JSON.stringify(path.join(targetPath, 'demo', 'SKILL.md'))}, ${JSON.stringify(replacementOnConfirm)});`}
   return ${JSON.stringify(confirmed)};
 }
 
@@ -208,6 +210,33 @@ test('a refused install does not make the conflicting local folder managed', asy
     assert.match(stdout, /Removed demo from this device/);
     await assert.rejects(lstat(path.join(targetPath, 'demo')), { code: 'ENOENT' });
   });
+});
+
+test('confirmed uninstall preserves a different skill that replaced a saved detection', async (t) => {
+  const { options, targetPath, uninstall } = await fixture(t, { pendingConflict: true });
+  await scanTargets(options);
+  const skillFile = path.join(targetPath, 'demo', 'SKILL.md');
+  const replacement = '---\nname: other-skill\n---\n# Replacement skill\n';
+  await writeFile(skillFile, replacement);
+
+  const { stdout } = await uninstall();
+
+  assert.match(stdout, /Skipped .*demo: the detected skill changed/);
+  assert.equal(await readFile(skillFile, 'utf8'), replacement);
+});
+
+test('confirmed update preserves a different skill placed at the destination during the prompt', async (t) => {
+  const replacement = '---\nname: other-skill\n---\n# Replacement skill\n';
+  const { options, targetPath, uninstall: update } = await fixture(t, {
+    action: 'update', pendingConflict: true, replacementOnConfirm: replacement,
+  });
+  await scanTargets(options);
+
+  const { stdout } = await update();
+
+  assert.match(stdout, /Skipped .*demo: the detected skill changed/);
+  assert.doesNotMatch(stdout, /Updated from vault/);
+  assert.equal(await readFile(path.join(targetPath, 'demo', 'SKILL.md'), 'utf8'), replacement);
 });
 
 for (const assigned of [true, false]) {

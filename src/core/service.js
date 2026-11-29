@@ -11,8 +11,8 @@ const launchctlBootstrapDelay = 250;
 function splitPath(pathValue) {
   return String(pathValue || '')
     .split(path.delimiter)
-    .map((entry) => entry.trim())
-    .filter(Boolean);
+    .filter(Boolean)
+    .map((entry) => path.resolve(entry));
 }
 
 export async function findExecutable(command, pathValue = process.env.PATH) {
@@ -95,6 +95,9 @@ function systemdQuote(value) {
   return `"${String(value)
     .replaceAll('%', '%%')
     .replaceAll('\\', '\\\\')
+    .replaceAll('\n', '\\n')
+    .replaceAll('\r', '\\r')
+    .replaceAll('\t', '\\t')
     .replaceAll('"', '\\"')}"`;
 }
 

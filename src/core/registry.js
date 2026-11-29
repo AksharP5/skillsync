@@ -4,8 +4,8 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { checkSkillFolder } from './check.js';
-import { normalizeGlobalInstalled, normalizeInstalled, readDeviceState } from './device-assignments.js';
-import { beginInventoryUpdate, git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, recordInventoryPublication, withVaultReferences } from './git.js';
+import { normalizeGlobalInstalled, normalizeInstalled, readDeviceState, writeDeviceState } from './device-assignments.js';
+import { git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, withVaultReferences } from './git.js';
 import {
   assertSafePathSegment,
   copyDir,
@@ -70,7 +70,7 @@ function normalizeVaultConfig(config) {
   return {
     version: 1,
     policies: {
-      delete_unassigned_skills: Boolean(config?.policies?.delete_unassigned_skills),
+      delete_unassigned_skills: config?.policies?.delete_unassigned_skills === true,
     },
   };
 }
@@ -378,9 +378,13 @@ async function deleteSkill(vaultPath, skillName) {
         });
       }
     }
-    unassigned = await removeSkillAssignments(vaultPath, skillName);
+    const { updates, publishesInventory } = await skillAssignmentRemovals(vaultPath, skillName);
+    unassigned = updates.length > 0;
     delete registry.skills[skillName];
-    await saveRegistry(vaultPath, registry);
+    if (registered) {
+      updates.push({ filePath: path.join(vaultPath, REGISTRY_FILE), value: registry, write: writeJson });
+    }
+    if (updates.length) await writeDeviceState(vaultPath, updates, { publishesInventory });
   } catch (error) {
     try {
       if (preserved) {
@@ -406,22 +410,19 @@ async function deleteSkill(vaultPath, skillName) {
   return Boolean(skill) || registered || unassigned;
 }
 
-async function removeSkillAssignments(vaultPath, skillName) {
+async function skillAssignmentRemovals(vaultPath, skillName) {
   const devicesDir = path.join(vaultPath, 'devices');
   await mkdir(devicesDir, { recursive: true });
-  const devices = [];
+  const updates = [];
+  let publishesInventory = false;
   for (const file of await readdir(devicesDir)) {
     if (!file.endsWith('.json')) continue;
     const filePath = path.join(devicesDir, file);
-    devices.push({ file, filePath, device: await readDeviceState(filePath) });
-  }
-  let removed = false;
-  for (const { file, filePath, device } of devices) {
+    const device = await readDeviceState(filePath);
     const installed = normalizeInstalled(device?.installed);
     const globalInstalled = normalizeGlobalInstalled(device);
     const changed = Object.hasOwn(installed, skillName) || globalInstalled.includes(skillName);
     if (!changed) continue;
-    removed = true;
     delete installed[skillName];
     const deviceId = assertSafePathSegment(file.slice(0, -'.json'.length), 'Device ID');
     const statePath = path.join(vaultPath, 'state', file);
@@ -442,32 +443,39 @@ async function removeSkillAssignments(vaultPath, skillName) {
           auto_adopt: Boolean(target.auto_adopt ?? target.auto_import),
         },
       ]));
-      await beginInventoryUpdate(vaultPath);
-      await writeJson(statePath, {
-        version: 1,
-        device_id: deviceId,
-        display_name: device.display_name || deviceId,
-        applied_generation: Number.isInteger(Number(device.applied_generation))
-          ? Math.max(0, Number(device.applied_generation))
-          : 0,
-        targets,
-        detected: device.detected && typeof device.detected === 'object' ? device.detected : {},
-        instructions: device.instructions || {},
+      publishesInventory = true;
+      updates.push({
+        filePath: statePath,
+        write: writeJson,
+        value: {
+          version: 1,
+          device_id: deviceId,
+          display_name: device.display_name || deviceId,
+          applied_generation: Number.isInteger(Number(device.applied_generation))
+            ? Math.max(0, Number(device.applied_generation))
+            : 0,
+          targets,
+          detected: device.detected && typeof device.detected === 'object' ? device.detected : {},
+          instructions: device.instructions || {},
+        },
       });
-      await recordInventoryPublication(vaultPath);
     }
     const desiredGeneration = Number(device.generation ?? device.desired_generation);
-    await writeJson(filePath, {
-      version: 1,
-      device_id: deviceId,
-      generation: Number.isInteger(desiredGeneration) && desiredGeneration >= 0
-        ? desiredGeneration + 1
-        : 1,
-      installed,
-      global_installed: globalInstalled.filter((name) => name !== skillName),
+    updates.push({
+      filePath,
+      write: writeJson,
+      value: {
+        version: 1,
+        device_id: deviceId,
+        generation: Number.isInteger(desiredGeneration) && desiredGeneration >= 0
+          ? desiredGeneration + 1
+          : 1,
+        installed,
+        global_installed: globalInstalled.filter((name) => name !== skillName),
+      },
     });
   }
-  return removed;
+  return { updates, publishesInventory };
 }
 
 export async function listSkillFolders(vaultPath) {

@@ -3,6 +3,7 @@ import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { assertSafePathSegment } from './fs.js';
+import { globalInstructionsVaultPath } from './instructions.js';
 import { isPluginReportPath } from './plugins.js';
 import { git, hashSyncedDirectory, ignoredGitPaths, isGitRepo } from './git.js';
 
@@ -42,26 +43,28 @@ async function detectedSecret(filePath) {
 function inspectAddedPatchLines(patch) {
   const errors = [];
   let currentPath = null;
-  let inHunk = false;
+  let additionPrefix = null;
   for (const line of patch.split(/\r?\n/)) {
-    if (line.startsWith('diff --git ')) {
+    if (line.startsWith('diff --')) {
       currentPath = null;
-      inHunk = false;
+      additionPrefix = null;
       continue;
     }
-    if (line.startsWith('+++ ')) {
+    if (!additionPrefix && line.startsWith('+++ ')) {
       const candidate = line.slice(4);
       currentPath = candidate === '/dev/null'
         ? null
         : candidate.replace(/^b\//, '');
       continue;
     }
-    if (line.startsWith('@@')) {
-      inHunk = true;
+    const hunk = /^(@{2,}) /.exec(line);
+    if (hunk) {
+      // Combined diffs carry one marker per parent. Scan lines added relative to every parent.
+      additionPrefix = '+'.repeat(hunk[1].length - 1);
       continue;
     }
-    if (!inHunk || !line.startsWith('+')) continue;
-    const detected = secretType(line.slice(1));
+    if (!additionPrefix || !line.startsWith(additionPrefix)) continue;
+    const detected = secretType(line.slice(additionPrefix.length));
     if (detected) {
       errors.push(`Possible ${detected} in an unpushed commit${currentPath ? `: ${currentPath}` : ''}`);
     }
@@ -160,12 +163,23 @@ export async function checkSkillFolder(sourcePath) {
 }
 
 async function readRequiredJson(vaultPath, relative, errors) {
+  const file = path.join(vaultPath, relative);
   try {
-    return JSON.parse(await readFile(path.join(vaultPath, relative), 'utf8'));
+    if ((await pathInfo(file))?.isFile()) return JSON.parse(await readFile(file, 'utf8'));
   } catch {
-    errors.push(`Missing or invalid JSON: ${relative}`);
-    return null;
+    // Use the same diagnostic for missing, unreadable, and malformed metadata.
   }
+  errors.push(`Missing or invalid JSON: ${relative}`);
+  return null;
+}
+
+async function vaultDirectoryEntries(vaultPath, relative, errors, { required = false } = {}) {
+  const directory = path.join(vaultPath, relative);
+  const info = await pathInfo(directory);
+  if (info?.isDirectory()) return readdir(directory, { withFileTypes: true });
+  if (info) errors.push(`Expected directory: ${relative}`);
+  else if (required) errors.push(`Missing directory: ${relative}`);
+  return [];
 }
 
 function validateNamedJsonFiles(entries, directory, label, errors) {
@@ -215,13 +229,7 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
   }
 
   const skillRoot = path.join(root, 'skills');
-  const skillEntries = await readdir(skillRoot, { withFileTypes: true }).catch((error) => {
-    if (error.code === 'ENOENT') {
-      errors.push('Missing directory: skills');
-      return [];
-    }
-    throw error;
-  });
+  const skillEntries = await vaultDirectoryEntries(root, 'skills', errors, { required: true });
   const skillNames = [];
   for (const entry of skillEntries) {
     if (!entry.isDirectory()) continue;
@@ -267,10 +275,7 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
   }
 
   for (const directory of ['devices', 'state']) {
-    const entries = await readdir(path.join(root, directory), { withFileTypes: true }).catch((error) => {
-      if (error.code === 'ENOENT') return [];
-      throw error;
-    });
+    const entries = await vaultDirectoryEntries(root, directory, errors);
     validateNamedJsonFiles(entries, directory, 'Device ID', errors);
   }
 
@@ -284,10 +289,12 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
 export async function checkPendingGitHistory(vaultPath) {
   const root = path.resolve(vaultPath);
   if (!await isGitRepo(root)) return { commits: 0 };
-  const hasUpstream = await git(['rev-parse', '--verify', '--quiet', '@{u}'], root)
-    .then(() => true)
-    .catch(() => false);
-  const revision = hasUpstream ? '@{u}..HEAD' : 'HEAD';
+  const { stdout: headOutput } = await git(['rev-parse', '--revs-only', 'HEAD'], root);
+  const head = headOutput.trim();
+  if (!head) return { commits: 0 };
+  const upstream = await git(['rev-parse', '--verify', '--quiet', '@{u}'], root)
+    .then(({ stdout }) => stdout.trim(), () => null);
+  const revision = upstream ? `${upstream}..${head}` : head;
   const { stdout: countOutput } = await git(['rev-list', '--count', revision], root);
   const commits = Number(countOutput.trim());
   if (!commits) return { commits: 0 };
@@ -298,23 +305,41 @@ export async function checkPendingGitHistory(vaultPath) {
     '--cc',
     '--unified=0',
     '--no-color',
+    '--no-textconv',
     '--text',
-    ...(hasUpstream ? [revision] : ['--root', revision]),
+    ...(upstream ? [revision] : ['--root', revision]),
     '--',
     '.',
   ], root);
   const errors = inspectAddedPatchLines(patch);
-  // Older clients reject a vault holding any invalid JSON. Reads tolerate a bad plugin report that
-  // is already upstream, but this push must not add or change one.
-  const { stdout: changed } = hasUpstream
-    ? await git(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', '@{u}...HEAD', '--'], root)
-    : await git(['ls-tree', '-r', '--name-only', '-z', 'HEAD'], root);
-  for (const file of changed.split('\0').filter(isPluginReportPath)) {
-    const { stdout: content } = await git(['show', `HEAD:${file}`], root);
+  const { stdout: changed } = upstream
+    ? await git(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', `${upstream}...${head}`, '--'], root)
+    : await git(['ls-tree', '-r', '--name-only', '-z', head], root);
+  for (const file of changed.split('\0')) {
+    const isAssignment = /^globals\/assignments\/[^/]+\.json$/.test(file);
+    // Existing bad plugin reports can be read, but older clients reject newly published invalid JSON.
+    if (!isAssignment && !isPluginReportPath(file)) continue;
+    const { stdout: content } = await git(['show', `${head}:${file}`], root);
+    let document;
     try {
-      JSON.parse(content);
+      document = JSON.parse(content);
     } catch {
       errors.push(`Invalid JSON: ${file}`);
+      continue;
+    }
+    if (isAssignment && document?.profile != null) {
+      let profilePath;
+      try {
+        profilePath = globalInstructionsVaultPath('', document.profile).split(path.sep).join('/');
+      } catch (error) {
+        errors.push(`${file}: ${error.message}`);
+        continue;
+      }
+      // A rebase can replay a new assignment after another device has already deleted its profile.
+      const { stdout: available } = await git([
+        '--literal-pathspecs', 'ls-tree', '--name-only', '-z', head, '--', profilePath,
+      ], root);
+      if (!available) errors.push(`Instruction assignment ${file} refers to a missing profile: ${document.profile}`);
     }
   }
   if (errors.length) throw validationError('Pending Git history check', errors);

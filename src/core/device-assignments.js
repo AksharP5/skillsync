@@ -1,9 +1,19 @@
-import { assertSafePathSegment, readJson } from './fs.js';
+import { chmod, lstat, rm } from 'node:fs/promises';
+import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+
+import { assertSafePathSegment, readJson, writePrivateJson } from './fs.js';
+import { beginInventoryUpdate, recordInventoryPublication } from './git.js';
 
 export const GLOBAL_INSTALL_TARGET = 'global';
 
 export function isGlobalInstallTarget(target) {
   return target === GLOBAL_INSTALL_TARGET || target === '@global';
+}
+
+export function assignedTargets(device, skillName) {
+  const installed = device?.installed;
+  return installed && Object.hasOwn(installed, skillName) ? installed[skillName] : [];
 }
 
 export function normalizeInstalled(installed) {
@@ -71,5 +81,55 @@ export async function readDeviceState(filePath) {
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw new Error(`Cannot read device state at ${filePath}: ${error.message}`, { cause: error });
+  }
+}
+
+// Callers hold the vault reference lock through publication and rollback.
+export async function writeDeviceState(vaultPath, updates, { publishesInventory = true } = {}) {
+  const snapshots = await Promise.all(updates.map(async (update) => ({
+    ...update,
+    previous: await readJson(update.filePath, null),
+  })));
+  const attempted = [];
+  if (publishesInventory) await beginInventoryUpdate(vaultPath);
+  try {
+    for (const update of snapshots) {
+      if (isDeepStrictEqual(update.previous, update.value)) {
+        if (update.write !== writePrivateJson) continue;
+        const info = await lstat(update.filePath);
+        if (info.isFile() && info.nlink === 1) {
+          await chmod(path.dirname(update.filePath), 0o700);
+          await chmod(update.filePath, 0o600);
+          continue;
+        }
+      }
+      // A private write can fail its permission check after replacing the file.
+      attempted.push(update);
+      await update.write(update.filePath, update.value);
+    }
+    if (publishesInventory) await recordInventoryPublication(vaultPath);
+  } catch (error) {
+    const rollbackErrors = [];
+    // Never restore an earlier revision, including when report restoration fails.
+    if (publishesInventory) {
+      await beginInventoryUpdate(vaultPath).catch((failure) => rollbackErrors.push(failure));
+    }
+    for (const { filePath, previous, write } of attempted.reverse()) {
+      try {
+        if (isDeepStrictEqual(await readJson(filePath, null), previous)) continue;
+        if (previous === null) await rm(filePath, { force: true });
+        else await write(filePath, previous);
+      } catch (rollbackError) {
+        rollbackErrors.push(rollbackError);
+      }
+    }
+    if (publishesInventory && !rollbackErrors.length) {
+      await recordInventoryPublication(vaultPath).catch((failure) => rollbackErrors.push(failure));
+    }
+    if (rollbackErrors.length) {
+      throw new AggregateError([error, ...rollbackErrors],
+        `${error.message}\nDevice state rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`);
+    }
+    throw error;
   }
 }

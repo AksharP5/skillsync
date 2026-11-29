@@ -1,3 +1,5 @@
+import { assignedTargets } from './device-assignments.js';
+
 function assignedSkillNames(device) {
   return new Set([
     ...Object.keys(device.installed || {}),
@@ -31,7 +33,7 @@ export function skillAssignmentTargets(device, skillName, globalSkills) {
     : device?.global_installed?.includes(skillName);
   return [
     ...(assignedGlobally ? ['global'] : []),
-    ...(device?.installed?.[skillName] || []),
+    ...assignedTargets(device, skillName),
   ].sort();
 }
 
@@ -102,17 +104,21 @@ function pad(value, width) {
   return truncate(value, width).padEnd(width);
 }
 
+function deviceColumnWidth(device) {
+  return Math.min(16, Math.max(3, device.device_id.length));
+}
+
 function deviceChunks(devices, skillWidth, maxWidth) {
   const chunks = [];
   let current = [];
-  let width = skillWidth + 3;
+  let width = skillWidth;
   for (const device of devices) {
-    const columnWidth = Math.min(16, Math.max(3, device.device_id.length));
+    const columnWidth = deviceColumnWidth(device);
     const nextWidth = columnWidth + 3;
     if (current.length && width + nextWidth > maxWidth) {
       chunks.push(current);
       current = [];
-      width = skillWidth + 3;
+      width = skillWidth;
     }
     current.push({
       device,
@@ -132,8 +138,10 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   if (!names.length) return 'No skills in the vault.';
   if (!sortedDevices.length) return 'No devices are registered.';
 
-  const skillWidth = Math.min(40, Math.max(5, ...names.map((name) => name.length)));
-  const chunks = deviceChunks(sortedDevices, skillWidth, Math.max(40, maxWidth));
+  const tableWidth = Math.max(40, maxWidth);
+  const widestDevice = Math.max(...sortedDevices.map(deviceColumnWidth));
+  const skillWidth = Math.min(40, tableWidth - widestDevice - 3, Math.max(5, ...names.map((name) => name.length)));
+  const chunks = deviceChunks(sortedDevices, skillWidth, tableWidth);
   const sections = chunks.map((columns) => {
     const header = `${pad('Skill', skillWidth)} | ${columns.map(({ device, width }) => pad(device.device_id, width)).join(' | ')}`;
     const separator = `${'-'.repeat(skillWidth)}-+-${columns.map(({ width }) => '-'.repeat(width)).join('-+-')}`;

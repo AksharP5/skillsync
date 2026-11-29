@@ -12,7 +12,7 @@ import { rebuildRegistry } from '../src/core/registry.js';
 
 const execFileAsync = promisify(execFile);
 
-async function fixture(t) {
+async function fixture(t, { emptyRemote = false } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-setup-identity-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const vaultPath = path.join(root, 'vault');
@@ -47,7 +47,7 @@ async function fixture(t) {
   await git(['add', '-A'], vaultPath);
   await git(['commit', '-m', 'configured device'], vaultPath);
   await git(['remote', 'add', 'origin', remote], vaultPath);
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
+  if (!emptyRemote) await git(['push', '-u', 'origin', 'main'], vaultPath);
   await git(['remote', 'set-url', 'origin', repo], vaultPath);
   await git(['remote', 'set-url', '--push', 'origin', remote], vaultPath);
 
@@ -60,11 +60,14 @@ exit 1
 `, { mode: 0o755 });
   await writeFile(path.join(bin, 'git'), `#!/bin/sh
 case "$1" in
+  push) if [ "$SKILLSYNC_TEST_FAIL_PUSH" = 1 ]; then echo "test push unavailable" >&2; exit 1; fi ;;
+esac
+case "$1" in
   clone|pull|push) exec "$SKILLSYNC_TEST_REAL_GIT" -c "url.file://$SKILLSYNC_TEST_REMOTE.insteadOf=$SKILLSYNC_TEST_REPO_URL" "$@" ;;
   *) exec "$SKILLSYNC_TEST_REAL_GIT" "$@" ;;
 esac
 `, { mode: 0o755 });
-  const cli = (args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], {
+  const cli = (args, overrides) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], {
     cwd: root,
     env: {
       ...env,
@@ -73,11 +76,27 @@ esac
       SKILLSYNC_TEST_REMOTE: remote,
       SKILLSYNC_TEST_REPO_URL: repo,
       SKILLSYNC_TEST_REPO_VIEW: JSON.stringify({ isPrivate: true, url: repo }),
+      ...overrides,
     },
     timeout: 20000,
   });
-  return { root, vaultPath, targetPath, deviceId, configPath, cli };
+  return { root, vaultPath, targetPath, deviceId, configPath, cli, git, remote };
 }
+
+test('setup retries publishing an initialized vault even when the checkout is clean', async (t) => {
+  const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote: true });
+  const args = ['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'];
+
+  await assert.rejects(cli(args, { SKILLSYNC_TEST_FAIL_PUSH: '1' }), /test push unavailable/);
+  assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
+  await assert.rejects(git(['rev-parse', '--verify', 'refs/heads/main'], remote));
+
+  await git(['config', 'push.default', 'current'], vaultPath);
+  assert.match((await cli(args)).stdout, /SkillSync setup complete/);
+  const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+  assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout, localHead);
+  assert.equal((await git(['rev-parse', '@{u}'], vaultPath)).stdout, localHead);
+});
 
 for (const command of ['setup', 'connect']) {
   for (const selection of ['configured', 'alias', 'different']) {

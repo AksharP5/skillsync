@@ -121,7 +121,7 @@ test('CLI deletion preserves malformed remote assignments and succeeds after rep
   assert.equal(await head(remote), await head(vaultPath));
 });
 
-test('a later registry save failure retains cleared assignments and restores canonical contents', {
+test('a later registry save failure restores assignments and canonical contents', {
   skip: !process.getuid || process.getuid() === 0,
 }, async (t) => {
   const { vaultPath, invalidPath, repaired, assertDeleted } = await fixture(t);
@@ -140,8 +140,8 @@ test('a later registry save failure retains cleared assignments and restores can
   assert.equal(await readFile(registryPath, 'utf8'), registry);
   for (const [id, target] of [['a-valid', 'codex'], ['z-remote', 'claude']]) {
     const device = await loadDevice(vaultPath, id);
-    assert.deepEqual(device.installed, { retained: [target] });
-    assert.deepEqual(device.global_installed, ['retained']);
+    assert.deepEqual(device.installed, { deleted: ['codex'], retained: [target] });
+    assert.deepEqual(device.global_installed, ['deleted', 'retained']);
   }
   await deleteSkillFromVault({ vaultPath, skillName: 'deleted' });
   await assertDeleted();
