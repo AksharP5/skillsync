@@ -79,7 +79,7 @@ export function run(command, args, options = {}) {
 
 export async function commandExists(command) {
   try {
-    await run('sh', ['-c', `command -v ${command}`]);
+    await run('sh', ['-c', 'command -v -- "$1"', 'skillsync-command', command]);
     return true;
   } catch {
     return false;
@@ -176,15 +176,22 @@ export async function withVaultReferences(vaultPath, operation) {
 
 export async function cloneRepo(repo, repoPath) {
   if (await isGitRepo(repoPath)) return;
-  await run('git', ['clone', repo, repoPath], { inherit: true });
+  await run('git', ['clone', '--', repo, repoPath], { inherit: true });
 }
 
 async function rebaseInProgress(repoPath) {
+  const { stdout } = await git(['rev-parse', '--absolute-git-dir'], repoPath);
+  const gitDir = stdout.replace(/\n$/, '');
   for (const name of ['rebase-merge', 'rebase-apply']) {
-    const { stdout } = await git(['rev-parse', '--git-path', name], repoPath);
-    if (await exists(path.resolve(repoPath, stdout.trim()))) return true;
+    if (await exists(path.join(gitDir, name))) return true;
   }
   return false;
+}
+
+async function assertNoGitRebase(repoPath) {
+  if (await rebaseInProgress(repoPath)) {
+    throw new Error(`A Git rebase is already in progress in ${repoPath}. Finish or abort it before syncing.`);
+  }
 }
 
 // Finishes a stopped rebase while resolveConflicts handles every conflicted path;
@@ -209,6 +216,7 @@ async function settleRebase(repoPath, resolveConflicts, failure) {
 export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}) {
   if (!await isGitRepo(repoPath)) return;
   return withVaultReferences(repoPath, async () => {
+    await assertNoGitRebase(repoPath);
     await beginInventoryUpdate(repoPath);
     let failure;
     try {
@@ -242,6 +250,7 @@ export async function assertNoGitConflicts(repoPath) {
   if (stdout) {
     throw new Error(`Unresolved Git conflicts in ${repoPath}. Resolve them and stage the resolved files before syncing.`);
   }
+  await assertNoGitRebase(repoPath);
 }
 
 export async function push(repoPath) {

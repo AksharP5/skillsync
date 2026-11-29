@@ -1,15 +1,16 @@
 import { constants } from 'node:fs';
-import { access, chmod, lstat, mkdir, readlink, readdir, realpath, rm, stat } from 'node:fs/promises';
+import { access, lstat, mkdir, readlink, readdir, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 
 import {
   GLOBAL_INSTALL_TARGET,
+  assignedTargets,
   isGlobalInstallTarget,
   normalizeGlobalInstalled,
   normalizeInstalled,
   readDeviceState,
+  writeDeviceState,
 } from './device-assignments.js';
 import {
   assertSafePathSegment,
@@ -23,7 +24,7 @@ import {
   writePrivateJson,
 } from './fs.js';
 import {
-  beginInventoryUpdate, gitPrivatePath, readInventoryRevision, recordInventoryPublication, withVaultReferences,
+  gitPrivatePath, readInventoryRevision, withVaultReferences,
 } from './git.js';
 import {
   addSkillToVault,
@@ -367,53 +368,6 @@ async function persistLocalReportedDevice(vaultPath, device, { saveDesired = fal
   return normalized;
 }
 
-async function writeDeviceState(vaultPath, updates) {
-  const snapshots = await Promise.all(updates.map(async (update) => ({
-    ...update,
-    previous: await readJson(update.filePath, null),
-  })));
-  const attempted = [];
-  await beginInventoryUpdate(vaultPath);
-  try {
-    for (const update of snapshots) {
-      if (isDeepStrictEqual(update.previous, update.value)) {
-        if (update.write !== writePrivateJson) continue;
-        const info = await lstat(update.filePath);
-        if (info.isFile() && info.nlink === 1) {
-          await chmod(path.dirname(update.filePath), 0o700);
-          await chmod(update.filePath, 0o600);
-          continue;
-        }
-      }
-      // A private write can fail its permission check after replacing the file.
-      attempted.push(update);
-      await update.write(update.filePath, update.value);
-    }
-    await recordInventoryPublication(vaultPath);
-  } catch (error) {
-    const rollbackErrors = [];
-    // Never restore an earlier revision, including when report restoration fails.
-    await beginInventoryUpdate(vaultPath).catch((failure) => rollbackErrors.push(failure));
-    for (const { filePath, previous, write } of attempted.reverse()) {
-      try {
-        if (isDeepStrictEqual(await readJson(filePath, null), previous)) continue;
-        if (previous === null) await rm(filePath, { force: true });
-        else await write(filePath, previous);
-      } catch (rollbackError) {
-        rollbackErrors.push(rollbackError);
-      }
-    }
-    if (!rollbackErrors.length) {
-      await recordInventoryPublication(vaultPath).catch((failure) => rollbackErrors.push(failure));
-    }
-    if (rollbackErrors.length) {
-      throw new AggregateError([error, ...rollbackErrors],
-        `${error.message}\nDevice state rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`);
-    }
-    throw error;
-  }
-}
-
 function composeDevice({
   desired,
   reported,
@@ -712,6 +666,8 @@ export async function addTarget({
   if (isGlobalInstallTarget(name)) throw new Error(`Target name is reserved for device-global installs: ${name}`);
   if (!targetPath) throw new Error('Target path is required');
   if (!['symlink', 'copy'].includes(mode)) throw new Error(`Unsupported target mode: ${mode}`);
+  await validateDirectoryPath(targetPath, 'Skill target');
+  if (scanPath) await validateDirectoryPath(scanPath, 'Scan path');
   const inventoryRevision = await readInventoryRevision(vaultPath);
   await initializeLocalPathState({ vaultPath, deviceId });
   const device = await loadLocalDevice(vaultPath, deviceId);
@@ -824,9 +780,7 @@ async function removeOwnedTargetProjections({ vaultPath, device, name, afterAppl
         throw error;
       });
       for (const skillName of entries) {
-        const assignedTargets = device.installed[skillName];
-        if (Array.isArray(assignedTargets)
-          && assignedTargets.some((targetName) => sharedTargets.has(targetName))) continue;
+        if (assignedTargets(device, skillName).some((targetName) => sharedTargets.has(targetName))) continue;
         const destination = path.join(targetPath, skillName);
         const info = await projectionInfo(destination, vaultPath);
         if (info.ownedCopy) {
@@ -890,7 +844,7 @@ export async function setDeviceAutoImport({
   return device;
 }
 
-async function validateRequestedTargets(device, requestedTargets) {
+export function validateRequestedTargets(device, requestedTargets) {
   const wantsGlobalInstall = requestedTargets.some(isGlobalInstallTarget);
   const selectedTargets = [...new Set(requestedTargets.filter((target) => !isGlobalInstallTarget(target)))].sort();
   if (!selectedTargets.length && !wantsGlobalInstall) {
@@ -906,13 +860,13 @@ export async function setSkillTargets({ vaultPath, deviceId = defaultDeviceId(),
   assertSafePathSegment(skillName, 'Skill name');
   return withVaultReferences(vaultPath, async () => {
     const registry = await loadRegistry(vaultPath);
-    if (!registry.skills[skillName] || !await exists(path.join(vaultPath, 'skills', skillName, 'SKILL.md'))) {
+    if (!Object.hasOwn(registry.skills, skillName) || !await exists(path.join(vaultPath, 'skills', skillName, 'SKILL.md'))) {
       throw new Error(`Skill not found in vault: ${skillName}`);
     }
     const device = await loadDevice(vaultPath, deviceId);
     const requestedTargets = targets?.length ? targets : Object.keys(device.targets);
-    const { selectedTargets, wantsGlobalInstall } = await validateRequestedTargets(device, requestedTargets);
-    const previousTargets = device.installed[skillName] || [];
+    const { selectedTargets, wantsGlobalInstall } = validateRequestedTargets(device, requestedTargets);
+    const previousTargets = assignedTargets(device, skillName);
     const previousGlobal = (device.global_installed || []).includes(skillName);
     const changed = JSON.stringify(previousTargets) !== JSON.stringify(selectedTargets)
       || previousGlobal !== wantsGlobalInstall;
@@ -935,18 +889,18 @@ export async function installSkills({ vaultPath, deviceId = defaultDeviceId(), s
   return withVaultReferences(vaultPath, async () => {
     const registry = await loadRegistry(vaultPath);
     for (const name of names) {
-      if (!registry.skills[name] || !await exists(path.join(vaultPath, 'skills', name, 'SKILL.md'))) {
+      if (!Object.hasOwn(registry.skills, name) || !await exists(path.join(vaultPath, 'skills', name, 'SKILL.md'))) {
         throw new Error(`Skill not found in vault: ${name}`);
       }
     }
     const device = await loadDevice(vaultPath, deviceId);
     if (!names.length) return device;
     const requestedTargets = targets?.length ? targets : Object.keys(device.targets);
-    const requested = await validateRequestedTargets(device, requestedTargets);
+    const requested = validateRequestedTargets(device, requestedTargets);
     const global = new Set(device.global_installed);
     let changed = false;
     for (const name of names) {
-      const previousTargets = device.installed[name] || [];
+      const previousTargets = assignedTargets(device, name);
       const selectedTargets = [...new Set([...previousTargets, ...requested.selectedTargets])].sort();
       changed ||= JSON.stringify(previousTargets) !== JSON.stringify(selectedTargets)
         || (requested.wantsGlobalInstall && !global.has(name));
@@ -981,7 +935,7 @@ async function unassignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNa
     let changed = false;
     let hadAssignment = false;
     for (const name of names) {
-      const previousTargets = device.installed[name] || [];
+      const previousTargets = assignedTargets(device, name);
       const previousGlobal = global.has(name);
       if (!previousTargets.length && !previousGlobal) continue;
       hadAssignment = true;
@@ -1048,7 +1002,7 @@ export async function listUnusedSkills(vaultPath, { deviceId, detected, inventor
     .sort();
 }
 
-export async function sweepUnusedSkills({ vaultPath, requirePolicy = true, deviceId, detected, inventoryRevision }) {
+export async function sweepUnusedSkills({ vaultPath, requirePolicy = true, deviceId, detected, inventoryRevision, beforeDelete }) {
   if (requirePolicy) {
     const config = await loadVaultConfig(vaultPath);
     if (!config.policies.delete_unassigned_skills) return [];
@@ -1061,7 +1015,9 @@ export async function sweepUnusedSkills({ vaultPath, requirePolicy = true, devic
       skillName,
       eligible: async () => {
         if (requirePolicy && !(await loadVaultConfig(vaultPath)).policies.delete_unassigned_skills) return false;
-        return (await listUnusedSkills(vaultPath, { deviceId, detected, inventoryRevision })).includes(skillName);
+        if (!(await listUnusedSkills(vaultPath, { deviceId, detected, inventoryRevision })).includes(skillName)) return false;
+        await beforeDelete?.(skillName);
+        return true;
       },
     });
     if (committed) deleted.push(skillName);
@@ -1077,6 +1033,15 @@ export async function uninstallSkillAndPrune({ skillName, ...options }) {
 export async function removeTargetAndPrune(options) {
   const device = await removeTarget(options);
   return { device, pruned: [] };
+}
+
+async function validateDirectoryPath(targetPath, label) {
+  const resolved = path.resolve(expandHome(targetPath));
+  const info = await stat(resolved).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (info && !info.isDirectory()) throw new Error(`${label} is not a directory: ${resolved}`);
 }
 
 // Targets that share a folder form one group; groups must agree on mode and must not nest.
@@ -1128,9 +1093,9 @@ export async function planLinks({
   const desiredByTarget = new Map();
   for (const [skillName, targets] of Object.entries(device.installed)) {
     assertSafePathSegment(skillName, 'Skill name');
-    if (!registry.skills[skillName]) continue;
+    if (!Object.hasOwn(registry.skills, skillName)) continue;
     for (const targetName of targets) {
-      if (!device.targets[targetName]) continue;
+      if (!Object.hasOwn(device.targets, targetName)) continue;
       if (!desiredByTarget.has(targetName)) desiredByTarget.set(targetName, new Set());
       desiredByTarget.get(targetName).add(skillName);
     }
@@ -1343,17 +1308,17 @@ export async function managedProjections({ vaultPath, deviceId = defaultDeviceId
 
   for (const [skillName, targets] of Object.entries(device.installed || {})) {
     assertSafePathSegment(skillName, 'Skill name');
-    const registryEntry = registry.skills[skillName];
+    const registered = Object.hasOwn(registry.skills, skillName);
     let sourceHash;
     for (const targetName of Array.isArray(targets) ? targets : []) {
-      const targetConfig = device.targets?.[targetName];
-      const source = registryEntry ? path.join(vaultPath, 'skills', skillName) : null;
+      const targetConfig = Object.hasOwn(device.targets, targetName) ? device.targets[targetName] : null;
+      const source = registered ? path.join(vaultPath, 'skills', skillName) : null;
       const destination = targetConfig ? path.join(expandHome(targetConfig.path), skillName) : null;
       const mode = targetConfig?.mode || 'symlink';
       let status = 'ok';
       let resolved = null;
 
-      if (!registryEntry) {
+      if (!registered) {
         status = 'not-in-vault';
       } else if (!targetConfig) {
         status = 'unknown-target';
@@ -1412,7 +1377,7 @@ async function detectTargets({ vaultPath, device }) {
     const skills = scans.get(scanPath);
     detected[targetName] = skills.map((skill) => ({
       ...skill,
-      in_vault: Boolean(registry.skills[skill.name]),
+      in_vault: Object.hasOwn(registry.skills, skill.name),
     }));
   }
   return detected;
@@ -1528,9 +1493,9 @@ export async function scanTargets({ vaultPath, deviceId = defaultDeviceId(), sav
 }
 
 export async function isManagedSkillPath({ vaultPath, device, targetName, skill }) {
-  const target = device.targets[targetName];
+  const target = Object.hasOwn(device.targets, targetName) ? device.targets[targetName] : null;
   // Shared device reports omit private filesystem paths.
-  if (!target?.path) return Boolean(device.installed[skill.name]?.includes(targetName));
+  if (!target?.path) return assignedTargets(device, skill.name).includes(targetName);
   const scanRoot = expandHome(target.scan_path || target.path);
   const detectedPath = path.resolve(scanRoot, skill.path || '.');
   if (path.basename(detectedPath) !== skill.name) return false;
@@ -1629,7 +1594,7 @@ async function symlinkedDirectory(child, entry) {
   try {
     return (await stat(child)).isDirectory();
   } catch (error) {
-    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return false;
     throw error;
   }
 }
@@ -1674,7 +1639,7 @@ async function symlinkInfo(targetPath, vaultPath) {
     if (!info.isSymbolicLink()) return null;
     const linked = await readlink(targetPath);
     const canonical = await realpath(targetPath).catch((error) => {
-      if (error.code === 'ENOENT') return null;
+      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
       throw error;
     });
     // A dangling link resolves from the folder that really holds it. Older versions wrote

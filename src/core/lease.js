@@ -12,8 +12,16 @@ async function pathInfo(filePath) {
 }
 
 const processToken = randomUUID();
-// Linux only; elsewhere a lock from before a reboot is judged by its PID alone.
+// Linux exposes a boot ID and a process start time for identifying reused PIDs.
 const bootId = await readFile('/proc/sys/kernel/random/boot_id', 'utf8').then((id) => id.trim(), () => null);
+
+async function processStartTicks(pid) {
+  const stat = await readFile(`/proc/${pid}/stat`, 'utf8').catch(() => null);
+  // Fields after the last parenthesis start with field 3, the process state.
+  return stat?.slice(stat.lastIndexOf(')') + 2).split(' ')[19] || null;
+}
+
+const startTicks = bootId ? await processStartTicks(process.pid) : null;
 
 function processIsRunning(pid) {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -26,9 +34,16 @@ function processIsRunning(pid) {
 }
 
 // A crashed owner's PID can belong to another process after a reboot, or to this one after a restart.
-function ownerIsRunning(owner) {
+async function ownerIsRunning(owner) {
   if (!processIsRunning(owner?.pid)) return false;
   if (bootId && owner.boot_id && owner.boot_id !== bootId) return false;
+  if (owner.pid === process.pid && Number.isFinite(owner.time_origin)) {
+    return owner.time_origin === performance.timeOrigin;
+  }
+  if (bootId && owner.start_ticks) {
+    const start = await processStartTicks(owner.pid);
+    if (start && start !== owner.start_ticks) return false;
+  }
   return owner.pid !== process.pid || !owner.process || owner.process === processToken;
 }
 
@@ -44,7 +59,9 @@ export async function acquireDirectoryLease(root, { label = 'apply', recover } =
       version: 1,
       pid: process.pid,
       process: processToken,
+      time_origin: performance.timeOrigin,
       ...(bootId ? { boot_id: bootId } : {}),
+      ...(startTicks ? { start_ticks: startTicks } : {}),
       started_at: new Date().toISOString(),
     });
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -56,9 +73,12 @@ export async function acquireDirectoryLease(root, { label = 'apply', recover } =
         const previousOwner = entries.find((name) => name === 'owner.json'
           || /^owner-[\da-f-]+\.json$/.test(name));
         const owner = previousOwner
-          ? await readJson(path.join(lockPath, previousOwner), null).catch(() => null)
+          ? await readJson(path.join(lockPath, previousOwner), null).catch((error) => {
+            if (error instanceof SyntaxError) return null;
+            throw error;
+          })
           : null;
-        if (ownerIsRunning(owner)) {
+        if (await ownerIsRunning(owner)) {
           throw new Error(`Another SkillSync ${label} is already running`);
         }
         const lockInfo = await pathInfo(lockPath);

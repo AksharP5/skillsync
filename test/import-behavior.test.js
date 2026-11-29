@@ -274,7 +274,10 @@ test('remote --name overrides the selected skill name and rejects multiple skill
     () => cli(['add', 'example/multiple', '--name', 'renamed'], env),
     /--name requires exactly one selected skill/,
   );
-  assert.deepEqual(await readdir(path.join(vault, 'skills')), []);
+  const { stdout } = await cli(['add', 'example/multiple', '--list'], env);
+  assert.match(stdout, /Found 2 skills/);
+  assert.match(stdout, /- first \(first\)\n- second \(second\)/);
+  await assert.rejects(lstat(path.join(vault, 'skills')), { code: 'ENOENT' });
 
   await cli(['add', 'example/multiple', '--skill', 'second', '--name', 'renamed'], env);
   assert.deepEqual(await readdir(path.join(vault, 'skills')), ['renamed']);

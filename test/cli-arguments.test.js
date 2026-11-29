@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
-import { addTarget, applyLinks, devicePath, installSkill, loadDevice, loadLocalDevice } from '../src/core/device.js';
+import { addTarget, applyLinks, devicePath, installSkill, loadDevice, loadLocalDevice, setTargetAutoImport } from '../src/core/device.js';
 import { exists } from '../src/core/fs.js';
 import { git } from '../src/core/git.js';
 import { savePluginProfile } from '../src/core/plugins.js';
@@ -106,6 +106,8 @@ const invalid = [
   ['bogus', '--help'],
   ['connect'], ['connect', 'example/vault', '--bogus'], ['connect', 'example/vault', 'extra'],
   ['add'], ['add', ''], ['add', 'new-source', '--bogus'], ['add', 'new-source', '--conflict', 'bogus'], ['add', 'new-source', '--name', '../bad'],
+  ['add', 'new-source', '--list'], ['add', 'new-source', '--skill', ' , '],
+  ['add', 'new-source', '--no-install', '--target', 'codex'],
   ['import'], ['import', 'opencode', '--bogus'], ['import', 'opencode', '--conflict', 'bogus'], ['import', 'opencode', 'extra'],
   ['install'], ['install', '--bogus'], ['install', 'demo', '--dry-run'], ['install', 'demo', 'extra'], ['install', '../bad'],
   ['install', 'demo', '--target'], ['install', 'demo', '--device', 'remote', '--target'],
@@ -125,6 +127,7 @@ const invalid = [
   ['instructions', 'use', 'shared', 'extra'], ['instructions', 'link', 'AGENTS.md', 'extra'], ['instructions', 'use-device', 'local', 'extra'],
   ['instructions', 'fork', 'personal', 'extra'], ['instructions', 'fork', 'personal', '--name', 'other'],
   ['instructions', 'import', '--name', 'personal', '--from', '.codex/AGENTS.md', '--bogus'],
+  ['instructions', 'import', '--from', '.codex/AGENTS.md', '--to', ' , '],
   ...['status', 'profiles', 'show', 'import', 'use', 'auto-adopt']
     .map((subcommand) => ['plugins', subcommand, ...pluginOperands[subcommand] ?? [], '--bogus']),
   ['plugins', 'unknown'], ['plugins', 'show'], ['plugins', 'use'], ['plugins', 'auto-adopt', 'shared'],
@@ -133,6 +136,7 @@ const invalid = [
   ['plugins', 'import', '--name', 'another', '--plugin', 'demo@test', '--auto-adopt', '--no-auto-adopt'],
   ['plugins', 'import', '--name', 'another', '--plugin', 'demo@test', 'extra'],
   ['plugins', 'import', 'extra', '--name', 'another', '--plugin', 'demo@test'],
+  ['plugins', 'import', '--name', 'another', '--auto-adopt', '--plugin', ' , '],
   ['plugin', 'import', '--name', 'another', '--plugin', 'demo@test', 'extra'],
   ['device', 'unknown'], ['device', 'show'], ['device', 'show', 'local', '--bogus'], ['device', 'list', 'extra'],
   ['pack', 'unknown'], ['pack', 'show'], ['pack', 'show', 'demo', 'extra'], ['pack', 'install', 'demo', '--bogus'],
@@ -189,6 +193,54 @@ test('failures that depend on vault state commit and push nothing', async (t) =>
     assert.deepEqual(await snapshot().then((after) => [after.head, after.remote, after.device]), [head, remote, device], args.join(' '));
   }
   assert.match((await git(['status', '--porcelain'], vault)).stdout, /skills\/demo\/SKILL\.md/);
+});
+
+test('add rejects an unknown target before copying a skill into the vault', async (t) => {
+  const { vault, run, snapshot } = await fixture(t);
+  const before = await snapshot();
+  await assert.rejects(run(['add', 'new-source', '--target', 'missing']), /Unknown target on this device: missing/);
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(await exists(path.join(vault, 'skills', 'new-source')), false);
+});
+
+test('invalid remote and plugin edits leave newly detected local skills alone', async (t) => {
+  const { home, vault, run, snapshot } = await fixture(t);
+  await setTargetAutoImport({ vaultPath: vault, deviceId: 'local', name: 'codex', enabled: true });
+  const folder = path.join(home, 'local', 'codex', 'new');
+  await mkdir(folder);
+  await writeFile(path.join(folder, 'SKILL.md'), '# New local skill\n');
+  await writeFile(path.join(vault, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
+  const before = await snapshot();
+
+  for (const [args, message] of [
+    [['install', 'demo', '--device', 'missing'], /Unknown device: missing/],
+    [['plugins', 'auto-adopt', 'missing', 'on'], /Plugin profile not found: missing/],
+  ]) {
+    await assert.rejects(run(args), message);
+  }
+
+  assert.deepEqual(await snapshot(), before);
+  assert.equal(await exists(path.join(vault, 'skills', 'new')), false);
+  assert.equal(await readFile(path.join(folder, 'SKILL.md'), 'utf8'), '# New local skill\n');
+});
+
+test('installing an empty pack validates explicit targets and leaves pending edits alone', async (t) => {
+  const { vault, run, snapshot } = await fixture(t);
+  await writeFile(path.join(vault, 'packs', 'empty.json'), JSON.stringify({ name: 'empty', skills: [] }));
+  const before = await snapshot();
+  await assert.rejects(run(['pack', 'install', 'empty', '--target', 'missing']), /Unknown target on this device: missing/);
+  assert.match((await run(['pack', 'install', 'empty'])).stdout, /Pack empty has no skills/);
+  assert.deepEqual(await snapshot(), before);
+});
+
+test('instruction assignments reject local path options for remote devices', async (t) => {
+  const { run, snapshot } = await fixture(t);
+  const before = await snapshot();
+  for (const args of [['use', 'shared'], ['use-device', 'local']]) {
+    await assert.rejects(run(['instructions', ...args, '--device', 'remote', '--path', 'AGENTS.md']),
+      /--path applies only to the current device/);
+  }
+  assert.deepEqual(await snapshot(), before);
 });
 
 test('delete and uninstall clear assignments whose skill folder is already gone', async (t) => {

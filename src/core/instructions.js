@@ -6,7 +6,9 @@ import {
   readlink,
   realpath,
   rename,
+  rm,
   symlink,
+  unlink,
   writeFile,
 } from 'node:fs/promises';
 import path from 'node:path';
@@ -24,9 +26,44 @@ import {
   assertSafePathSegment,
   ensureDir,
   expandHome,
+  readJson,
   removePath,
+  writePrivateJson,
 } from './fs.js';
-import { commandExists } from './git.js';
+import { commandExists, git, gitPrivatePath, withVaultReferences } from './git.js';
+import { acquireDirectoryLease } from './lease.js';
+
+// Keep profile creation, assignment, projection and pruning serialized in this vault.
+async function withInstructionMutation(vaultPath, operation) {
+  const root = await gitPrivatePath(vaultPath, 'instructions')
+    || path.join(vaultPath, '.skillsync-local', 'instructions');
+  const release = await acquireDirectoryLease(root, { label: 'instructions update' });
+  try {
+    return await operation();
+  } finally {
+    await release();
+  }
+}
+
+function instructionMutation(operation) {
+  return (options) => withInstructionMutation(options.vaultPath, () => operation(options));
+}
+
+export const reconcileGlobalInstructionProviders = instructionMutation(reconcileProviders);
+export const assignGlobalInstructionsProfile = instructionMutation(assignProfile);
+export const selectGlobalInstructionsProfile = instructionMutation(selectProfile);
+export const importGlobalInstructionsProfile = instructionMutation(importProfile);
+export const forkGlobalInstructionsProfile = instructionMutation(forkProfile);
+export const addGlobalInstructionsPath = instructionMutation(addPath);
+export const removeGlobalInstructionsPath = instructionMutation(unlinkPath);
+export const applyGlobalInstructions = instructionMutation(applyInstructions);
+export const disableGlobalInstructions = instructionMutation(disableInstructions);
+export const enableGlobalInstructions = instructionMutation(enableInstructions);
+export const restoreReferencedSweptInstructionProfiles = instructionMutation(restoreSweptProfiles);
+
+export function sweepUnusedGlobalInstructionProfiles(vaultPath) {
+  return withInstructionMutation(vaultPath, () => sweepUnusedProfiles(vaultPath));
+}
 
 export const DEFAULT_GLOBAL_INSTRUCTIONS_PATH = '~/.codex/AGENTS.md';
 export const DEFAULT_CLAUDE_INSTRUCTIONS_PATH = '~/.claude/CLAUDE.md';
@@ -165,6 +202,21 @@ function profileFromVaultPath(vaultPath, source) {
   return profileId(profile);
 }
 
+async function assertOutsideVaultProfiles(vaultPath, destination) {
+  const [shared, named, cursor] = await Promise.all([
+    canonicalDestination(globalInstructionsVaultPath(vaultPath)),
+    canonicalDestination(globalInstructionsVaultPath(vaultPath, 'profile')),
+    canonicalDestination(cursorRuleVaultPath(vaultPath, 'profile')),
+  ]);
+  const directory = path.dirname(destination);
+  const extension = path.extname(destination);
+  if (destination === shared
+    || (directory === path.dirname(named) && extension === '.md')
+    || (directory === path.dirname(cursor) && extension === '.mdc')) {
+    throw new Error('Global instructions destination cannot be its vault profile file or another vault profile file');
+  }
+}
+
 // Ownership follows only this link's own target, so a link to another managed link
 // (such as CLAUDE.md -> AGENTS.md) is not mistaken for a profile link.
 async function ownedProfileAt(destination, vaultPath) {
@@ -233,7 +285,7 @@ export async function discoverGlobalInstructions({
   return discovered;
 }
 
-export async function reconcileGlobalInstructionProviders({
+async function reconcileProviders({
   vaultPath,
   deviceId = defaultDeviceId(),
   claudePath = DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
@@ -265,9 +317,11 @@ export async function reconcileGlobalInstructionProviders({
       };
     }
     const backup = info && !owned ? await backupPath(destination) : null;
+    let created = false;
     try {
       if (!info || backup) {
         await createOwnedInstructionsSymlink(source, destination);
+        created = true;
       }
       await configureGlobalInstructions({
         vaultPath,
@@ -277,6 +331,14 @@ export async function reconcileGlobalInstructionProviders({
         appliedProfile: agents.applied_profile,
       });
     } catch (error) {
+      if (created && !backup) {
+        try {
+          if (await ownedProfileAt(destination, vaultPath) === agents.profile) await unlink(destination);
+        } catch (rollbackError) {
+          throw new AggregateError([error, rollbackError],
+            `${error.message}\nCould not remove the provisional Claude link at ${destination}: ${rollbackError.message}`);
+        }
+      }
       await restoreInstructionBackups(backup ? [{ destination, backup }] : [], error);
     }
     return {
@@ -288,18 +350,27 @@ export async function reconcileGlobalInstructionProviders({
   }
 
   if (!claudeEnabled && automaticPath) {
-    if (await ownedProfileAt(destination, vaultPath)) {
-      await removePath(destination);
+    const link = await ownedProfileAt(destination, vaultPath) ? await readlink(destination) : null;
+    if (link !== null) await unlink(destination);
+    try {
+      await configureGlobalInstructions({
+        vaultPath,
+        deviceId,
+        targetPaths: paths.filter((targetPath) => resolvedDestination(targetPath) !== destination),
+        automaticPaths: automaticPaths.filter(
+          (targetPath) => resolvedDestination(targetPath) !== destination,
+        ),
+        appliedProfile: agents.applied_profile,
+      });
+    } catch (error) {
+      try {
+        if (link !== null) await symlink(link, destination, 'file');
+      } catch (rollbackError) {
+        throw new AggregateError([error, rollbackError],
+          `${error.message}\nCould not restore the Claude link at ${destination}: ${rollbackError.message}`);
+      }
+      throw error;
     }
-    await configureGlobalInstructions({
-      vaultPath,
-      deviceId,
-      targetPaths: paths.filter((targetPath) => resolvedDestination(targetPath) !== destination),
-      automaticPaths: automaticPaths.filter(
-        (targetPath) => resolvedDestination(targetPath) !== destination,
-      ),
-      appliedProfile: agents.applied_profile,
-    });
     return {
       changed: true,
       claudeEnabled: false,
@@ -344,27 +415,83 @@ export async function listGlobalInstructionProfiles(vaultPath) {
   return profiles.sort((left, right) => left.id.localeCompare(right.id));
 }
 
-export async function listUnusedGlobalInstructionProfiles(vaultPath) {
-  const [profiles, devices] = await Promise.all([
-    listGlobalInstructionProfiles(vaultPath),
-    listDevices(vaultPath),
-  ]);
+async function referencedInstructionProfiles(vaultPath) {
   const used = new Set();
-  for (const device of devices) {
+  for (const device of await listDevices(vaultPath)) {
     const agents = device.instructions.agents;
     if (agents?.profile) used.add(agents.profile);
     if (agents?.applied_profile) used.add(agents.applied_profile);
   }
+  return used;
+}
+
+export async function listUnusedGlobalInstructionProfiles(vaultPath) {
+  const [profiles, used] = await Promise.all([
+    listGlobalInstructionProfiles(vaultPath),
+    referencedInstructionProfiles(vaultPath),
+  ]);
   return profiles.filter((profile) => !used.has(profile.id));
 }
 
-export async function sweepUnusedGlobalInstructionProfiles(vaultPath) {
-  const unused = await listUnusedGlobalInstructionProfiles(vaultPath);
-  for (const profile of unused) {
-    await removePath(profile.path);
-    await removePath(cursorRuleVaultPath(vaultPath, profile.id));
-  }
-  return unused.map((profile) => profile.id);
+async function readSweptProfiles(journal) {
+  return (await readJson(journal, [])).map(profileId);
+}
+
+const SWEPT_PROFILES_FILE = 'swept-instruction-profiles.json';
+
+async function sweepUnusedProfiles(vaultPath) {
+  return withVaultReferences(vaultPath, async () => {
+    const unused = await listUnusedGlobalInstructionProfiles(vaultPath);
+    if (!unused.length) return [];
+    const journal = await gitPrivatePath(vaultPath, SWEPT_PROFILES_FILE);
+    if (journal) {
+      // CLI mutations can sweep before sync, and either command can stop before publishing.
+      const swept = await readSweptProfiles(journal);
+      await writePrivateJson(journal, [...new Set([...swept, ...unused.map(({ id }) => id)])].sort());
+    }
+    for (const profile of unused) {
+      await removePath(cursorRuleVaultPath(vaultPath, profile.id));
+      await removePath(profile.path);
+    }
+    return unused.map((profile) => profile.id);
+  });
+}
+
+function restoreSweptProfiles({ vaultPath }) {
+  return withVaultReferences(vaultPath, async () => {
+    const journal = await gitPrivatePath(vaultPath, SWEPT_PROFILES_FILE);
+    if (!journal) return [];
+    const swept = await readSweptProfiles(journal);
+    if (!swept.length) return [];
+    const used = await referencedInstructionProfiles(vaultPath);
+    const { stdout } = await git([
+      'ls-tree', '-r', '--name-only', '-z', '@{u}', '--',
+      'globals/AGENTS.md', 'globals/agents', 'globals/cursor',
+    ], vaultPath);
+    const upstream = new Set(stdout.split('\0'));
+    const pending = [];
+    const restored = [];
+    for (const profile of swept) {
+      const source = globalInstructionsVaultPath('', profile).split(path.sep).join('/');
+      if (!upstream.has(source)) continue;
+      if (!used.has(profile)) {
+        pending.push(profile);
+        continue;
+      }
+      const cursor = cursorRuleVaultPath('', profile).split(path.sep).join('/');
+      const missing = [];
+      for (const file of [source, cursor]) {
+        if (upstream.has(file) && !await pathInfo(path.join(vaultPath, file))) missing.push(file);
+      }
+      if (missing.length) {
+        await git(['--literal-pathspecs', 'checkout', '@{u}', '--', ...missing], vaultPath);
+        restored.push(profile);
+      }
+    }
+    if (pending.length) await writePrivateJson(journal, pending);
+    else await rm(journal, { force: true });
+    return restored;
+  });
 }
 
 export async function inspectGlobalInstructions({
@@ -412,14 +539,24 @@ async function backupPath(destination) {
   return backup;
 }
 
-async function createOwnedInstructionsSymlink(source, destination) {
+async function createOwnedInstructionsSymlink(source, destination, { replace = false } = {}) {
   await ensureDir(path.dirname(destination));
   const [parent, target] = await Promise.all([
     realpath(path.dirname(destination)),
     realpath(source),
   ]);
   const relative = path.relative(parent, target);
-  await symlink(relative, destination, 'file');
+  if (!replace) {
+    await symlink(relative, destination, 'file');
+    return;
+  }
+  const temporary = path.join(parent, `.skillsync-link-${randomUUID()}`);
+  await symlink(relative, temporary, 'file');
+  try {
+    await rename(temporary, destination);
+  } finally {
+    await removePath(temporary);
+  }
 }
 
 async function writeInstructionsFile(destination, content) {
@@ -490,7 +627,7 @@ async function requireProfile(vaultPath, profile) {
   return { profile: normalized, source };
 }
 
-export async function assignGlobalInstructionsProfile({
+async function assignProfile({
   vaultPath,
   deviceId = defaultDeviceId(),
   profile,
@@ -508,7 +645,7 @@ export async function assignGlobalInstructionsProfile({
   return selected;
 }
 
-export async function selectGlobalInstructionsProfile({
+async function selectProfile({
   vaultPath,
   deviceId = defaultDeviceId(),
   profile,
@@ -531,9 +668,8 @@ export async function selectGlobalInstructionsProfile({
         : [DEFAULT_GLOBAL_INSTRUCTIONS_PATH]
   ).map(resolvedDestination))];
   const destinations = new Set(await Promise.all(paths.map(canonicalDestination)));
-  if (destinations.has(await canonicalDestination(selected.source))
-    || destinations.has(await canonicalDestination(cursorRuleVaultPath(vaultPath, selected.profile)))) {
-    throw new Error('Global instructions destination cannot be its vault profile file');
+  for (const destination of destinations) {
+    await assertOutsideVaultProfiles(vaultPath, destination);
   }
   const removed = [];
   for (const targetPath of device.instructions.agents?.paths || []) {
@@ -560,7 +696,7 @@ export async function selectGlobalInstructionsProfile({
       automaticPaths: (device.instructions.agents?.auto_paths || []).map(resolvedDestination),
       appliedProfile: device.instructions.agents?.applied_profile,
     });
-    await applyGlobalInstructions({ vaultPath, deviceId });
+    await applyInstructions({ vaultPath, deviceId });
   } catch (error) {
     await restoreInstructionBackups(backups, error, { onlyMissing: true });
   }
@@ -571,7 +707,7 @@ export async function selectGlobalInstructionsProfile({
   };
 }
 
-export async function importGlobalInstructionsProfile({
+async function importProfile({
   vaultPath,
   deviceId = defaultDeviceId(),
   profile = deviceId,
@@ -608,7 +744,7 @@ export async function importGlobalInstructionsProfile({
     await writeInstructionsFile(selectedPath, content);
   }
   const paths = targetPaths?.length ? targetPaths : [sourcePath];
-  const result = await selectGlobalInstructionsProfile({
+  const result = await selectProfile({
     vaultPath,
     deviceId,
     profile: selected,
@@ -621,7 +757,7 @@ export async function importGlobalInstructionsProfile({
   };
 }
 
-export async function forkGlobalInstructionsProfile({
+async function forkProfile({
   vaultPath,
   deviceId = defaultDeviceId(),
   profile,
@@ -637,7 +773,7 @@ export async function forkGlobalInstructionsProfile({
   }
   await writeInstructionsFile(destination, await readFile(source));
   try {
-    return await selectGlobalInstructionsProfile({
+    return await selectProfile({
       vaultPath,
       deviceId,
       profile: next,
@@ -658,7 +794,7 @@ export async function forkGlobalInstructionsProfile({
   }
 }
 
-export async function addGlobalInstructionsPath({
+async function addPath({
   vaultPath,
   deviceId = defaultDeviceId(),
   targetPath,
@@ -670,7 +806,7 @@ export async function addGlobalInstructionsPath({
     ...(device.instructions.agents?.paths || []),
     targetPath,
   ])];
-  return selectGlobalInstructionsProfile({
+  return selectProfile({
     vaultPath,
     deviceId,
     profile,
@@ -678,7 +814,7 @@ export async function addGlobalInstructionsPath({
   });
 }
 
-export async function removeGlobalInstructionsPath({
+async function unlinkPath({
   vaultPath,
   deviceId = defaultDeviceId(),
   targetPath,
@@ -717,7 +853,7 @@ export async function removeGlobalInstructionsPath({
   return { destination, paths };
 }
 
-export async function applyGlobalInstructions({
+async function applyInstructions({
   vaultPath,
   deviceId = defaultDeviceId(),
 }) {
@@ -732,7 +868,7 @@ export async function applyGlobalInstructions({
     });
     return {
       enabled: false,
-      prunedProfiles: await sweepUnusedGlobalInstructionProfiles(vaultPath),
+      prunedProfiles: await sweepUnusedProfiles(vaultPath),
     };
   }
   const paths = agents.paths || [];
@@ -765,7 +901,7 @@ export async function applyGlobalInstructions({
     return {
       enabled: false,
       paths,
-      prunedProfiles: await sweepUnusedGlobalInstructionProfiles(vaultPath),
+      prunedProfiles: await sweepUnusedProfiles(vaultPath),
     };
   }
 
@@ -780,7 +916,9 @@ export async function applyGlobalInstructions({
         throw new Error(`Refusing to overwrite unmanaged global instructions: ${destination}`);
       }
     }
-    updates.set(await canonicalDestination(targetPath), {
+    const canonical = await canonicalDestination(targetPath);
+    await assertOutsideVaultProfiles(vaultPath, canonical);
+    updates.set(canonical, {
       destination,
       replace: Boolean(destinationInfo),
     });
@@ -789,10 +927,10 @@ export async function applyGlobalInstructions({
     await updateCursorRule(vaultPath, selected);
   }
   for (const { destination, replace } of updates.values()) {
-    if (replace) await removePath(destination);
     await createOwnedInstructionsSymlink(
       projectedInstructionsSource(vaultPath, selected, destination),
       destination,
+      { replace },
     );
   }
   await configureGlobalInstructions({
@@ -807,11 +945,11 @@ export async function applyGlobalInstructions({
     source,
     paths,
     hash: await globalInstructionsHash(source),
-    prunedProfiles: await sweepUnusedGlobalInstructionProfiles(vaultPath),
+    prunedProfiles: await sweepUnusedProfiles(vaultPath),
   };
 }
 
-export async function disableGlobalInstructions({
+async function disableInstructions({
   vaultPath,
   deviceId = defaultDeviceId(),
 }) {
@@ -822,14 +960,14 @@ export async function disableGlobalInstructions({
     deviceId,
     profile: null,
   });
-  const result = await applyGlobalInstructions({ vaultPath, deviceId });
+  const result = await applyInstructions({ vaultPath, deviceId });
   return {
     disabled: true,
     destinations: result.paths.map(resolvedDestination),
   };
 }
 
-export async function enableGlobalInstructions({
+async function enableInstructions({
   vaultPath,
   deviceId = defaultDeviceId(),
   targetPath = DEFAULT_GLOBAL_INSTRUCTIONS_PATH,
@@ -858,7 +996,7 @@ export async function enableGlobalInstructions({
     }
   }
   if (strategy === 'from-local') {
-    const result = await importGlobalInstructionsProfile({
+    const result = await importProfile({
       vaultPath,
       deviceId,
       profile: profile || deviceId,
@@ -875,7 +1013,7 @@ export async function enableGlobalInstructions({
     throw new Error(`Unsupported global instructions strategy: ${strategy}`);
   }
   const selected = profile || LEGACY_GLOBAL_INSTRUCTIONS_PROFILE;
-  const result = await selectGlobalInstructionsProfile({
+  const result = await selectProfile({
     vaultPath,
     deviceId,
     profile: selected,

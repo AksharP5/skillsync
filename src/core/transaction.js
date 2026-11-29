@@ -7,6 +7,7 @@ import {
   cp,
   lstat,
   mkdir,
+  mkdtemp,
   readdir,
   readlink,
   realpath,
@@ -324,11 +325,21 @@ async function recoverInterrupted(root, allowedRoots) {
   const markerPath = path.join(root, 'in-progress.json');
   const marker = await readJson(markerPath, null);
   if (!marker) return;
-  if (marker.version !== 1) throw new Error('Invalid projection recovery marker');
+  if (![1, 2].includes(marker.version)) throw new Error('Invalid projection recovery marker');
   const deviceId = assertSafePathSegment(marker.device_id, 'Device ID');
   const id = assertSafePathSegment(marker.backup_id, 'Backup ID');
   const backupPath = path.join(root, 'backups', deviceId, id);
   const manifest = await readJson(path.join(backupPath, 'manifest.json'));
+  if (marker.version === 2) {
+    const snapshotId = assertSafePathSegment(marker.rollback_snapshot, 'Rollback snapshot ID');
+    const snapshotPath = path.join(backupPath, snapshotId);
+    const snapshot = await readJson(path.join(snapshotPath, 'manifest.json'));
+    // Rollback can use a historical target previously approved in the original backup.
+    await restoreBackup(snapshotPath, snapshot, deviceId, normalizeRoots(manifest.roots));
+    await updateManifest(backupPath, manifest, 'applied');
+    await removePath(markerPath);
+    return;
+  }
   await restoreBackup(backupPath, manifest, deviceId, allowedRoots);
   await updateManifest(backupPath, manifest, 'recovered');
   await removePath(markerPath);
@@ -441,14 +452,32 @@ async function rollbackBackup({ vaultPath, deviceId, allowedRoots, backupId: id 
   if (manifest.state !== 'applied') throw new Error(`Projection backup is not available: ${id}`);
   await preflightBackup(backupPath, manifest, deviceId, allowedRoots);
   // Keep what rollback replaces, which can include edits made after the apply.
-  const replacedPath = path.join(backupPath, 'replaced');
+  const replacedPath = await mkdtemp(path.join(backupPath, 'replaced-'));
   const replaced = [];
   for (const [index, entry] of manifest.entries.entries()) {
     replaced.push(await captureEntry(entry.destination, replacedPath, index));
   }
-  await writePrivateJson(path.join(replacedPath, 'manifest.json'), { entries: replaced });
-  await restoreBackup(backupPath, manifest, deviceId, allowedRoots);
-  await updateManifest(backupPath, manifest, 'rolled-back');
+  const snapshotId = path.basename(replacedPath);
+  await writePrivateJson(path.join(replacedPath, 'manifest.json'), {
+    ...manifest, id: snapshotId, entries: replaced,
+  });
+  const markerPath = path.join(root, 'in-progress.json');
+  await writePrivateJson(markerPath, {
+    version: 2, device_id: deviceId, backup_id: id, rollback_snapshot: snapshotId,
+  });
+  try {
+    await restoreBackup(backupPath, manifest, deviceId, allowedRoots);
+    await updateManifest(backupPath, manifest, 'rolled-back');
+    await removePath(markerPath);
+  } catch (error) {
+    await recoverInterrupted(root, allowedRoots).catch((recoveryError) => {
+      throw new AggregateError([error, recoveryError],
+        `Projection rollback failed: ${error.message}\nRecovery also failed: ${recoveryError.message}`, {
+          cause: error,
+        });
+    });
+    throw error;
+  }
   return {
     backupId: id,
     restored: manifest.entries.length,
@@ -478,13 +507,16 @@ export async function rollbackLatestFilesystemBackup({ vaultPath, deviceId, root
   return withLock(root, allowedRoots, async () => {
     const deviceRoot = path.join(root, 'backups', assertSafePathSegment(deviceId, 'Device ID'));
     const ids = await readBackupIds(deviceRoot);
+    const missing = Symbol('missing backup manifest');
     for (const id of ids.sort((left, right) => right.localeCompare(left))) {
       const manifest = await readJson(
         path.join(deviceRoot, id, 'manifest.json'),
-        null,
-      ).catch(() => null);
-      if (manifest?.state !== 'applied') continue;
-      if (!Array.isArray(manifest.roots)
+        missing,
+      ).catch((error) => {
+        throw new Error(`Could not read projection backup ${id}: ${error.message}`, { cause: error });
+      });
+      if (manifest === missing || ['in-progress', 'recovered', 'rolled-back'].includes(manifest?.state)) continue;
+      if (manifest?.state !== 'applied' || !Array.isArray(manifest.roots)
         || manifest.roots.some((root) => typeof root !== 'string')) {
         throw new Error(`Invalid projection backup manifest: ${id}`);
       }

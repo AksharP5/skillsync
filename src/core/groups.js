@@ -227,14 +227,14 @@ function buildCategories({ configuredCategories, packs, skillNames }) {
   const categories = Object.create(null);
   for (const [category, names] of Object.entries(configuredCategories)) {
     if (!Array.isArray(names)) continue;
-    categories[category] = names.filter((name) => skillNames.includes(name)).sort();
+    categories[category] = [...new Set(names.filter((name) => skillNames.includes(name)))].sort();
   }
   for (const [packName, pack] of Object.entries(packs)) {
     if (!categories[packName]) categories[packName] = pack.skills;
   }
   const assigned = new Set(Object.values(categories).flat());
   const ungrouped = skillNames.filter((name) => !assigned.has(name));
-  if (ungrouped.length) categories.ungrouped = ungrouped;
+  if (ungrouped.length) categories.ungrouped = [...(categories.ungrouped || []), ...ungrouped].sort();
   return categories;
 }
 

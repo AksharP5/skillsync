@@ -196,6 +196,8 @@ You can also select the profile used by another device. Remote assignments apply
 skillsync instructions use-device laptop --device workstation
 ```
 
+Set instruction destinations on the device that owns them. The `--path` option applies only to the current device.
+
 Exact-content imports reuse an existing profile by default. If a device sharing a profile should diverge, fork it before editing:
 
 ```bash
@@ -214,7 +216,9 @@ Repeat `--to` to import instructions to several destinations, or pass a comma-se
 
 Instruction destinations are saved as absolute paths when you import, select, enable, or link a profile, so later commands keep using the same files from any directory. For a relative destination saved by an older version, reselect its profile from the original directory to anchor the existing paths.
 
-After a profile switch, the old profile remains available while any device still selects it or reports it as applied. SkillSync removes it only after every affected device reports the replacement was successfully applied. Disabling leaves standalone local copies, including links left by an interrupted profile switch. Replacing managed paths with an explicit `--path` or `--from` also leaves the old linked files as standalone copies, except `~/.claude/CLAUDE.md` while Claude Code is installed, which follows the newly selected profile. Project-specific `AGENTS.md` and `CLAUDE.md` files are not affected.
+After a profile switch, the old profile remains available while any device still selects it or reports it as applied. If another device selects or applies a profile before its removal is pushed, sync restores it before retrying the push. If the removal was published first, sync rejects a new assignment to that profile. Select an available profile or disable the assignment, then sync again.
+
+Disabling leaves standalone local copies, including links left by an interrupted profile switch. Replacing managed paths with an explicit `--path` or `--from` also leaves the old linked files as standalone copies, except `~/.claude/CLAUDE.md` while Claude Code is installed, which follows the newly selected profile. Project-specific `AGENTS.md` and `CLAUDE.md` files are not affected.
 
 Unlinking a path leaves a standalone local copy unless another configured path reaches the same file through a directory symlink. In that case, the remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
 
@@ -321,6 +325,8 @@ skillsync add https://github.com/example-org/example-skill --skill example-skill
 ```
 
 Use `--name` to override the name of one selected remote skill. For repositories containing multiple skills, select one with `--skill` first. A root skill without a frontmatter name uses the repository name.
+
+Use `--list` to preview the skills in a Git source without adding anything to your vault. Use `--no-install` to skip choosing an install destination as part of `add`.
 
 Install a vaulted skill on this device:
 
@@ -513,7 +519,7 @@ Vault deletion validates every desired device document before rewriting assignme
 
 Explicit deletion and automatic cleanup support imported read-only directories, including the skill root. They retain the complete skill with its original permissions under Git's private `skillsync/deleted-skills/` directory, or `.skillsync-local/deleted-skills/` in a plain vault. These backups stay on this device, are not indexed as skills, and are not automatically pruned. With Git metadata on another filesystem, deletion stages beside the skill and copies the backup into Git metadata before updating assignments and the registry.
 
-If a metadata write fails, deletion restores the skill and leaves its registry entry intact. Assignments already cleared remain cleared. Repair the reported error and retry deletion to finish.
+If a metadata write fails, deletion rolls back the skill, registry entry, and any assignment changes. If rollback also fails, SkillSync reports both errors. Repair the reported error and retry deletion.
 
 By default, unused skills remain in the vault. To clean them up automatically during full syncs:
 
@@ -540,6 +546,8 @@ skillsync sync
 ```
 
 Sync leaves `registry.json` untouched when its entries and metadata are unchanged.
+
+A Git checkout accepts one SkillSync sync at a time, through pull, local reconciliation, and push. A second sync reports that the first is running. Linked worktrees have their own locks, and optional agent plugin updates run after the sync lock is released.
 
 If another device pushes first, sync pulls its changes, validates and applies them locally, and updates the device report before retrying the push once. A second rejection stops sync with an error.
 
@@ -569,13 +577,15 @@ Directory hashes include file lengths so binary content cannot be mistaken for f
 
 Copy-mode updates, removal, and rollback support read-only skill directories, including the skill root. Deployed copies and retained backups preserve their directory modes.
 
-Copy checks use bounded memory for large files. If a file grows or shrinks while it is being checked, sync stops; retry after the file stops changing.
+Vault and copy hashes use bounded memory for large files. If a large file grows or shrinks while it is being hashed, sync stops. Retry after the file stops changing.
 
 Cleanup prepares read-only directories before its first removal pass, preventing overlapping permission-error retries at the replacement path.
 
 New backups of replaced local folders preserve nested symlinks exactly, including relative paths. Rollback preserves those link targets when restoring the folder. Backup pruning reserves the active snapshot within its ten-backup budget, even if the clock moves backward.
 
 When reconciliation fails, sync records recovery state before restoring changed projections. If restoration fails, repairing the reported error lets the next daemon cycle restore the backup before planning a new apply, without a restart.
+
+Manual rollback saves the current projections before it starts, including any edits made after sync. If rollback is interrupted, the next apply or rollback restores those projections first. Each attempt keeps its own backup.
 
 Projection apply holds its local lock through instruction and plugin reconciliation, scanning, and report publication, even when no projections change. Failed reconciliation restores changed projections before releasing that lease. Rollback uses the same lock. A competing live writer is refused; an abandoned writer's lock is recovered automatically before applying. Lock cleanup removes only its own lease, so concurrent recovery cannot remove a newer writer's lock. Locks from older releases remain readable, including the one-minute grace period for a writer still starting. Restart an older daemon when upgrading so all writers use the same locking protocol.
 
@@ -681,7 +691,7 @@ skillsync groups [--summary]
 skillsync pack list
 skillsync pack show <pack>
 skillsync pack install <pack> [--target targets] [--global]
-skillsync add <skill-folder-or-git-url> [--name name] [--skill name] [--target targets] [--global] [--conflict skip|use-vault|overwrite-vault|rename]
+skillsync add <skill-folder-or-git-url> [--name name] [--skill name] [--list] [--target targets] [--global] [--no-install] [--conflict skip|use-vault|overwrite-vault|rename]
 skillsync import <hermes|codex|opencode> [--conflict skip|use-vault|overwrite-vault|rename]
 skillsync install <skill> [--device id] [--target targets] [--global]
 skillsync uninstall <skill> [--device id] [--target targets] [--global]

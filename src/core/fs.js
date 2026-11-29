@@ -1,4 +1,4 @@
-import { chmod, cp, lstat, mkdir, open, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, lstat, mkdir, open, readFile, readdir, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -118,38 +118,40 @@ export async function readSkillName(skillDir) {
   return slugifySkillName(path.basename(skillDir));
 }
 
-async function walk(dirPath, root = dirPath) {
-  const entries = await import('node:fs/promises').then(({ readdir }) => readdir(dirPath, { withFileTypes: true }));
-  const files = [];
+async function walk(dirPath, root, files) {
+  const entries = await readdir(dirPath, { withFileTypes: true });
   for (const entry of entries) {
     if (entry.name === '.git' || entry.name === '.DS_Store') continue;
     const fullPath = path.join(dirPath, entry.name);
     if (entry.isDirectory()) {
-      files.push(...await walk(fullPath, root));
+      await walk(fullPath, root, files);
     } else if (entry.isFile() || entry.isSymbolicLink()) {
       files.push(path.relative(root, fullPath));
     }
   }
-  return files.sort();
 }
 
 export async function hashDirectory(dirPath, { exclude = [], includeExecutableBits = false, legacy = false } = {}) {
   const hash = createHash('sha256');
   const excluded = new Set(exclude.map((relativePath) => relativePath.split(path.sep).join(path.posix.sep)));
-  const files = (await walk(dirPath))
-    .filter((relativePath) => !excluded.has(relativePath.split(path.sep).join(path.posix.sep)));
-  for (const relativePath of files) {
+  const files = [];
+  await walk(dirPath, dirPath, files);
+  for (const relativePath of files.sort()) {
+    if (excluded.has(relativePath.split(path.sep).join(path.posix.sep))) continue;
     const filePath = path.join(dirPath, relativePath);
     hash.update(relativePath);
     hash.update('\0');
     // A link to a directory or a missing path has no file content to hash; hash where it points instead.
-    if ((await lstat(filePath)).isSymbolicLink() && !(await stat(filePath).catch(() => null))?.isFile()) {
-      hash.update(`symlink\0${await readlink(filePath)}\0`);
-      continue;
+    let info = await lstat(filePath);
+    if (info.isSymbolicLink()) {
+      info = await stat(filePath).catch(() => null);
+      if (!info?.isFile()) {
+        hash.update(`symlink\0${await readlink(filePath)}\0`);
+        continue;
+      }
     }
-    const info = includeExecutableBits ? await stat(filePath) : null;
-    if (info) hash.update(`${info.mode & 0o111}\0`);
-    if (info?.size > 1024 * 1024) {
+    if (includeExecutableBits) hash.update(`${info.mode & 0o111}\0`);
+    if (info.size > 1024 * 1024) {
       const file = await open(filePath, 'r');
       try {
         if (!legacy) hash.update(`${info.size}\0`);
