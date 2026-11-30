@@ -226,7 +226,7 @@ async function applyOperation(operation) {
   await replaceWithSymlink(operation.source, operation.destination);
 }
 
-function validateManifest(backupPath, manifest, deviceId) {
+async function preflightBackup(backupPath, manifest, deviceId, allowedRoots) {
   if (!manifest
     || manifest.version !== BACKUP_VERSION
     || manifest.device_id !== deviceId
@@ -235,6 +235,9 @@ function validateManifest(backupPath, manifest, deviceId) {
     throw new Error('Invalid projection backup manifest');
   }
   const roots = normalizeRoots(manifest.roots);
+  if (allowedRoots && roots.some((root) => !allowedRoots.includes(root))) {
+    throw new Error('Projection backup references an unapproved target');
+  }
   if (manifest.id !== path.basename(backupPath)) {
     throw new Error('Projection backup ID does not match its directory');
   }
@@ -261,18 +264,7 @@ function validateManifest(backupPath, manifest, deviceId) {
       && (!Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777)) {
       throw new Error('Projection backup file mode is invalid');
     }
-  }
-  return roots;
-}
-
-async function preflightBackup(backupPath, manifest, deviceId, allowedRoots) {
-  const roots = validateManifest(backupPath, manifest, deviceId);
-  if (roots.some((root) => !allowedRoots.includes(root))) {
-    throw new Error('Projection backup references an unapproved target');
-  }
-  for (const entry of manifest.entries) {
-    if (entry.type !== 'file' && entry.type !== 'directory') continue;
-    const info = await pathInfo(path.resolve(entry.stored));
+    const info = await pathInfo(stored);
     if (entry.type === 'file' && !info?.isFile()) {
       throw new Error('Projection backup file is missing or invalid');
     }
@@ -350,7 +342,7 @@ async function pruneBackups(root, deviceId, activeBackupId) {
     });
     if (!['applied', 'recovered', 'rolled-back'].includes(manifest?.state)) continue;
     try {
-      validateManifest(backup, manifest, deviceId);
+      await preflightBackup(backup, manifest, deviceId);
     } catch {
       // Keep damaged records for inspection. They cannot displace a known backup.
       continue;
