@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -214,6 +214,77 @@ test('a broken Claude directory does not block a custom unlink when Claude Code 
   assert.equal(await readFile(custom, 'utf8'), content);
 });
 
+test('case-insensitive spellings preserve managed Claude and retained instructions', async (t) => {
+  const { home, vault, claude, cli } = await fixture(t);
+  const alternateClaude = path.join(path.dirname(claude), 'claude.md');
+  try {
+    await lstat(alternateClaude);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return t.skip('requires a case-insensitive filesystem');
+  }
+  await cli(['instructions', 'link', alternateClaude]);
+  const before = (await loadLocalDevice(vault, 'workstation')).instructions.agents.paths;
+  const claudeInode = (await lstat(claude)).ino;
+  await assert.rejects(() => cli(['instructions', 'unlink', alternateClaude]), /Claude instructions are automatically managed/);
+  assert.equal((await lstat(claude)).ino, claudeInode);
+  assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, before);
+
+  const upper = path.join(home, 'notes', 'NOTES.md');
+  const lower = path.join(home, 'notes', 'notes.md');
+  await cli(['instructions', 'link', upper]);
+  const inode = (await lstat(upper)).ino;
+  await cli(['instructions', 'link', lower]);
+  const retained = await cli(['instructions', 'unlink', lower]);
+  assert.match(retained.stdout, /Unlinked .* from this device's configuration\./);
+  assert.doesNotMatch(retained.stdout, /standalone local copy remains/);
+  assert.equal((await lstat(upper)).ino, inode);
+  assert.equal(await readFile(upper, 'utf8'), content);
+  assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(upper));
+
+  await unlink(upper);
+  await assert.rejects(() => cli(['instructions', 'unlink', lower]), /path is not linked/);
+  assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(upper));
+  await cli(['sync', '--no-pull']);
+  assert.equal((await lstat(upper)).isSymbolicLink(), true);
+
+  const cursor = path.join(home, 'notes', 'skillsync.mdc');
+  await cli(['instructions', 'link', cursor]);
+  const detached = await cli(['instructions', 'unlink', path.join(path.dirname(cursor), 'SKILLSYNC.mdc')]);
+  assert.match(detached.stdout, /standalone local copy remains/);
+  assert.equal((await lstat(cursor)).isFile(), true);
+  assert.equal(await readFile(cursor, 'utf8'), `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`);
+});
+
+test('differently cased hard link entries stay independent on a case-sensitive filesystem', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const upper = path.join(home, 'notes', 'NOTES.md');
+  const lower = path.join(home, 'notes', 'notes.md');
+  await cli(['instructions', 'link', upper]);
+  try {
+    await link(upper, lower);
+  } catch (error) {
+    if (!['EEXIST', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'].includes(error.code)) throw error;
+    return t.skip('requires distinct case-sensitive hard links');
+  }
+  const first = await lstat(upper);
+  const second = await lstat(lower);
+  if (!second.isSymbolicLink() || first.ino !== second.ino || first.dev !== second.dev) {
+    return t.skip('requires a filesystem that hard links symlinks directly');
+  }
+
+  await assert.rejects(() => cli(['instructions', 'unlink', lower]), /path is not linked/);
+  await cli(['instructions', 'link', lower]);
+  await cli(['instructions', 'unlink', upper]);
+
+  assert.equal((await lstat(upper)).isFile(), true);
+  assert.equal(await readFile(upper, 'utf8'), content);
+  const retained = await lstat(lower);
+  assert.equal(retained.ino, second.ino);
+  assert.equal(retained.isSymbolicLink(), true);
+  assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(lower));
+});
+
 for (const claudeOnly of [false, true]) {
   test(`instruction settings offer only supported unlink choices with ${claudeOnly ? 'Claude alone' : 'Codex and Claude'}`, async (t) => {
     const { codex, claude, cli } = await fixture(t, { claudeOnly });
@@ -233,7 +304,7 @@ for (const claudeOnly of [false, true]) {
       assert.ok(profiles.values.includes('disable'));
       assert.equal(profiles.values.includes('unlink'), !claudeOnly);
       if (!claudeOnly) {
-        assert.deepEqual(captured.find(({ message }) => message === 'Path to leave as a standalone copy').values, [codex]);
+        assert.deepEqual(captured.find(({ message }) => message === 'Global instructions path to unlink').values, [codex]);
       }
       return true;
     });

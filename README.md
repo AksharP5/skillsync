@@ -169,7 +169,7 @@ SkillSync generates this rule from the selected `AGENTS.md` profile. Destination
 
 If refreshing a generated Cursor rule fails, SkillSync keeps the previous complete rule until a later successful sync.
 
-Unlinking or disabling leaves a standalone Cursor rule with the latest profile content, even if the generated file is missing. To recover a replaced Cursor link, use the `--use-vault` command above with `~/.cursor/rules/skillsync.mdc` as the path.
+When unlinking or disabling detaches a managed Cursor rule, SkillSync leaves a standalone copy with the latest profile content, even if the generated file is missing. To recover a replaced Cursor link, use the `--use-vault` command above with `~/.cursor/rules/skillsync.mdc` as the path.
 
 Cursor CLI discovers rules in parent directories, so this home-directory rule applies to projects beneath your home. For projects outside your home directory, use a project-level Cursor rule or `AGENTS.md`. `~/.cursor/AGENTS.md` is not a global instruction location.
 
@@ -220,7 +220,7 @@ After a profile switch, the old profile remains available while any device still
 
 Disabling leaves standalone local copies, including links left by an interrupted profile switch. Replacing managed paths with an explicit `--path` or `--from` also leaves the old linked files as standalone copies, except `~/.claude/CLAUDE.md` while Claude Code is installed, which follows the newly selected profile. Project-specific `AGENTS.md` and `CLAUDE.md` files are not affected.
 
-Unlinking a path leaves a standalone local copy unless another configured path reaches the same file through a directory symlink. In that case, the remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
+Unlinking a path leaves a standalone local copy unless another configured path reaches the same directory entry. A directory symlink or alternate ASCII casing on a case-insensitive filesystem can make two paths reach one entry. The remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
 
 ## Sync Codex and Claude Code plugins
 
