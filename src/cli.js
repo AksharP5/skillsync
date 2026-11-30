@@ -2293,7 +2293,8 @@ async function skillsScreen(config) {
 
   let targets = [];
   if (toInstall.length) {
-    targets = await chooseTargets(config);
+    const currentDevice = await loadLocalDevice(config.repoPath, config.deviceId);
+    targets = await chooseTargetsForDevice(currentDevice, 'Install where?');
     if (!targets.length) return;
   }
 
@@ -2565,24 +2566,6 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
   console.log(`\nUpdated from vault: ${updatedNames.join(', ')}.${skipped.length ? ` Skipped local-only: ${skipped.join(', ')}.` : ''}\n`);
 }
 
-async function chooseTargets(config) {
-  const { checkbox } = await import('@inquirer/prompts');
-  const device = await loadLocalDevice(config.repoPath, config.deviceId);
-  const targetNames = Object.keys(device.targets);
-  const choices = [
-    { name: 'global: mark installed on this device (no agent projection)', value: 'global', checked: !targetNames.length },
-    ...targetNames.map((name) => ({ name, value: name, checked: true })),
-  ];
-  return promptWithEscape(checkbox({
-    message: 'Install where?',
-    loop: false,
-    pageSize: promptPageSize(choices.length, { min: 6, max: 18 }),
-    choices,
-    required: true,
-    instructions: 'Space toggles destinations. Enter confirms. Esc cancels.',
-  }), []);
-}
-
 async function devicesScreen(config) {
   const { select } = await import('@inquirer/prompts');
   await syncVault({
@@ -2647,16 +2630,12 @@ function deviceTargetChoices(device, selected = []) {
   ];
 }
 
-async function chooseTargetsForDevice(device, selected = null) {
+async function chooseTargetsForDevice(device, message = `Install where on ${device.display_name}?`) {
   const { checkbox } = await import('@inquirer/prompts');
   const targetNames = Object.keys(device.targets || {});
-  const defaultTargets = targetNames.length ? targetNames : ['global'];
-  const choices = deviceTargetChoices(
-    device,
-    selected ?? defaultTargets,
-  );
+  const choices = deviceTargetChoices(device, targetNames.length ? targetNames : ['global']);
   return promptWithEscape(checkbox({
-    message: `Install where on ${device.display_name}?`,
+    message,
     loop: false,
     pageSize: promptPageSize(choices.length, { min: 6, max: 18 }),
     choices,
