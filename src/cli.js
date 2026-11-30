@@ -995,12 +995,14 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     throw new Error('Non-interactive plugin import requires --plugin plugin@marketplace');
   }
   const config = await configured();
+  const { repoPath: vaultPath, deviceId } = config;
+  const pluginOptions = { vaultPath, agent };
   if (subcommand === 'profiles') {
     const [assignments, states] = await Promise.all([
-      listPluginAssignments(config.repoPath, agent),
-      listPluginStates(config.repoPath, agent),
+      listPluginAssignments(vaultPath, agent),
+      listPluginStates(vaultPath, agent),
     ]);
-    const profiles = await effectivePluginProfiles(config.repoPath, agent, { assignments, states });
+    const profiles = await effectivePluginProfiles(vaultPath, agent, { assignments, states });
     if (!profiles.length) {
       console.log(`No ${label} plugin profiles are configured.`);
       return;
@@ -1014,10 +1016,10 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
   if (subcommand === 'show') {
     const name = operand;
     const [storedProfile, assignments, states, removed] = await Promise.all([
-      loadPluginProfile(config.repoPath, name, agent),
-      listPluginAssignments(config.repoPath, agent),
-      listPluginStates(config.repoPath, agent),
-      loadRemovedPlugins(config.repoPath, name, agent),
+      loadPluginProfile(vaultPath, name, agent),
+      listPluginAssignments(vaultPath, agent),
+      listPluginStates(vaultPath, agent),
+      loadRemovedPlugins(vaultPath, name, agent),
     ]);
     const profile = effectivePluginProfile(storedProfile, { assignments, states, removed });
     console.log(`${profile.name} (${profile.plugins.length} plugins; auto-adopt ${profile.auto_adopt ? 'on' : 'off'})`);
@@ -1051,8 +1053,8 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     if (unknown.length) {
       throw new Error(`Plugins are not enabled user-managed installs on this device: ${unknown.join(', ')}`);
     }
-    await syncVault({ vaultPath: config.repoPath, pushChanges: false });
-    const existing = await loadPluginProfile(config.repoPath, name, agent).catch((error) => {
+    await syncVault({ vaultPath, pushChanges: false });
+    const existing = await loadPluginProfile(vaultPath, name, agent).catch((error) => {
       if (error.message === `Plugin profile not found: ${name}`) return null;
       throw error;
     });
@@ -1060,64 +1062,49 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     if (adopt) autoAdopt = true;
     if (noAdopt) autoAdopt = false;
     const profile = await savePluginProfile({
-      vaultPath: config.repoPath,
+      ...pluginOptions,
       name,
       plugins: selected,
       marketplaces: inspection.marketplaces,
       autoAdopt,
-      agent,
     });
-    const removed = await loadRemovedPlugins(config.repoPath, profile.name, agent);
-    await saveRemovedPlugins({
-      vaultPath: config.repoPath,
-      profile: profile.name,
-      plugins: removed.filter((selector) => !profile.plugins.includes(selector)),
-      agent,
-    });
-    await assignPluginProfile({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      profile: profile.name,
-      agent,
-    });
+    const removed = await loadRemovedPlugins(vaultPath, profile.name, agent);
+    const stillRemoved = removed.filter((selector) => !profile.plugins.includes(selector));
+    await saveRemovedPlugins({ ...pluginOptions, profile: profile.name, plugins: stillRemoved });
+    await assignPluginProfile({ ...pluginOptions, deviceId, profile: profile.name });
     await publishLocalChanges(config);
-    console.log(`Imported ${profile.plugins.length} ${label} plugins into ${profile.name}, assigned it to ${config.deviceId}, and set auto-adopt ${profile.auto_adopt ? 'on' : 'off'}.`);
+    console.log(`Imported ${profile.plugins.length} ${label} plugins into ${profile.name}, assigned it to ${deviceId}, and set auto-adopt ${profile.auto_adopt ? 'on' : 'off'}.`);
     return;
   }
 
   if (subcommand === 'use') {
     const profile = operand;
-    const deviceId = requestedDeviceId(config, flags);
-    await pullBeforeRemoteEdit(config, deviceId);
-    await requireKnownDevice(config.repoPath, deviceId);
-    await assignPluginProfile({ vaultPath: config.repoPath, deviceId, profile, agent });
+    const targetDeviceId = requestedDeviceId(config, flags);
+    await pullBeforeRemoteEdit(config, targetDeviceId);
+    await requireKnownDevice(vaultPath, targetDeviceId);
+    await assignPluginProfile({ ...pluginOptions, deviceId: targetDeviceId, profile });
     const synced = await publishLocalChanges(config, { retryFailedPlugins: true });
     const plugins = agent === 'claude' ? synced.claudePlugins : synced.plugins;
-    if (deviceId === config.deviceId) {
+    if (targetDeviceId === deviceId) {
       if (plugins?.available && plugins.applied_profile === profile) {
-        console.log(`Applied ${label} plugin profile ${profile} on ${deviceId}. Start a new ${label} session to load its plugins.`);
+        console.log(`Applied ${label} plugin profile ${profile} on ${targetDeviceId}. Start a new ${label} session to load its plugins.`);
         for (const error of plugins.errors) console.log(`  error: ${error}`);
         return;
       }
-      console.log(`${label} plugin profile ${profile} is pending on ${deviceId}.`);
+      console.log(`${label} plugin profile ${profile} is pending on ${targetDeviceId}.`);
       printPluginIssues(plugins);
       console.log(`Install or enable required plugins in ${ui}, resolve any errors above, then run skillsync sync.`);
       return;
     }
-    console.log(`Assigned ${label} plugin profile ${profile} to ${deviceId}; it will apply on that device's next sync.`);
+    console.log(`Assigned ${label} plugin profile ${profile} to ${targetDeviceId}; it will apply on that device's next sync.`);
     return;
   }
 
   if (subcommand === 'auto-adopt') {
     const name = operand;
     const enabled = parseOnOff(value);
-    await syncVault({ vaultPath: config.repoPath, pushChanges: false });
-    await setPluginProfileAutoAdopt({
-      vaultPath: config.repoPath,
-      name,
-      enabled,
-      agent,
-    });
+    await syncVault({ vaultPath, pushChanges: false });
+    await setPluginProfileAutoAdopt({ ...pluginOptions, name, enabled });
     await publishLocalChanges(config);
     console.log(`Plugin auto-adoption for ${name}: ${enabled ? 'on' : 'off'}`);
     return;
@@ -1125,13 +1112,8 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
 
   if (subcommand === 'remove') {
     const selector = operand;
-    await syncVault({ vaultPath: config.repoPath, pushChanges: false });
-    const removed = await removePluginFromProfile({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      selector,
-      agent,
-    });
+    await syncVault({ vaultPath, pushChanges: false });
+    const removed = await removePluginFromProfile({ ...pluginOptions, deviceId, selector });
     await publishLocalChanges(config);
     // 0.14.0 syncs Codex profiles but knows nothing of removals, so its auto-adoption re-adds them.
     console.log(`Removed ${selector} from ${label} plugin profile ${removed.profile}. ${agent === 'codex'
@@ -1145,16 +1127,16 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
 
   const warnings = [];
   const [assignments, states, devices, localInspection, localState] = await Promise.all([
-    listPluginAssignments(config.repoPath, agent),
-    listPluginStates(config.repoPath, agent, warnings),
-    listDevices(config.repoPath),
+    listPluginAssignments(vaultPath, agent),
+    listPluginStates(vaultPath, agent, warnings),
+    listDevices(vaultPath),
     inspectPlugins({ agent }),
-    loadLocalPluginState(config.repoPath, agent),
+    loadLocalPluginState(vaultPath, agent),
   ]);
-  const profiles = await effectivePluginProfiles(config.repoPath, agent, {
+  const profiles = await effectivePluginProfiles(vaultPath, agent, {
     assignments,
     states,
-    deviceId: config.deviceId,
+    deviceId,
     installed: localInspection.available ? localInspection.installed : null,
     marketplaces: localInspection.marketplaces,
   });
@@ -1172,7 +1154,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     const assignment = assignmentByDevice.get(device.device_id);
     const profile = assignment ? profileByName.get(assignment.profile) : null;
     let state = stateByDevice.get(device.device_id);
-    if (device.device_id === config.deviceId) {
+    if (device.device_id === deviceId) {
       const installedBySelector = new Map(
         localInspection.installed.map((plugin) => [plugin.selector, plugin]),
       );
@@ -1247,23 +1229,25 @@ async function currentSkillMatrix(config) {
 
 async function instructionsCommand({ subcommand, args: [operand], flags }) {
   const config = await loadConfig();
-  const targetDeviceId = flags['--device'] ?? config.deviceId;
-  if ((subcommand === 'use' || subcommand === 'use-device') && targetDeviceId !== config.deviceId && flags['--path']) {
+  const { repoPath: vaultPath, deviceId } = config;
+  const targetDeviceId = flags['--device'] ?? deviceId;
+  if ((subcommand === 'use' || subcommand === 'use-device') && targetDeviceId !== deviceId && flags['--path']) {
     throw new Error('--path applies only to the current device. Set it on the destination device.');
   }
   await configured({ config });
+  const local = { vaultPath, deviceId };
   const report = subcommand === 'status' || subcommand === 'profiles';
   // Changing commands publish only after they succeed.
   await syncInstructionChanges(config, { pull: true, apply: report, pushChanges: report });
 
   if (report) {
     const [profiles, reportedDevices, localDevice] = await Promise.all([
-      listGlobalInstructionProfiles(config.repoPath),
-      listDevices(config.repoPath),
-      loadLocalDevice(config.repoPath, config.deviceId),
+      listGlobalInstructionProfiles(vaultPath),
+      listDevices(vaultPath),
+      loadLocalDevice(vaultPath, deviceId),
     ]);
     const devices = reportedDevices.map((device) => (
-      device.device_id === config.deviceId ? localDevice : device
+      device.device_id === deviceId ? localDevice : device
     ));
     if (!profiles.length) {
       console.log('No global instruction profiles are configured.');
@@ -1293,10 +1277,10 @@ async function instructionsCommand({ subcommand, args: [operand], flags }) {
       let state = agents.profile === agents.applied_profile
         ? 'applied'
         : `pending (applied: ${agents.applied_profile || 'off'})`;
-      if (device.device_id === config.deviceId && agents.profile === agents.applied_profile) {
+      if (device.device_id === deviceId && agents.profile === agents.applied_profile) {
         const inspections = await Promise.all((agents.paths || []).map((targetPath) => (
           inspectGlobalInstructions({
-            vaultPath: config.repoPath,
+            vaultPath,
             profile: agents.profile,
             targetPath,
           })
@@ -1308,16 +1292,16 @@ async function instructionsCommand({ subcommand, args: [operand], flags }) {
       const paths = agents.paths?.length ? ` -> ${agents.paths.join(', ')}` : '';
       console.log(`- ${device.device_id}: ${agents.profile} (${state})${paths}`);
     }
-    const currentDevice = devices.find((device) => device.device_id === config.deviceId);
+    const currentDevice = devices.find((device) => device.device_id === deviceId);
     const includeClaude = currentDevice
       ? await deviceHasClaude()
       : false;
     const discovered = await discoverGlobalInstructions({
-      vaultPath: config.repoPath,
+      vaultPath,
       configuredPaths: currentDevice?.instructions.agents?.paths || [],
       providerPaths: globalInstructionProviderPaths(process.env, { includeClaude }),
     });
-    console.log(`Global files on ${config.deviceId}:`);
+    console.log(`Global files on ${deviceId}:`);
     for (const entry of discovered) {
       const state = entry.profile
         ? `profile ${entry.profile}`
@@ -1331,95 +1315,66 @@ async function instructionsCommand({ subcommand, args: [operand], flags }) {
     return;
   }
   if (subcommand === 'import') {
-    const device = await loadLocalDevice(config.repoPath, config.deviceId);
+    const { instructions: { agents } } = await loadLocalDevice(vaultPath, deviceId);
     const explicitSource = flags['--from'] ?? flags['--path'];
-    const sourcePath = explicitSource ?? (device.instructions.agents?.path || DEFAULT_GLOBAL_INSTRUCTIONS_PATH);
-    const targetPaths = flags.to ?? [];
+    const sourcePath = explicitSource ?? (agents?.path || DEFAULT_GLOBAL_INSTRUCTIONS_PATH);
+    const previousPaths = explicitSource ? [] : agents?.paths ?? [];
+    const targetPaths = flags.to?.length ? flags.to : previousPaths;
     const result = await importGlobalInstructionsProfile({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      profile: flags['--name'] ?? config.deviceId,
+      ...local,
+      profile: flags['--name'] ?? deviceId,
       sourcePath,
-      targetPaths: targetPaths.length
-        ? targetPaths
-        : explicitSource
-          ? [sourcePath]
-          : device.instructions.agents?.paths?.length
-          ? device.instructions.agents.paths
-          : [sourcePath],
+      targetPaths: targetPaths.length ? targetPaths : [sourcePath],
       separate: flags['--separate'],
     });
     await syncInstructionChanges(config);
     console.log(result.deduplicated
       ? `Matched existing profile: ${result.profile}`
       : `Imported global instructions profile: ${result.profile}`);
-    for (const preserved of result.backups) {
-      console.log(`Preserved previous local path: ${preserved.backup}`);
-    }
+    printInstructionBackups(result.backups);
     return;
   }
   if (subcommand === 'use' || subcommand === 'use-device') {
     let profile = operand;
     if (subcommand === 'use-device') {
       const sourceDeviceId = operand;
-      const sourceDevice = await requireKnownDevice(config.repoPath, sourceDeviceId);
+      const sourceDevice = await requireKnownDevice(vaultPath, sourceDeviceId);
       profile = sourceDevice.instructions.agents?.profile;
       if (!profile) throw new Error(`${sourceDeviceId} is not using a global instructions profile`);
     }
-    await requireKnownDevice(config.repoPath, targetDeviceId);
-    if (targetDeviceId === config.deviceId) {
+    await requireKnownDevice(vaultPath, targetDeviceId);
+    if (targetDeviceId === deviceId) {
       const targetPath = flags['--path'];
       const result = await selectGlobalInstructionsProfile({
-        vaultPath: config.repoPath,
-        deviceId: targetDeviceId,
+        ...local,
         profile,
         targetPaths: targetPath ? [targetPath] : undefined,
       });
-      for (const preserved of result.backups) {
-        console.log(`Preserved previous local path: ${preserved.backup}`);
-      }
+      printInstructionBackups(result.backups);
     } else {
-      await assignGlobalInstructionsProfile({
-        vaultPath: config.repoPath,
-        deviceId: targetDeviceId,
-        profile,
-      });
+      await assignGlobalInstructionsProfile({ vaultPath, deviceId: targetDeviceId, profile });
     }
     await syncInstructionChanges(config);
     console.log(`Assigned ${targetDeviceId} to global instructions profile ${profile}.`);
     return;
   }
   if (subcommand === 'fork') {
-    const result = await forkGlobalInstructionsProfile({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      profile: operand || config.deviceId,
-    });
+    const result = await forkGlobalInstructionsProfile({ ...local, profile: operand || deviceId });
     await syncInstructionChanges(config);
     console.log(`Forked global instructions into profile ${result.profile}.`);
     return;
   }
   if (subcommand === 'link') {
     const targetPath = operand;
-    const result = await addGlobalInstructionsPath({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      targetPath,
-    });
+    const result = await addGlobalInstructionsPath({ ...local, targetPath });
     await syncInstructionChanges(config);
-    for (const preserved of result.backups) {
-      console.log(`Preserved previous local path: ${preserved.backup}`);
-    }
+    printInstructionBackups(result.backups);
     console.log(`Linked ${targetPath} to profile ${result.profile}.`);
     return;
   }
   if (subcommand === 'unlink') {
     const targetPath = operand;
-    const result = await removeGlobalInstructionsPath({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      targetPath,
-    });
+    const result = await removeGlobalInstructionsPath({ ...local, targetPath });
     await syncInstructionChanges(config);
     console.log(`Unlinked ${result.destination}; a standalone local copy remains.`);
     return;
@@ -1428,7 +1383,7 @@ async function instructionsCommand({ subcommand, args: [operand], flags }) {
     const targetPath = flags['--path'] ?? DEFAULT_GLOBAL_INSTRUCTIONS_PATH;
     const fromLocal = flags['--from-local'];
     const useVault = flags['--use-vault'];
-    const profiles = await listGlobalInstructionProfiles(config.repoPath);
+    const profiles = await listGlobalInstructionProfiles(vaultPath);
     let strategy = fromLocal
       ? 'from-local'
       : useVault
@@ -1436,12 +1391,8 @@ async function instructionsCommand({ subcommand, args: [operand], flags }) {
         : !profiles.length
           ? 'from-local'
           : undefined;
-    let profile = flags['--profile'] ?? (strategy === 'from-local' ? config.deviceId : 'shared');
-    const inspected = await inspectGlobalInstructions({
-      vaultPath: config.repoPath,
-      profile,
-      targetPath,
-    });
+    let profile = flags['--profile'] ?? (strategy === 'from-local' ? deviceId : 'shared');
+    const inspected = await inspectGlobalInstructions({ vaultPath, profile, targetPath });
     if (!fromLocal
       && !useVault
       && inspected.canonicalExists
@@ -1465,16 +1416,10 @@ async function instructionsCommand({ subcommand, args: [operand], flags }) {
       }, 'cancel');
       if (strategy === 'cancel') return;
       if (strategy === 'from-local' && !flags['--profile']) {
-        profile = config.deviceId;
+        profile = deviceId;
       }
     }
-    const result = await enableGlobalInstructions({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      targetPath,
-      strategy,
-      profile,
-    });
+    const result = await enableGlobalInstructions({ ...local, targetPath, strategy, profile });
     await syncInstructionChanges(config);
     console.log(`Global AGENTS.md profile enabled: ${result.profile}`);
     console.log(`Local path: ${result.destination}`);
@@ -1483,30 +1428,27 @@ async function instructionsCommand({ subcommand, args: [operand], flags }) {
     return;
   }
   if (subcommand === 'disable') {
-    const targetDevice = await requireKnownDevice(config.repoPath, targetDeviceId);
-    if (targetDeviceId !== config.deviceId && (targetDevice.instructions.version || 0) < 1) {
-      throw new Error(`${targetDeviceId} must sync with a profile-capable SkillSync version first`);
-    }
-    const result = targetDeviceId === config.deviceId
-      ? await disableGlobalInstructions({
-        vaultPath: config.repoPath,
-        deviceId: config.deviceId,
-      })
-      : await setGlobalInstructionsProfile({
-        vaultPath: config.repoPath,
-        deviceId: targetDeviceId,
-        profile: null,
-      }).then(() => ({ disabled: true, destinations: [] }));
-    await syncInstructionChanges(config);
-    if (targetDeviceId !== config.deviceId) {
+    const targetDevice = await requireKnownDevice(vaultPath, targetDeviceId);
+    if (targetDeviceId !== deviceId) {
+      if ((targetDevice.instructions.version || 0) < 1) {
+        throw new Error(`${targetDeviceId} must sync with a profile-capable SkillSync version first`);
+      }
+      await setGlobalInstructionsProfile({ vaultPath, deviceId: targetDeviceId, profile: null });
+      await syncInstructionChanges(config);
       console.log(`Queued global AGENTS.md disable for ${targetDeviceId}; it will apply on that device's next sync.`);
       return;
     }
+    const result = await disableGlobalInstructions(local);
+    await syncInstructionChanges(config);
     console.log(result.disabled
       ? `Global AGENTS.md sync disabled for ${targetDeviceId}. Standalone local copies remain.`
       : `Global AGENTS.md sync was not configured on ${targetDeviceId}.`);
     return;
   }
+}
+
+function printInstructionBackups(backups) {
+  for (const { backup } of backups) console.log(`Preserved previous local path: ${backup}`);
 }
 
 function printInstructionSyncMessages(result, prefix = '') {
@@ -1529,7 +1471,6 @@ async function syncInstructionChanges(config, { pull = false, apply = true, push
     pushChanges,
   });
   printInstructionSyncMessages(result);
-  return result;
 }
 
 async function diffSummary(leftPath, rightPath) {
