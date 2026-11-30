@@ -2205,34 +2205,16 @@ test('path-like skill names and device IDs are rejected before filesystem access
   assert.equal(await readFile(path.join(outside, 'keep.txt'), 'utf8'), 'keep');
 });
 
-test('generated pack names cannot escape the vault output folders', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
-  await rebuildRegistry(vault);
-  await writeFile(path.join(vault, 'groups.json'), JSON.stringify({
-    packs: {
-      '../escape': {
-        skills: ['paper-mcp'],
-      },
-    },
-  }));
-
-  await assert.rejects(
-    () => generateGroups({ vaultPath: vault, write: true }),
-    /Pack name must be one non-empty path segment/,
-  );
-  await assert.rejects(() => lstat(path.join(root, 'escape.json')));
-});
-
 test('pack preview and generation agree on filenames and preserve output for invalid names', async (t) => {
-  const vault = await tempDir();
-  t.after(() => rm(vault, { recursive: true, force: true }));
+  const root = await tempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vault = path.join(root, 'vault');
   await makeSkill(path.join(vault, 'skills'), 'paper-mcp');
   await rebuildRegistry(vault);
   const names = ['research', 'Team notes.v2'];
+  const skills = ['paper-mcp'];
   const config = path.join(vault, 'groups.json');
-  const packs = Object.fromEntries(names.map((name) => [name, ['paper-mcp']]));
+  const packs = Object.fromEntries(names.map((name) => [name, skills]));
   await writeFile(config, JSON.stringify({ packs }));
   const packFiles = names.flatMap((name) => [`packs/${name}.json`, `groups/${name}.md`]);
   const files = ['README.md', 'GROUPS.md', ...packFiles].sort();
@@ -2248,59 +2230,56 @@ test('pack preview and generation agree on filenames and preserve output for inv
   }
   const readOutputs = () => Promise.all(files.map((file) => readFile(path.join(vault, file))));
   const previous = await readOutputs();
-  for (const name of ['', '.', 'reading/week one']) {
-    await writeFile(config, JSON.stringify({ packs: { changed: ['paper-mcp'], [name]: ['paper-mcp'] } }));
+  const invalidPacks = { '': skills, '.': skills, 'reading/week one': skills, '../escape': { skills } };
+  const absentOutputs = [
+    path.join(vault, 'packs', 'changed.json'),
+    path.join(vault, 'groups', 'changed.md'),
+    path.join(vault, 'escape.json'),
+    path.join(vault, 'escape.md'),
+    path.join(root, 'escape.json'),
+  ];
+  for (const [name, pack] of Object.entries(invalidPacks)) {
+    await writeFile(config, JSON.stringify({ packs: { changed: skills, [name]: pack } }));
     for (const write of [false, true]) {
-      await assert.rejects(generateGroups({ vaultPath: vault, write }), /Pack name must be one non-empty path segment/);
-      assert.deepEqual(await readOutputs(), previous);
-      await assert.rejects(lstat(path.join(vault, 'packs', 'changed.json')), { code: 'ENOENT' });
+      const scenario = `${write ? 'Generate' : 'Preview'} pack ${JSON.stringify(name)}`;
+      await assert.rejects(generateGroups({ vaultPath: vault, write }), /Pack name must be one non-empty path segment/, scenario);
+      assert.deepEqual(await readOutputs(), previous, scenario);
+      for (const file of absentOutputs) await assert.rejects(lstat(file), { code: 'ENOENT' }, file);
     }
   }
 });
 
-test('device manifest payload cannot override its filename identity', async () => {
+test('listing and loading devices keep filename identity for swapped and unsafe declared IDs', async (t) => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await mkdir(path.join(vault, 'devices'), { recursive: true });
-  await writeFile(path.join(vault, 'devices', 'safe-device.json'), JSON.stringify({
-    version: 1,
-    device_id: '../../escape',
-    display_name: 'Untrusted payload',
-    targets: {},
-    installed: {},
-    global_installed: [],
-    detected: {},
-  }));
-
-  const [device] = await listDevices(vault);
-
-  assert.equal(device.device_id, 'safe-device');
-  assert.equal(device.display_name, 'Untrusted payload');
-});
-
-test('listing and loading devices keep assignments with the filename even when declarations are swapped', async (t) => {
-  const vault = await tempDir();
-  t.after(() => rm(vault, { recursive: true, force: true }));
-  const directory = path.join(vault, 'devices');
-  await mkdir(directory);
+  t.after(() => rm(root, { recursive: true, force: true }));
   const ids = ['desktop', 'field-laptop', 'studio.v2'];
-  for (let offset = 0; offset < ids.length; offset++) {
-    for (const [index, id] of ids.entries()) {
-      const device = {
-        device_id: ids[(index + offset) % ids.length],
+  const manifestIds = ids.map((_, offset) => (
+    ids.map((fileId, index) => [fileId, ids[(index + offset) % ids.length]])
+  ));
+  manifestIds.push([['safe-device', '../../escape']]);
+
+  for (const [scenario, pairs] of manifestIds.entries()) {
+    const vault = path.join(root, String(scenario));
+    const directory = path.join(vault, 'devices');
+    await mkdir(directory, { recursive: true });
+    for (const [index, [fileId, declaredId]] of pairs.entries()) {
+      await writeFile(path.join(directory, `${fileId}.json`), JSON.stringify({
+        version: 1,
+        device_id: declaredId,
         display_name: `Station ${index + 1}`,
-        global_installed: [`skill-${id}`],
-      };
-      await writeFile(path.join(directory, `${id}.json`), JSON.stringify(device));
+        installed: { [`local-${fileId}`]: ['codex'] },
+        global_installed: [`skill-${fileId}`],
+      }));
     }
     const devices = await listDevices(vault);
-    assert.deepEqual(devices.map((device) => device.device_id), ids);
-    for (const [index, id] of ids.entries()) {
-      const device = await loadDevice(vault, id);
-      assert.equal(device.device_id, id);
+    assert.deepEqual(devices.map((device) => device.device_id), pairs.map(([fileId]) => fileId));
+    for (const [index, [fileId]] of pairs.entries()) {
+      const device = await loadDevice(vault, fileId);
+      assert.equal(device.device_id, fileId);
       assert.equal(device.display_name, `Station ${index + 1}`);
-      assert.deepEqual(device.global_installed, [`skill-${id}`]);
-      assert.deepEqual(devices[index].global_installed, device.global_installed);
+      assert.deepEqual(device.installed, { [`local-${fileId}`]: ['codex'] });
+      assert.deepEqual(device.global_installed, [`skill-${fileId}`]);
+      assert.deepEqual(devices[index], device);
     }
   }
 });
