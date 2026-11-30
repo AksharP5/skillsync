@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, lstat, mkdir, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { tempDir } from '../test-support/temp-dir.js';
+import { crossFilesystemTempDir, tempDir } from '../test-support/temp-dir.js';
 import { addTarget, installSkill, loadLocalDevice } from '../src/core/device.js';
 import { commitAllIfChanged, git, gitPrivatePath } from '../src/core/git.js';
 import { deleteSkillFromVault, ensureVault, rebuildRegistry } from '../src/core/registry.js';
@@ -50,19 +50,8 @@ async function deletionFixture(t, { ignore = 'root', mode = 'symlink', gitDir, e
 }
 
 async function crossFilesystemFixture(t) {
-  let metadata;
-  try {
-    if ((await stat('/dev/shm')).dev === (await stat(tmpdir())).dev) {
-      t.skip('requires writable /dev/shm on another filesystem');
-      return null;
-    }
-    metadata = await mkdtemp('/dev/shm/skillsync-remote-deletion-git-');
-  } catch (error) {
-    if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EROFS'].includes(error.code)) throw error;
-    t.skip('requires writable /dev/shm on another filesystem');
-    return null;
-  }
-  t.after(() => rm(metadata, { recursive: true, force: true }));
+  const metadata = await crossFilesystemTempDir(t, tmpdir(), 'skillsync-remote-deletion-git-');
+  if (!metadata) return null;
   return deletionFixture(t, { ignore: 'skill', gitDir: path.join(metadata, 'git') });
 }
 

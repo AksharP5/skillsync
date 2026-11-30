@@ -1,28 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, lstat, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { permissionsRequired, tempDir } from '../test-support/temp-dir.js';
+
 const execute = promisify(execFile);
 
-async function cleanup(directory) {
-  const info = await lstat(directory);
-  if (info.isDirectory()) {
-    await chmod(directory, 0o700);
-    for (const name of await readdir(directory)) await cleanup(path.join(directory, name));
-  }
-  await rm(directory, { recursive: true, force: true });
-}
-
 test('copy updates finish pending removal before publishing the replacement', {
-  skip: !process.getuid || process.getuid() === 0,
+  ...permissionsRequired,
   timeout: 30000,
 }, async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-copy-cleanup-'));
-  t.after(() => cleanup(root));
+  const root = await tempDir(t, 'skillsync-copy-cleanup-', { restoreWritePermissions: true });
   const worker = path.join(root, 'worker.mjs');
   await writeFile(worker, `
     import fs from 'node:fs';
