@@ -121,6 +121,7 @@ const targetNameArg = segment('Target name');
 const targetList = listArgument('target', targetNameArg);
 const packNameArg = segment('Pack name');
 const pluginProfileArg = segment('Plugin profile');
+const pluginList = listArgument('plugin', pluginSelectorArg);
 const instructionProfileArg = segment('Instruction profile');
 const onOff = oneOf('on', 'off', 'true', 'false');
 const deviceOptions = { '--device': deviceIdArg, '-d': deviceIdArg };
@@ -177,8 +178,8 @@ const pluginsSpec = {
       operands: [pluginProfileArg],
       options: {
         '--name': pluginProfileArg,
-        '--plugin': listArgument('plugin'),
-        '--plugins': listArgument('plugin'),
+        '--plugin': pluginList,
+        '--plugins': pluginList,
         '--auto-adopt': true,
         '--no-auto-adopt': true,
         ...agentOptions,
@@ -422,7 +423,7 @@ function listArgument(label, validate) {
   return (value, usage, flag) => {
     const items = commaSeparatedValues(value);
     if (!items.length) throw new Error(`Expected at least one ${label} for ${flag}. ${usage}`);
-    if (validate) for (const item of items) validate(item);
+    if (validate) for (const item of items) validate(item, usage);
     return value;
   };
 }
