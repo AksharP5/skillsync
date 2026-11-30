@@ -202,6 +202,46 @@ test('a plugin update stops at its time limit and never runs twice at once', asy
   assert.equal(nested, null);
 });
 
+test('Claude daily updates respect the local marketplace source', async (t) => {
+  const vaultPath = await tempDir(t);
+  const cases = [
+    { name: 'matching', source: 'acme/tools', local: { source: 'github', repo: 'acme/tools' } },
+    { name: 'directory', source: 'acme/tools', local: { source: 'directory', path: '/local/tools' } },
+    { name: 'different', source: 'acme/tools', local: { source: 'github', repo: 'other/tools' } },
+    { name: 'sparse', source: 'acme/tools', local: { source: 'github', repo: 'acme/tools', sparsePaths: ['tools'] } },
+    { name: 'hasOwnProperty', source: 'acme/tools' },
+    { name: 'local-only', local: { source: 'file', path: '/local/marketplace.json' } },
+    { name: 'skills-dir' },
+    { name: 'anthropic-plugin-directory' },
+    { name: 'toString', local: { source: 'github', repo: 'acme/tools' } },
+  ];
+  const plugins = cases.map(({ name }) => `notes@${name}`);
+  const marketplaces = Object.fromEntries(cases.filter(({ source }) => source)
+    .map(({ name, source }) => [name, source]));
+  await savePluginProfile({ vaultPath, name: 'shared', plugins, marketplaces, agent: 'claude' });
+  await assignPluginProfile({ vaultPath, deviceId: 'vps', profile: 'shared', agent: 'claude' });
+  const claude = fakeClaude({
+    plugins,
+    marketplaces: cases.filter(({ local }) => local).map(({ name, local }) => ({ name, ...local })),
+  });
+
+  const { updateTargets } = await syncPlugins({
+    vaultPath,
+    deviceId: 'vps',
+    agent: 'claude',
+    claudeConfigDir: path.join(vaultPath, '.claude'),
+    ...claude,
+  });
+  await updatePlugins({ vaultPath, agent: 'claude', targets: updateTargets, runCommand: claude.runCommand });
+
+  assert.deepEqual(changes(claude.calls), [
+    'plugin marketplace update matching --json',
+    'plugin update notes@anthropic-plugin-directory --scope user --json',
+    'plugin update notes@matching --scope user --json',
+    'plugin update notes@toString --scope user --json',
+  ]);
+});
+
 test('installed plugins from local marketplaces are never reinstalled, and source conflicts are reported', async (t) => {
   const vaultPath = await tempDir(t);
   await savePluginProfile({

@@ -645,6 +645,21 @@ async function installClaudePlugins({ missing, profile, inspection, runCommand }
   return failures;
 }
 
+function claudePluginUpdateTargets(profile, inspection) {
+  const matchingMarketplaces = new Set(Object.keys(profile.marketplaces).filter((name) =>
+    !PROVIDERS.claude.unmanagedMarketplaces.has(name)
+    && Object.hasOwn(inspection.marketplaces, name)
+    && inspection.marketplaces[name] === profile.marketplaces[name]));
+  const installed = new Set(inspection.installed
+    .filter((plugin) => isPortable(plugin, 'claude')
+      && (!Object.hasOwn(profile.marketplaces, plugin.marketplace) || matchingMarketplaces.has(plugin.marketplace)))
+    .map(({ selector }) => selector));
+  return {
+    marketplaces: [...matchingMarketplaces],
+    plugins: profile.plugins.filter((selector) => installed.has(selector)),
+  };
+}
+
 // Third-party marketplaces do not auto-update unless the user opts in from /plugin, so refresh the
 // profile's marketplaces and update its plugins through Claude Code's own CLI.
 async function updateClaudePlugins({ marketplaces, plugins, runCommand, deadline }) {
@@ -929,7 +944,6 @@ export async function syncPlugins({
 
   const report = pluginReport({ agent, deviceId, assignment, profile, inspection });
   await publishPluginReport(vaultPath, report);
-  const installed = new Set(inspection.installed.map(({ selector }) => selector));
   return {
     ...report,
     available: true,
@@ -937,11 +951,7 @@ export async function syncPlugins({
     failed: nextLocal.failed,
     errorsChanged,
     ...(provider.update && profile && {
-      updateTargets: {
-        marketplaces: Object.keys(profile.marketplaces)
-          .filter((marketplace) => Object.hasOwn(inspection.marketplaces, marketplace)),
-        plugins: profile.plugins.filter((selector) => installed.has(selector)),
-      },
+      updateTargets: claudePluginUpdateTargets(profile, inspection),
     }),
   };
 }
