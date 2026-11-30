@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -85,6 +85,8 @@ esac
 
 test('connect clones the verified GitHub repository into the requested checkout path', async (t) => {
   const { root, vaultPath, configPath, cli, git } = await fixture(t);
+  const cwd = await realpath(root);
+  const verifiedRepo = 'https://github.com/test/skills';
   const head = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
   for (const [repo, destination] of [
     ['test/skills', 'Shared vault'],
@@ -93,11 +95,12 @@ test('connect clones the verified GitHub repository into the requested checkout 
     ['ssh://git@github.com/test/skills.git', path.join(root, 'Dépôt partagé')],
   ]) {
     await cli(['connect', repo, '--path', destination], { GIT_ALLOW_PROTOCOL: 'file' });
-    const checkout = path.resolve(root, destination);
+    const checkout = path.resolve(cwd, destination);
     assert.equal((await git(['rev-parse', 'HEAD'], checkout)).stdout, head);
     assert.equal(await readFile(path.join(checkout, 'skills', 'demo', 'SKILL.md'), 'utf8'), '# Demo\n');
     const saved = JSON.parse(await readFile(configPath, 'utf8'));
-    assert.equal(saved.repo, 'https://github.com/test/skills');
+    assert.equal(saved.repo, verifiedRepo);
+    assert.equal((await git(['remote', 'get-url', 'origin'], checkout)).stdout.trim(), verifiedRepo);
     assert.equal(saved.repoPath, checkout);
   }
 });
