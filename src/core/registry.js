@@ -193,17 +193,42 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
     await updateSkillEntry(vaultPath, comparison.name);
     return { name: comparison.name, path: comparison.path, status: 'identical' };
   }
-  const importRoot = await gitPrivatePath(vaultPath, 'imports')
-    || path.join(vaultPath, '.skillsync-local', 'imports');
-  await ensureDir(importRoot);
-  const skillRoot = path.dirname(comparison.path);
-  const separateFilesystem = (await stat(importRoot)).dev !== (await stat(skillRoot)).dev;
+  const backup = await publishSkillChange({
+    vaultPath,
+    skillPath: comparison.path,
+    sourcePath,
+    originalName: comparison.status === 'different' ? 'original' : null,
+  }, async () => {
+    const registry = await loadRegistry(vaultPath);
+    registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name);
+    await saveRegistry(vaultPath, registry);
+  });
+  return {
+    name: comparison.name,
+    path: comparison.path,
+    status: comparison.status === 'different' ? 'overwritten' : 'added',
+    ...(backup ? { backup } : {}),
+  };
+}
+
+// Stage on the skill's filesystem so both installation and rollback can use rename.
+// Publish metadata only after the old contents and permissions have been preserved.
+async function publishSkillChange({
+  vaultPath, skillPath, sourcePath, originalName, originalIsDirectory = true,
+}, publish) {
+  const operation = sourcePath ? 'import' : 'deletion';
+  const history = sourcePath ? 'imports' : 'deleted-skills';
+  const backupRoot = await gitPrivatePath(vaultPath, history)
+    || path.join(vaultPath, '.skillsync-local', history);
+  await ensureDir(backupRoot);
+  const skillRoot = path.dirname(skillPath);
+  const separateFilesystem = (await stat(backupRoot)).dev !== (await stat(skillRoot)).dev;
   const staging = await mkdtemp(separateFilesystem
-    ? path.join(skillRoot, '.skillsync-import-')
-    : path.join(importRoot, 'skill-'));
+    ? path.join(skillRoot, sourcePath ? '.skillsync-import-' : '.skillsync-delete-')
+    : path.join(backupRoot, 'skill-'));
   const replacement = path.join(staging, 'replacement');
-  const original = path.join(staging, 'original');
-  let backup = comparison.status === 'different' ? original : null;
+  const original = originalName && path.join(staging, originalName);
+  let backup = original;
   let backupDirectory = null;
   let preserved = false;
   let replaced = false;
@@ -211,60 +236,59 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
   let replacementMode = null;
   try {
     if (separateFilesystem) await writeFile(path.join(staging, '.gitignore'), '*\n');
-    await copyDir(sourcePath, replacement);
-    await validateSkillFolder(replacement);
-    // Moving a directory between parents requires write access to its root on POSIX.
-    replacementMode = await makeDirectoryWritable(replacement);
-    if (backup) {
-      originalMode = await makeDirectoryWritable(comparison.path);
-      await rename(comparison.path, original);
+    if (sourcePath) {
+      await copyDir(sourcePath, replacement);
+      await validateSkillFolder(replacement);
+      // Moving a directory between parents requires write access to its root on POSIX.
+      replacementMode = await makeDirectoryWritable(replacement);
+    }
+    if (original) {
+      if (originalIsDirectory) originalMode = await makeDirectoryWritable(skillPath);
+      await rename(skillPath, original);
       preserved = true;
       if (originalMode !== null) await chmod(original, originalMode);
     }
-    await rename(replacement, comparison.path);
-    replaced = true;
-    if (replacementMode !== null) await chmod(comparison.path, replacementMode);
-    if (backup && separateFilesystem) {
-      backupDirectory = await mkdtemp(path.join(importRoot, 'skill-'));
-      backup = path.join(backupDirectory, 'original');
+    if (sourcePath) {
+      await rename(replacement, skillPath);
+      replaced = true;
+      if (replacementMode !== null) await chmod(skillPath, replacementMode);
+    }
+    if (original && separateFilesystem) {
+      backupDirectory = await mkdtemp(path.join(backupRoot, 'skill-'));
+      backup = path.join(backupDirectory, originalName);
       await cp(original, backup, { recursive: true, dereference: false, verbatimSymlinks: true });
     }
-    const registry = await loadRegistry(vaultPath);
-    registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name);
-    await saveRegistry(vaultPath, registry);
+    await publish();
   } catch (error) {
     try {
       if (replaced) {
-        await makeDirectoryWritable(comparison.path);
-        await rename(comparison.path, replacement);
+        await makeDirectoryWritable(skillPath);
+        await rename(skillPath, replacement);
         if (replacementMode !== null) await chmod(replacement, replacementMode);
       }
       if (preserved) {
-        await makeDirectoryWritable(original);
-        await rename(original, comparison.path);
+        if (originalIsDirectory) await makeDirectoryWritable(original);
+        await rename(original, skillPath);
       }
-      if (originalMode !== null) await chmod(comparison.path, originalMode);
+      if (originalMode !== null) await chmod(skillPath, originalMode);
     } catch (rollbackError) {
       throw new AggregateError([error, rollbackError],
-        `Skill import failed: ${error.message}\nRollback failed: ${rollbackError.message}\nRecover skill files from ${staging}`);
+        `Skill ${operation} failed: ${error.message}\nRollback failed: ${rollbackError.message}\nRecover skill files from ${staging}`);
     }
     try {
       await removeDisposableDirectory(staging);
       if (backupDirectory) await removeDisposableDirectory(backupDirectory);
     } catch (cleanupError) {
+      const detail = sourcePath
+        ? `The previous skill is unchanged. Could not remove staging files at ${staging}`
+        : 'The skill was restored. Could not remove staging files';
       throw new AggregateError([error, cleanupError],
-        `Skill import failed: ${error.message}\nThe previous skill is unchanged. Could not remove staging files at ${staging}: ${cleanupError.message}`);
+        `Skill ${operation} failed: ${error.message}\n${detail}: ${cleanupError.message}`);
     }
     throw error;
   }
-  // Keep the original intact, including read-only directories, for local recovery.
-  if (!backup || separateFilesystem) await removeDisposableDirectory(staging);
-  return {
-    name: comparison.name,
-    path: comparison.path,
-    status: comparison.status === 'different' ? 'overwritten' : 'added',
-    ...(backup ? { backup } : {}),
-  };
+  if (!original || separateFilesystem) await removeDisposableDirectory(staging);
+  return backup;
 }
 
 export async function ensureSkillInRegistry(vaultPath, skillName) {
@@ -365,7 +389,6 @@ async function deleteSkill(vaultPath, skillName) {
   await ensureVault(vaultPath);
   const registry = await loadRegistry(vaultPath);
   const registered = Object.hasOwn(registry.skills, skillName);
-  let unassigned = false;
   const skillsDir = path.join(vaultPath, 'skills');
   // Match the listing case-sensitively, so a case-insensitive filesystem cannot resolve `Demo`
   // to `demo`, but compare Unicode-normalized, since macOS may list `café` in decomposed form.
@@ -376,64 +399,21 @@ async function deleteSkill(vaultPath, skillName) {
   const folder = folders.find((entry) => entry.normalize('NFC') === skillName.normalize('NFC'));
   const skillPath = path.join(skillsDir, folder ?? skillName);
   const skill = folder === undefined ? null : await lstat(skillPath);
-  let staging = null;
-  let backupDirectory = null;
-  let original = null;
-  let originalMode = null;
-  let preserved = false;
-  try {
-    if (skill) {
-      const backupRoot = await gitPrivatePath(vaultPath, 'deleted-skills')
-        || path.join(vaultPath, '.skillsync-local', 'deleted-skills');
-      await ensureDir(backupRoot);
-      const skillRoot = path.dirname(skillPath);
-      const separateFilesystem = (await stat(backupRoot)).dev !== (await stat(skillRoot)).dev;
-      staging = await mkdtemp(separateFilesystem
-        ? path.join(skillRoot, '.skillsync-delete-')
-        : path.join(backupRoot, 'skill-'));
-      original = path.join(staging, skillName);
-      if (separateFilesystem) await writeFile(path.join(staging, '.gitignore'), '*\n');
-      if (skill.isDirectory()) originalMode = await makeDirectoryWritable(skillPath);
-      await rename(skillPath, original);
-      preserved = true;
-      if (originalMode !== null) await chmod(original, originalMode);
-      if (separateFilesystem) {
-        backupDirectory = await mkdtemp(path.join(backupRoot, 'skill-'));
-        await cp(original, path.join(backupDirectory, skillName), {
-          recursive: true, dereference: false, verbatimSymlinks: true,
-        });
-      }
-    }
+  const publish = async () => {
     const { updates, publishesInventory } = await skillAssignmentRemovals(vaultPath, skillName);
-    unassigned = updates.length > 0;
     delete registry.skills[skillName];
     if (registered) {
       updates.push({ filePath: path.join(vaultPath, REGISTRY_FILE), value: registry, write: writeJson });
     }
-    if (updates.length) await writeDeviceState(vaultPath, updates, { publishesInventory });
-  } catch (error) {
-    try {
-      if (preserved) {
-        if (skill.isDirectory()) await makeDirectoryWritable(original);
-        await rename(original, skillPath);
-      }
-      if (originalMode !== null) await chmod(skillPath, originalMode);
-    } catch (rollbackError) {
-      throw new AggregateError([error, rollbackError],
-        `Skill deletion failed: ${error.message}\nRollback failed: ${rollbackError.message}\nRecover skill files from ${staging}`);
-    }
-    try {
-      if (staging) await removeDisposableDirectory(staging);
-      if (backupDirectory) await removeDisposableDirectory(backupDirectory);
-    } catch (cleanupError) {
-      throw new AggregateError([error, cleanupError],
-        `Skill deletion failed: ${error.message}\nThe skill was restored. Could not remove staging files: ${cleanupError.message}`);
-    }
-    throw error;
-  }
-  // The private original is retained. Only the extra same-filesystem staging copy is disposable.
-  if (backupDirectory) await removeDisposableDirectory(staging);
-  return Boolean(skill) || registered || unassigned;
+    if (!updates.length) return false;
+    await writeDeviceState(vaultPath, updates, { publishesInventory });
+    return true;
+  };
+  if (!skill) return publish();
+  await publishSkillChange({
+    vaultPath, skillPath, originalName: skillName, originalIsDirectory: skill.isDirectory(),
+  }, publish);
+  return true;
 }
 
 async function skillAssignmentRemovals(vaultPath, skillName) {
