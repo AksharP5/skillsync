@@ -74,9 +74,9 @@ test('catalog order is independent of locale and breaks equal title ties by pack
     });
     const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
     assert.deepEqual([...index.matchAll(/^### \[.*\]\(groups\/([^/]+)\.md\)/gm)].map(([, name]) => name),
-      ['first', 'second', 'fourth', 'third'], locale);
+      ['third', 'fourth', 'first', 'second'], locale);
     assert.deepEqual([...index.matchAll(/^<details><summary>(.*) \(\d+\)<\/summary>$/gm)].map(([, title]) => title),
-      ['A\u0308', 'Ä', 'Alpha', 'First', 'Fourth', 'Second', 'Third', 'Zeta'], locale);
+      ['A\u0308', 'Zeta', 'Alpha', 'First', 'Fourth', 'Second', 'Third', 'Ä'], locale);
     if (previous !== undefined) assert.equal(index, previous, locale);
     previous = index;
   }

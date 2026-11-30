@@ -252,15 +252,6 @@ function buildCategories({ configuredCategories, packs, skillNames }) {
   return categories;
 }
 
-// Fold case and accents for the list, then break ties by the original spelling.
-function compareGroupLabels(left, right) {
-  return compareCodeUnits(groupSortKey(left), groupSortKey(right)) || compareCodeUnits(left, right);
-}
-
-function groupSortKey(label) {
-  return label.normalize('NFD').replace(/\p{Mark}/gu, '').toLowerCase();
-}
-
 function compareCodeUnits(left, right) {
   if (left === right) return 0;
   return left < right ? -1 : 1;
@@ -312,7 +303,7 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
   groups.push('## Packs');
   groups.push('');
   const sortedPacks = Object.values(packs).sort((a, b) => (
-    compareGroupLabels(a.title, b.title) || compareCodeUnits(a.name, b.name)
+    compareCodeUnits(a.title, b.title) || compareCodeUnits(a.name, b.name)
   ));
   for (const pack of sortedPacks) {
     files.push(`packs/${pack.name}.json`, `groups/${pack.name}.md`);
@@ -325,7 +316,8 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
 
   groups.push('## All groups / categories');
   groups.push('');
-  for (const [category, names] of Object.entries(categories).sort(([a], [b]) => compareGroupLabels(a, b))) {
+  for (const category of Object.keys(categories).sort()) {
+    const names = categories[category];
     groups.push(`<details><summary>${titleCase(category)} (${names.length})</summary>`);
     groups.push('');
     groups.push(skillList(names));
