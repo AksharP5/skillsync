@@ -258,6 +258,22 @@ test('remote root skills without frontmatter keep the repository name across rep
   }
 });
 
+test('add imports the requested branch when a GitHub shorthand ref contains a hash', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const source = await makeSkill(home, 'remote', '# Selected');
+  await commitFixture(source);
+  await git(['branch', 'fix#42'], source);
+  await writeFile(path.join(source, 'SKILL.md'), '# Default branch\n');
+  await git(['commit', '-am', 'change main'], source);
+  await cli(['add', 'team/remote#fix#42', '--no-install'], {
+    GIT_ALLOW_PROTOCOL: 'file',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'https://github.com/team/remote.git',
+  });
+  assert.match(await readFile(path.join(vault, 'skills/remote/SKILL.md'), 'utf8'), /# Selected/);
+});
+
 test('remote --name overrides the selected skill name and rejects multiple skills before importing', async (t) => {
   const { home, vault, cli } = await fixture(t);
   const source = path.join(home, 'remote');
