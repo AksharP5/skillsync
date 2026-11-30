@@ -23,7 +23,7 @@
     "access": "public"
   },
   "scripts": {
-    "test": "node --import ./test-support/git-environment.js --test",
+    "test": "node --test",
     "start": "node src/cli.js"
   },
   "dependencies": {
