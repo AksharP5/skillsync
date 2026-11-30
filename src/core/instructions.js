@@ -183,12 +183,11 @@ async function instructionPathsAt(paths, targetPath) {
   const name = path.basename(destination);
   const matching = [];
   let canonical;
-  for (const candidate of paths) {
-    const resolved = resolvedDestination(candidate);
-    if (resolved === destination) matching.push(candidate);
+  for (const resolved of new Set(paths.map(resolvedDestination))) {
+    if (resolved === destination) matching.push(resolved);
     else if (path.basename(resolved) === name) {
       canonical ??= await canonicalDestination(destination);
-      if (await canonicalDestination(resolved) === canonical) matching.push(candidate);
+      if (await canonicalDestination(resolved) === canonical) matching.push(resolved);
     }
   }
   return matching;
@@ -259,10 +258,11 @@ export async function deviceHasClaude({
 }
 
 export async function unlinkableGlobalInstructionsPaths(paths) {
-  const claude = await instructionPathsAt(paths, DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
-  if (!claude.length || !await deviceHasClaude()) return paths;
-  const managed = new Set(claude);
-  return paths.filter((targetPath) => !managed.has(targetPath));
+  const name = path.basename(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
+  if (!paths.some((targetPath) => path.basename(resolvedDestination(targetPath)) === name)
+    || !await deviceHasClaude()) return paths;
+  const managed = new Set(await instructionPathsAt(paths, DEFAULT_CLAUDE_INSTRUCTIONS_PATH));
+  return managed.size ? paths.filter((targetPath) => !managed.has(resolvedDestination(targetPath))) : paths;
 }
 
 export async function discoverGlobalInstructions({
@@ -807,7 +807,7 @@ async function unlinkPath({
     if (matching.length > 1) {
       throw new Error(`Several configured global instructions paths reach ${targetPath}. Use one of the configured paths.`);
     }
-    destination = resolvedDestination(matching[0]);
+    destination = matching[0];
   }
   if (agents.profile && !(await unlinkableGlobalInstructionsPaths([destination])).length) {
     throw new Error('Claude instructions are automatically managed while Claude Code is installed. Use skillsync instructions disable to leave standalone local copies.');
