@@ -221,44 +221,50 @@ test('run terminates commands that exceed their timeout', async () => {
   );
 });
 
-test('pushWithPullRebaseRetry rebases and retries after a fetch-first rejection', async () => {
-  const root = await tempDir();
-  const remote = path.join(root, 'remote.git');
-  const first = path.join(root, 'first');
-  const stale = path.join(root, 'stale');
-  const other = path.join(root, 'other');
+for (const timing of ['before', 'during']) for (const rejectRetry of [false, true]) {
+  test(`push ${rejectRetry ? 'stops after a second rejection' : 'publishes rebased work'} when upstream moves ${timing} the first attempt`, async (t) => {
+    const { root, remote, local, other, skillPath } = await pushRaceFixture(t);
+    await commitAllIfChanged(other, 'remote content update');
+    const firstRemoteHead = (await git(['rev-parse', 'HEAD'], other)).stdout;
+    if (timing === 'before') await git(['push'], other);
+    await commitAllIfChanged(local, 'local change');
 
-  await git(['init', '--bare', remote]);
-  await git(['clone', remote, first]);
-  await configureUser(first);
-  await commitFile(first, 'README.md', '# Vault\n', 'initial');
-  await git(['push', '-u', 'origin', 'HEAD:main'], first);
-  await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+    let validations = 0;
+    const later = 'another remote change\n';
+    const attempt = pushWithPullRebaseRetry(local, {
+      beforePush: async () => {
+        validations += 1;
+        if (rejectRetry && validations === 2) {
+          await commitFile(other, 'later.txt', later, 'advance remote again');
+          await git(['push'], other);
+        }
+      },
+    });
 
-  await git(['clone', remote, stale]);
-  await configureUser(stale);
-  await git(['clone', remote, other]);
-  await configureUser(other);
+    if (rejectRetry) await assert.rejects(attempt, /\[rejected\]/);
+    else assert.deepEqual(await attempt, { pushed: true, rebased: true });
 
-  await commitFile(other, 'remote.txt', 'remote change\n', 'remote change');
-  await git(['push'], other);
+    assert.equal(validations, 2);
+    assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\npush\n');
+    assert.equal((await git(['rev-parse', 'HEAD^'], local)).stdout, firstRemoteHead);
+    assert.equal((await git(['log', '-2', '--format=%s'], local)).stdout, 'local change\nremote content update\n');
+    assert.equal((await git(['status', '--porcelain'], local)).stdout, '');
+    const note = 'local change triggers push\n';
+    assert.equal(await readFile(path.join(local, 'notes.txt'), 'utf8'), note);
+    assert.equal(await readFile(path.join(local, skillPath), 'utf8'), '# Version 2\n');
+    assert.equal((await git(['show', 'main:skills/demo/SKILL.md'], remote)).stdout, '# Version 2\n');
 
-  await commitFile(stale, 'local.txt', 'local change\n', 'local change');
-
-  let validations = 0;
-  const result = await pushWithPullRebaseRetry(stale, {
-    beforePush: async () => { validations += 1; },
+    const remoteHead = (await git(['rev-parse', 'refs/heads/main'], remote)).stdout;
+    if (rejectRetry) {
+      assert.equal(remoteHead, (await git(['rev-parse', 'HEAD'], other)).stdout);
+      assert.equal((await git(['show', 'main:later.txt'], remote)).stdout, later);
+      assert.equal((await git(['ls-tree', '--name-only', 'main', 'notes.txt'], remote)).stdout, '');
+    } else {
+      assert.equal(remoteHead, (await git(['rev-parse', 'HEAD'], local)).stdout);
+      assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, note);
+    }
   });
-
-  assert.equal(result.rebased, true);
-  assert.equal(validations, 2);
-  const { stdout } = await git(['log', '--oneline', '--format=%s'], stale);
-  assert.match(stdout, /local change/);
-  assert.match(stdout, /remote change/);
-
-  const pushed = await git(['ls-remote', '--heads', remote, 'main']);
-  assert.match(pushed.stdout, /refs\/heads\/main/);
-});
+}
 
 test('syncVault pushes existing ahead commits after pulling remote changes', async () => {
   const root = await tempDir();
@@ -445,27 +451,6 @@ test('a push never introduces an unreadable plugin report but tolerates one alre
   await writeFile(path.join(local, report), '{"installed": [{');
   await commitAllIfChanged(local, 'damage the report');
   await assert.rejects(() => checkVaultForPush(local), /Invalid JSON: plugins\/state\/other\.json/);
-});
-
-test('pushWithPullRebaseRetry stops after a second push rejection', async (t) => {
-  const { root, remote, local, other } = await pushRaceFixture(t);
-  await commitAllIfChanged(other, 'remote content update');
-  await commitAllIfChanged(local, 'local change');
-  let validations = 0;
-
-  await assert.rejects(pushWithPullRebaseRetry(local, {
-    beforePush: async () => {
-      validations += 1;
-      if (validations !== 2) return;
-      await commitFile(other, 'later.txt', 'another remote change\n', 'advance remote again');
-      await git(['push'], other);
-    },
-  }), /\[rejected\]/);
-
-  assert.equal(validations, 2);
-  assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\npush\n');
-  assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout,
-    (await git(['rev-parse', 'HEAD'], other)).stdout);
 });
 
 for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, true]) {
