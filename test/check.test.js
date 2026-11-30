@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -45,3 +45,40 @@ for (const [filename, expected] of [
     }
   });
 }
+
+test('registry diagnostics distinguish invalid entries from absent folders by exact spelling', async (t) => {
+  const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-registry-check-'));
+  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  await ensureVault(vaultPath);
+  const skills = path.join(vaultPath, 'skills');
+  const composed = 'caf\u00e9';
+  const decomposed = 'cafe\u0301';
+  await mkdir(path.join(skills, 'broken'));
+  await mkdir(path.join(skills, composed));
+  await writeFile(path.join(skills, composed, 'SKILL.md'), '# A skill\n');
+  // Filesystems can report a different Unicode spelling from the one used to create a directory.
+  const actual = (await readdir(skills)).find((name) => name !== 'broken');
+  assert.ok(actual === composed || actual === decomposed);
+  const absent = actual === composed ? decomposed : composed;
+  const registry = {
+    version: 1,
+    skills: {
+      [absent]: { path: `skills/${absent}` },
+      broken: { path: 'skills/unrelated' },
+      'a-absent': { path: 'skills/a-absent' },
+    },
+  };
+  await writeFile(path.join(vaultPath, 'registry.json'), JSON.stringify(registry));
+
+  await assert.rejects(checkVault(vaultPath), {
+    code: 'SKILLSYNC_CHECK_FAILED',
+    message: [
+      'Vault check failed:',
+      '- Skill folder must contain a regular SKILL.md file: skills/broken',
+      '- Registry entry is missing or invalid: broken',
+      `- Registry entry is missing or invalid: ${actual}`,
+      '- Registry entry has no skill folder: a-absent',
+      `- Registry entry has no skill folder: ${absent}`,
+    ].join('\n'),
+  });
+});

@@ -255,9 +255,10 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
       errors.push('registry.json has an unsupported shape');
     } else {
       const actualNames = skillNames.sort();
-      const registeredNames = Object.keys(registry.skills).sort();
+      const remainingRegisteredNames = new Set(Object.keys(registry.skills));
       const ignoredPaths = actualNames.length && !unsafeTree ? await ignoredGitPaths(root) : [];
       for (const name of actualNames) {
+        remainingRegisteredNames.delete(name);
         const entry = registry.skills[name];
         if (!entry || entry.path !== path.posix.join('skills', name)) {
           errors.push(`Registry entry is missing or invalid: ${name}`);
@@ -269,8 +270,8 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
           if (entry.hash !== hash) errors.push(`Registry hash is stale: ${name}`);
         }
       }
-      for (const name of registeredNames) {
-        if (!actualNames.includes(name)) errors.push(`Registry entry has no skill folder: ${name}`);
+      for (const name of [...remainingRegisteredNames].sort()) {
+        errors.push(`Registry entry has no skill folder: ${name}`);
       }
     }
   }
