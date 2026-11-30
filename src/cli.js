@@ -270,15 +270,23 @@ const commands = {
     run: install,
     usage: 'skillsync install <skill> [--device id] [--target targets] [--global]',
     operands: [skillNameArg],
+    endOfOptions: true,
     options: { ...deviceOptions, ...targetOptions },
   },
   uninstall: {
     run: uninstall,
     usage: 'skillsync uninstall <skill> [--device id] [--target targets] [--global]',
     operands: [skillNameArg],
+    endOfOptions: true,
     options: { ...deviceOptions, ...targetOptions },
   },
-  delete: { run: deleteSkill, usage: 'skillsync delete <skill> [--yes]', operands: [skillNameArg], options: { '--yes': true, '-y': true } },
+  delete: {
+    run: deleteSkill,
+    usage: 'skillsync delete <skill> [--yes]',
+    operands: [skillNameArg],
+    endOfOptions: true,
+    options: { '--yes': true, '-y': true },
+  },
   target: {
     run: target,
     usage: 'skillsync target add|remove|auto-adopt ...',
@@ -329,7 +337,8 @@ runCommand(args).catch((error) => {
 async function runCommand([command = 'ui', ...rest]) {
   if (!Object.hasOwn(commands, command)) throw new Error(`Unknown command: ${command}. Run: skillsync help`);
   const spec = commands[command];
-  const end = spec.subcommands?.[rest[0]]?.endOfOptions ? rest.indexOf('--') : -1;
+  const argumentSpec = spec.subcommands?.[rest[0]] ?? spec;
+  const end = argumentSpec.endOfOptions ? rest.indexOf('--') : -1;
   const options = end < 0 ? rest : rest.slice(0, end);
   if (spec.run === help || options.includes('--help') || options.includes('-h')) return help();
   return spec.run(parseArguments(spec, rest, `skillsync ${command}`));
@@ -1811,11 +1820,10 @@ async function chooseImportSource() {
   });
 }
 
-async function install(rest) {
-  const skillName = rest[0];
+async function install([skillName, ...options]) {
   const config = await loadConfig();
-  const deviceId = requestedDeviceId(config, rest);
-  const targets = parseTargets(rest);
+  const deviceId = requestedDeviceId(config, options);
+  const targets = parseTargets(options);
   await configured({ config });
   await pullBeforeRemoteEdit(config, deviceId);
   await requireKnownDevice(config.repoPath, deviceId);
@@ -1826,11 +1834,10 @@ async function install(rest) {
     : `Assigned ${skillName} to ${deviceId}; it will apply on that device's next sync.`);
 }
 
-async function uninstall(rest) {
-  const skillName = rest[0];
+async function uninstall([skillName, ...options]) {
   const config = await loadConfig();
-  const deviceId = requestedDeviceId(config, rest);
-  const targets = parseTargets(rest);
+  const deviceId = requestedDeviceId(config, options);
+  const targets = parseTargets(options);
   await configured({ config });
   await pullBeforeRemoteEdit(config, deviceId);
   const device = await requireKnownDevice(config.repoPath, deviceId);
@@ -1852,9 +1859,8 @@ async function uninstall(rest) {
     : `Removed the ${skillName} assignment from ${deviceId}; it will apply on that device's next sync.`);
 }
 
-async function deleteSkill(rest) {
-  const skillName = rest[0];
-  const yes = rest.includes('--yes') || rest.includes('-y');
+async function deleteSkill([skillName, ...options]) {
+  const yes = options.includes('--yes') || options.includes('-y');
   if (!yes && process.stdin.isTTY) {
     const { input } = await import('@inquirer/prompts');
     const typed = await input({ message: `Delete ${skillName} from the vault and all devices? Type the skill name to confirm:` });
