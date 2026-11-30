@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, installSkills, loadLocalDevice, managedProjections, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
@@ -16,8 +16,7 @@ async function makeSkill(directory, body = '# Complete skill\n') {
 
 for (const mode of ['copy', 'symlink']) {
   test(`failed ${mode} adoption report preserves the baseline and ordinary sync retry`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-adoption-retry-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-adoption-retry-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local', pull: false, pushChanges: false };
     const targetPath = path.join(root, 'target');
     const destination = path.join(targetPath, 'demo');
@@ -73,8 +72,7 @@ for (const mode of ['copy', 'symlink']) {
 }
 
 test('cleanup uses the current local scan and keeps every other device reference', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-staged-cleanup-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-staged-cleanup-');
   const vaultPath = path.join(root, 'vault');
   const options = { vaultPath, deviceId: 'local', pushChanges: false };
   const remote = { vaultPath, deviceId: 'other' };

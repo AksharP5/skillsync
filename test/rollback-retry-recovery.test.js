@@ -2,16 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
 
 for (const deferRecovery of [false, true]) {
   const recovery = deferRecovery ? 'during the next apply' : 'immediately';
   test(`a partial manual rollback recovers ${recovery} and preserves both attempts`, async (t) => {
-    const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-rollback-retry-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-rollback-retry-');
     const vaultPath = path.join(root, 'vault');
     const target = path.join(root, 'target');
     const destinations = ['first', 'second'].map((name) => path.join(target, name));
@@ -67,8 +66,7 @@ for (const deferRecovery of [false, true]) {
 }
 
 test('rollback reports a corrupt latest backup before changing the live projection', async (t) => {
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-latest-backup-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-latest-backup-');
   const vaultPath = path.join(root, 'vault');
   const target = path.join(root, 'target');
   const destination = path.join(target, 'demo');

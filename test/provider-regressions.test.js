@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { checkPendingGitHistory, checkVault } from '../src/core/check.js';
 import { commitAllIfChanged, git, pullRebase } from '../src/core/git.js';
 import { assignPluginProfile, loadLocalPluginState, savePluginProfile, syncPlugins, updatePlugins } from '../src/core/plugins.js';
@@ -11,20 +11,14 @@ import { daemonInvocation, renderSystemdUserService } from '../src/core/service.
 import { discoverSkillFolders, importSourceForAgent } from '../src/core/source.js';
 import { syncVault } from '../src/core/sync.js';
 
-async function fixture(t) {
-  const directory = await mkdtemp(path.join(tmpdir(), 'skillsync-provider-test-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  return directory;
-}
-
 test('a vault on an unborn branch has no pending commits', async (t) => {
-  const vault = await fixture(t);
+  const vault = await tempDir(t);
   await git(['init'], vault);
   assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
 });
 
 test('vault validation reports metadata with the wrong file type', async (t) => {
-  const vault = await fixture(t);
+  const vault = await tempDir(t);
   await mkdir(path.join(vault, 'registry.json'));
   await writeFile(path.join(vault, 'skills'), 'Expected to be a directory\n');
   await writeFile(path.join(vault, 'state'), '{}\n');
@@ -40,7 +34,7 @@ test('vault validation reports metadata with the wrong file type', async (t) => 
 });
 
 test('sync Git operations leave a user-started rebase and staged resolution intact', async (t) => {
-  const vault = await fixture(t);
+  const vault = await tempDir(t);
   const file = path.join(vault, 'notes.txt');
   await git(['init', '-b', 'main'], vault);
   await git(['config', 'user.email', 'test@example.invalid'], vault);
@@ -69,7 +63,7 @@ test('sync Git operations leave a user-started rebase and staged resolution inta
 });
 
 test('a daily Claude plugin update preserves an install failure recorded during the update', async (t) => {
-  const vaultPath = await fixture(t);
+  const vaultPath = await tempDir(t);
   const agent = 'claude';
   const deviceId = 'device';
   const selector = 'deploy@anthropic-plugin-directory';
@@ -113,7 +107,7 @@ test('import rejects names inherited from Object.prototype', () => {
 });
 
 test('source discovery skips a SKILL.md directory and finds regular skill files', async (t) => {
-  const source = await fixture(t);
+  const source = await tempDir(t);
   await mkdir(path.join(source, 'invalid', 'SKILL.md'), { recursive: true });
   await mkdir(path.join(source, 'valid'));
   await writeFile(path.join(source, 'valid', 'SKILL.md'), '# Real skill\n');
@@ -121,7 +115,7 @@ test('source discovery skips a SKILL.md directory and finds regular skill files'
 });
 
 test('daemon invocation keeps PATH directory whitespace and resolves relative installations', async (t) => {
-  const directory = await fixture(t);
+  const directory = await tempDir(t);
   const bin = path.join(directory, 'bin ');
   await mkdir(bin);
   const command = path.join(bin, 'skillsync');

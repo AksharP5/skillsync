@@ -4,13 +4,13 @@ import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, loadDevice, loadLocalDevice, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
 test('invalid detected names preserve the last valid inventory and remain recoverable', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-names-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-scan-names-');
   const scanPath = path.join(root, 'scan');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
   await addTarget({ ...options, name: 'codex', targetPath: scanPath, autoImport: false });
@@ -78,8 +78,7 @@ for (const throughSymlink of [false, true]) {
 }
 
 test('scans allow missing roots and ignore dangling directory symlinks', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-safety-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-scan-safety-');
   const scanPath = path.join(root, 'scan');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'test-device' };
   await addTarget({ ...options, name: 'codex', targetPath: scanPath });

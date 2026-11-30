@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   assignPluginProfile,
   listPluginAssignments,
@@ -16,8 +16,7 @@ for (const [directoryName, list] of [
   ['assignments', listPluginAssignments],
 ]) {
   test(`plugin ${directoryName} enumeration distinguishes missing directories from invalid paths`, async (t) => {
-    const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-plugin-enumeration-'));
-    t.after(() => rm(vaultPath, { recursive: true, force: true }));
+    const vaultPath = await tempDir(t, 'skillsync-plugin-enumeration-');
     assert.deepEqual(await list(vaultPath), []);
     const directory = path.join(vaultPath, 'plugins', directoryName);
     await mkdir(path.dirname(directory));
@@ -29,8 +28,7 @@ for (const [directoryName, list] of [
   test(`plugin ${directoryName} enumeration reports unreadable existing data`, {
     skip: !process.getuid || process.getuid() === 0,
   }, async (t) => {
-    const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-plugin-enumeration-'));
-    t.after(() => rm(vaultPath, { recursive: true, force: true }));
+    const vaultPath = await tempDir(t, 'skillsync-plugin-enumeration-');
     await savePluginProfile({ vaultPath, name: 'shared', plugins: ['github@openai-curated'] });
     await assignPluginProfile({ vaultPath, deviceId: 'worker', profile: 'shared' });
     const before = await list(vaultPath);

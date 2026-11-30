@@ -1,23 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import fs, { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdir, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { acquireDirectoryLease } from '../src/core/lease.js';
 
-async function temporaryRoot(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-lease-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
-
 test('a worker cannot replace a live lease held by another worker in the same process', async (t) => {
-  const root = await temporaryRoot(t);
+  const root = await tempDir(t);
   const release = await acquireDirectoryLease(root);
   t.after(release);
   const moduleUrl = new URL('../src/core/lease.js', import.meta.url);
@@ -42,7 +36,7 @@ test('a worker cannot replace a live lease held by another worker in the same pr
 test('a stale lock is reclaimed after its PID is reused during the same boot', {
   skip: !existsSync(`/proc/${process.ppid}/stat`),
 }, async (t) => {
-  const root = await temporaryRoot(t);
+  const root = await tempDir(t);
   const lock = path.join(root, 'lock');
   await mkdir(lock);
   await writeFile(path.join(lock, 'owner.json'), JSON.stringify({
@@ -57,7 +51,7 @@ test('a stale lock is reclaimed after its PID is reused during the same boot', {
 });
 
 test('an owner read failure preserves an established lease', async (t) => {
-  const root = await temporaryRoot(t);
+  const root = await tempDir(t);
   const release = await acquireDirectoryLease(root);
   t.after(release);
   const lock = path.join(root, 'lock');

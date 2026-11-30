@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { checkSkillFolder, checkVault } from '../src/core/check.js';
 import { ensureVault } from '../src/core/registry.js';
 
 test('JSON checks report secrets and invalid syntax from the same file', async (t) => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'skillsync-json-check-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = await tempDir(t, 'skillsync-json-check-');
   await writeFile(path.join(directory, 'SKILL.md'), '# Demo\n');
   const token = `ghp_${'a'.repeat(25)}`;
   for (const content of [JSON.stringify({ token }), `{"token":"${token}"`]) {
@@ -30,8 +29,7 @@ for (const [filename, expected] of [
   ['vault.json', /vault\.json has an unsupported shape/],
 ]) {
   test(`vault checks reject invalid ${filename} roots`, async (t) => {
-    const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-check-'));
-    t.after(() => rm(vaultPath, { recursive: true, force: true }));
+    const vaultPath = await tempDir(t, 'skillsync-check-');
     await ensureVault(vaultPath);
     await checkVault(vaultPath);
 

@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, mkdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, inspectTargets, installSkill, loadDevice, loadLocalDevice, planLinks, sweepUnusedSkills, uninstallSkill } from '../src/core/device.js';
 import { writeJson } from '../src/core/fs.js';
@@ -14,14 +14,8 @@ import { importGlobalInstructionsProfile, reconcileGlobalInstructionProviders } 
 import { renderSkillDeviceMatrix, skillAssignmentTargets } from '../src/core/matrix.js';
 import { addSkillToVault, deleteSkillFromVault, saveRegistry } from '../src/core/registry.js';
 
-async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-configuration-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
-
 test('saving config preserves a dangling dotfiles symlink', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const configPath = path.join(root, 'config.json');
   await symlink('missing.json', configPath);
 
@@ -30,7 +24,7 @@ test('saving config preserves a dangling dotfiles symlink', async (t) => {
 });
 
 test('a target cannot use a regular file as its install or scan directory', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'skills');
   const file = path.join(root, 'notes.md');
@@ -43,7 +37,7 @@ test('a target cannot use a regular file as its install or scan directory', asyn
 });
 
 test('a circular local symlink does not block scan or projection planning', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'skills');
   const options = { vaultPath, deviceId: 'local' };
@@ -58,7 +52,7 @@ test('a circular local symlink does not block scan or projection planning', asyn
 });
 
 test('automatic cleanup requires a boolean policy opt-in', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'demo');
   await mkdir(sourcePath);
@@ -76,7 +70,7 @@ test('automatic cleanup requires a boolean policy opt-in', async (t) => {
 test('a failed registry write restores assignments and removes the provisional legacy report', {
   skip: !process.getuid || process.getuid() === 0,
 }, async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'demo');
   await git(['init', vaultPath]);
@@ -107,7 +101,7 @@ test('a failed registry write restores assignments and removes the provisional l
 });
 
 test('the ungrouped category includes configured skills and skills without a category', async (t) => {
-  const vaultPath = await fixture(t);
+  const vaultPath = await tempDir(t);
   await saveRegistry(vaultPath, { skills: { configured: {}, uncategorized: {} } });
   await writeJson(path.join(vaultPath, 'groups.json'), {
     categories: { ungrouped: ['configured', 'configured'] },
@@ -120,7 +114,7 @@ test('the ungrouped category includes configured skills and skills without a cat
 });
 
 test('automatic Claude link changes roll back if local configuration cannot be saved', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const deviceId = 'local';
   const options = { vaultPath, deviceId };
@@ -171,7 +165,7 @@ test('a long skill and device name fit the matrix table on a narrow terminal', (
 });
 
 test('a skill whose name matches an inherited object method can be installed and removed', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'demo');
   const targetPath = path.join(root, 'skills');

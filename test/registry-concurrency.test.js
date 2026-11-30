@@ -2,15 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import fs, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { tempDir } from '../test-support/temp-dir.js';
 import { addSkillToVault, ensureVault, loadRegistry, loadVaultConfig, rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 
 test('concurrent imports publish exactly the successful skills and allow the rest to retry', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-concurrent-add-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-concurrent-add-');
   for (const count of [2, 4, 6]) {
     const vaultPath = path.join(root, `vault-${count}`);
     await ensureVault(vaultPath);
@@ -40,8 +39,7 @@ test('concurrent imports publish exactly the successful skills and allow the res
 });
 
 test('initialization cannot replace a registry or policy published after a missing-file observation', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-first-write-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-first-write-');
   const sourcePath = path.join(root, 'demo');
   await mkdir(sourcePath);
   await writeFile(path.join(sourcePath, 'SKILL.md'), '# Demo');
@@ -77,8 +75,7 @@ test('initialization cannot replace a registry or policy published after a missi
 });
 
 test('simultaneous first readers in separate processes all see complete metadata', { timeout: 20_000 }, async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-first-read-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-first-read-');
   const module = new URL('../src/core/registry.js', import.meta.url).href;
   const childCode = `
     import fs from 'node:fs/promises';
@@ -119,8 +116,7 @@ test('simultaneous first readers in separate processes all see complete metadata
 });
 
 test('dangling vault metadata links remain intact and prevent fallback to empty state', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-dangling-metadata-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-dangling-metadata-');
   for (const [file, load] of [['registry.json', loadRegistry], ['vault.json', loadVaultConfig]]) {
     const vaultPath = path.join(root, file.slice(0, -5));
     await mkdir(vaultPath);

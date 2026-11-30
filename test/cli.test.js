@@ -8,7 +8,6 @@ import { promisify } from 'node:util';
 import {
   chmod,
   lstat,
-  mkdtemp,
   mkdir,
   readFile,
   readlink,
@@ -18,9 +17,9 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   applyLinks,
@@ -140,12 +139,6 @@ test('group generation rejects malformed config before committing or deleting pa
     assert.deepEqual(await Promise.all(files.map((file) => readFile(path.join(vault, file), 'utf8'))), before);
   }
 });
-
-async function tempDir(t) {
-  const home = await mkdtemp(path.join(tmpdir(), 'skillsync-cli-test-'));
-  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
-  return home;
-}
 
 function cliEnv(home) {
   return {

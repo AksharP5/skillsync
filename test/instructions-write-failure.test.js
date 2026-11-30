@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { lstat, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
   disableGlobalInstructions,
@@ -17,8 +17,7 @@ import {
 
 for (const action of ['import', 'fork']) {
   test(`failed profile ${action} leaves no partial profile and succeeds on retry`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-profile-write-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-profile-write-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
     const source = path.join(root, 'AGENTS.md');
     const content = '# Complete instructions\n';
@@ -63,8 +62,7 @@ for (const action of ['import', 'fork']) {
 
 for (const transition of ['disable', 'unlink', 'replace']) {
   test(`failed standalone write during ${transition} preserves instructions and retries safely`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-instruction-write-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-instruction-write-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
     const directory = path.join(root, 'config');
     await mkdir(directory);
@@ -134,8 +132,7 @@ for (const transition of ['disable', 'unlink', 'replace']) {
 }
 
 test('a failed standalone rename leaves the managed link and removes temporary contents', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-instruction-rename-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-instruction-rename-');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
   const destination = path.join(root, 'AGENTS.md');
   await writeFile(destination, '# Complete instructions\n');
