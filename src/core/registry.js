@@ -374,21 +374,21 @@ export async function aliasesOfSkillEntry(skillsDir, entry, spellings) {
   return aliases;
 }
 
-// Returns whether anything was removed: the folder, the registry entry, or any assignment.
-async function deleteSkill(vaultPath, skillName, onlyRequestedName) {
-  await ensureVault(vaultPath);
-  const registry = await loadRegistry(vaultPath);
-  const devices = await readAssignmentManifests(vaultPath);
+async function inspectDeletionIdentity({
+  vaultPath, skillName, registry, devices, onlyRequestedName, ambiguityOnly = false,
+}) {
   const skillsDir = path.join(vaultPath, 'skills');
   const normalized = skillName.normalize('NFC');
   const matches = (name) => name.normalize('NFC') === normalized;
-  const folders = (await readdir(skillsDir)).filter(matches);
   const metadataNames = new Set(Object.keys(registry.skills).filter(matches));
-  for (const { installed, globalInstalled } of devices) {
+  for (const { installed, global_installed: globalInstalled } of devices) {
     for (const name of Object.keys(installed)) if (matches(name)) metadataNames.add(name);
     for (const name of globalInstalled) if (matches(name)) metadataNames.add(name);
   }
 
+  // Only a second metadata spelling can widen the set of names we would delete.
+  if (ambiguityOnly && ![...metadataNames].some((name) => name !== skillName)) return null;
+  const folders = (await readdir(skillsDir)).filter(matches);
   // readdir preserves case. A normalization-insensitive volume can list another spelling
   // for this path, while on Linux the two spellings can be entirely separate skills.
   const requested = await pathInfo(path.join(skillsDir, skillName), { bigint: true });
@@ -404,9 +404,25 @@ async function deleteSkill(vaultPath, skillName, onlyRequestedName) {
     const candidates = [...metadataNames].filter((name) => name !== skillName && (name === folder || !folders.includes(name)));
     for (const name of await aliasesOfSkillEntry(skillsDir, requested, candidates)) names.add(name);
   }
+  return { folder, requested, names, skillPath: path.join(skillsDir, folder ?? skillName) };
+}
+
+export async function hasAmbiguousSkillIdentity(options) {
+  const identity = await inspectDeletionIdentity({ ...options, onlyRequestedName: true, ambiguityOnly: true });
+  return identity !== null && identity.names.size > 1;
+}
+
+// Returns whether anything was removed: the folder, the registry entry, or any assignment.
+async function deleteSkill(vaultPath, skillName, onlyRequestedName) {
+  await ensureVault(vaultPath);
+  const registry = await loadRegistry(vaultPath);
+  const devices = await readAssignmentManifests(vaultPath);
+  const { folder, requested, names, skillPath } = await inspectDeletionIdentity({
+    vaultPath, skillName, registry, onlyRequestedName,
+    devices: devices.map(({ installed, globalInstalled }) => ({ installed, global_installed: globalInstalled })),
+  });
   // Approval covered only the requested registry key.
   if (onlyRequestedName && names.size > 1) return false;
-  const skillPath = path.join(skillsDir, folder ?? skillName);
   const skill = folder === undefined ? null : requested ?? await lstat(skillPath);
   const registered = [...names].some((name) => Object.hasOwn(registry.skills, name));
   let unassigned = false;
