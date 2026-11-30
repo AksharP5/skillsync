@@ -1251,7 +1251,8 @@ test('Cursor CLI instructions enable from an existing profile and remain stable 
 });
 
 test('explicit OpenCode import manages that file before linking an existing Codex path', async (t) => {
-  const home = await tempDir(t);
+  const root = await tempDir(t);
+  const home = path.join(root, 'home');
   const vault = path.join(home, '.skillsync', 'repo');
   const codex = path.join(home, '.codex', 'AGENTS.md');
   const opencode = path.join(home, '.config', 'opencode', 'AGENTS.md');
@@ -1301,9 +1302,30 @@ test('explicit OpenCode import manages that file before linking an existing Code
   assert.equal(path.resolve(path.dirname(opencode), await readlink(opencode)), profile);
   assert.equal(path.resolve(path.dirname(codex), await readlink(codex)), profile);
 
-  const status = await runCli(home, ['instructions', 'status']);
-  assert.match(status.stdout, /codex: ~\/\.codex\/AGENTS\.md \(profile macbook\)/);
-  assert.ok(status.stdout.includes(`opencode: ${opencode} (profile macbook)`));
+  for (const inheritedConfig of [path.join(root, 'desktop-config'), path.join(home, 'alternate config')]) {
+    const inheritedOpenCode = path.join(inheritedConfig, 'opencode', 'AGENTS.md');
+    const inheritedContent = Buffer.from('# Unrelated OpenCode instructions\n');
+    await mkdir(path.dirname(inheritedOpenCode), { recursive: true });
+    await writeFile(inheritedOpenCode, inheritedContent);
+
+    // runCli snapshots the environment when it starts the child.
+    const previousConfig = process.env.XDG_CONFIG_HOME;
+    let pendingStatus;
+    try {
+      process.env.XDG_CONFIG_HOME = inheritedConfig;
+      pendingStatus = runCli(home, ['instructions', 'status']);
+    } finally {
+      if (previousConfig === undefined) delete process.env.XDG_CONFIG_HOME;
+      else process.env.XDG_CONFIG_HOME = previousConfig;
+    }
+    const { stdout } = await pendingStatus;
+
+    assert.match(stdout, /codex: ~\/\.codex\/AGENTS\.md \(profile macbook\)/);
+    assert.ok(stdout.includes(`opencode: ${opencode} (profile macbook)`), stdout);
+    assert.ok(!stdout.includes(inheritedOpenCode), stdout);
+    assert.ok((await lstat(inheritedOpenCode)).isFile());
+    assert.deepEqual(await readFile(inheritedOpenCode), inheritedContent);
+  }
 });
 
 for (const repairConfig of [false, true]) {
