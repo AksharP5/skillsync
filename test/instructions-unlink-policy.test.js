@@ -12,7 +12,7 @@ import { git } from '../src/core/git.js';
 const execFileAsync = promisify(execFile);
 const content = '# Shared instructions\n';
 
-async function fixture(t, { installed = true, manual = false, claudeOnly = false, chained = false } = {}) {
+async function fixture(t, { installed = true, manual = false, claudeOnly = false, chained = null } = {}) {
   const home = await mkdtemp(path.join(tmpdir(), 'skillsync-unlink-policy-'));
   t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const vault = path.join(home, 'vault');
@@ -23,7 +23,7 @@ async function fixture(t, { installed = true, manual = false, claudeOnly = false
   await writeFile(codex, content);
   if (chained) {
     await mkdir(path.dirname(claude), { recursive: true });
-    await symlink(codex, claude);
+    await symlink(chained === 'relative' ? path.relative(path.dirname(claude), codex) : codex, claude);
   }
   await git(['init', '--bare', '--initial-branch=main', remote]);
   await git(['init', '--initial-branch=main', vault]);
@@ -72,6 +72,7 @@ if (process.env.SKILLSYNC_CAPTURE_CHOICES) process.stdin.isTTY = true;
   const cli = (args, options = {}) => execFileAsync(process.execPath, [
     '--import', preload, path.resolve('src/cli.js'), ...args,
   ], {
+    cwd: options.cwd,
     env: {
       ...process.env, HOME: home, XDG_CONFIG_HOME: configHome,
       PATH: bin, ...options.env,
@@ -132,14 +133,25 @@ test('manually linked Claude can be unlinked when Claude Code is absent', async 
   assert.equal(await readFile(codex, 'utf8'), content);
 });
 
-test('other providers and custom instruction paths still unlink with Claude installed', async (t) => {
+test('relative links for other providers and custom paths can be unlinked from a different directory with Claude installed', async (t) => {
   const { home, codex, claude, cli } = await fixture(t);
+  const original = path.join(home, 'project');
+  const elsewhere = path.join(home, 'elsewhere', 'nested');
+  await mkdir(original);
+  await mkdir(elsewhere, { recursive: true });
   const paths = [codex, path.join(home, '.config', 'opencode', 'AGENTS.md'),
-    path.join(home, '.cursor', 'rules', 'skillsync.mdc'), path.join(home, 'custom', 'AGENTS.md')];
-  for (const destination of paths.slice(1)) await cli(['instructions', 'link', destination]);
+    path.join(home, '.cursor', 'rules', 'skillsync.mdc'), path.join(original, 'custom', 'AGENTS.md')];
+
+  for (const destination of paths.slice(1)) {
+    await cli(['instructions', 'link', path.relative(original, destination)], { cwd: original });
+  }
+  await cli(['sync'], { cwd: elsewhere });
   for (const destination of paths) {
-    await cli(['instructions', 'unlink', destination]);
-    await cli(['sync']);
+    assert.equal((await lstat(destination)).isSymbolicLink(), true);
+    const misplaced = path.resolve(elsewhere, path.relative(original, destination));
+    await assert.rejects(lstat(misplaced), { code: 'ENOENT' });
+    await cli(['instructions', 'unlink', path.relative(elsewhere, destination)], { cwd: elsewhere });
+    await cli(['sync'], { cwd: original });
     assert.equal((await lstat(destination)).isSymbolicLink(), false);
     assert.equal(await readFile(destination, 'utf8'), destination.endsWith('.mdc')
       ? `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}` : content);
@@ -173,19 +185,21 @@ for (const claudeOnly of [false, true]) {
   });
 }
 
-test('a CLAUDE.md that links to AGENTS.md is relinked to the profile so AGENTS.md can be unlinked', async (t) => {
-  const { vault, codex, claude, cli } = await fixture(t, { chained: true });
-  await cli(['sync']);
-  const profile = await realpath(path.join(vault, 'globals', 'agents', 'workstation.md'));
-  assert.equal(await realpath(path.resolve(path.dirname(claude), await readlink(claude))), profile);
+for (const chained of ['relative', 'absolute']) {
+  test(`Claude follows the profile after unlinking AGENTS.md through ${chained} links`, async (t) => {
+    const { vault, codex, claude, cli } = await fixture(t, { chained });
+    await cli(['sync']);
+    const profile = await realpath(path.join(vault, 'globals', 'agents', 'workstation.md'));
+    assert.equal(await realpath(path.resolve(path.dirname(claude), await readlink(claude))), profile);
 
-  await cli(['instructions', 'unlink', codex]);
-  await cli(['sync']);
+    await cli(['instructions', 'unlink', codex]);
+    await cli(['sync']);
 
-  assert.equal((await lstat(codex)).isFile(), true);
-  assert.equal(await readFile(codex, 'utf8'), content);
-  assert.equal(await realpath(claude), profile);
-});
+    assert.equal((await lstat(codex)).isFile(), true);
+    assert.equal(await readFile(codex, 'utf8'), content);
+    assert.equal(await realpath(claude), profile);
+  });
+}
 
 for (const manual of [false, true]) {
   test(`installed Claude follows a profile selected for other paths when ${manual ? 'explicitly' : 'automatically'} linked`, async (t) => {

@@ -297,37 +297,42 @@ test('syncVault pushes existing ahead commits after pulling remote changes', asy
   assert.match(stdout, /remote change/);
 });
 
-test('syncVault applies pulled content and assignment generations before retrying a push', async (t) => {
-  const { root, remote, local, other, target, options, skillPath } = await pushRaceFixture(t);
-  await rm(path.join(target, 'demo'), { recursive: true });
-  await mkdir(path.join(other, 'skills', 'extra'));
-  await writeFile(path.join(other, 'skills', 'extra', 'SKILL.md'), '# Extra\n');
-  await rebuildRegistry(other);
-  await writeDesiredDevice(other, options.deviceId, { demo: ['codex'], extra: ['codex'] }, 2);
-  await commitAllIfChanged(other, 'update content and assignments');
+for (const keepDemo of [true, false]) {
+  test(`syncVault reconciles an upstream ${keepDemo ? 'update' : 'uninstall'} and new install before retrying its push`, async (t) => {
+    const { root, remote, local, other, target, options, skillPath } = await pushRaceFixture(t);
+    await rm(path.join(target, 'demo'), { recursive: true });
+    await mkdir(path.join(other, 'skills', 'extra'));
+    await writeFile(path.join(other, 'skills', 'extra', 'SKILL.md'), '# Extra\n');
+    await rebuildRegistry(other);
+    const installed = keepDemo ? { demo: ['codex'], extra: ['codex'] } : { extra: ['codex'] };
+    await writeDesiredDevice(other, options.deviceId, installed, 2);
+    await commitAllIfChanged(other, 'update content and assignments');
 
-  const result = await syncVault(options);
+    const result = await syncVault(options);
 
-  assert.equal(result.pushed, true);
-  assert.equal(result.rebasedBeforePush, true);
-  assert.equal(await readFile(path.join(local, skillPath), 'utf8'), '# Version 2\n');
-  assert.equal(await readFile(path.join(target, 'demo', 'SKILL.md'), 'utf8'), '# Version 2\n');
-  assert.equal(await readFile(path.join(target, 'extra', 'SKILL.md'), 'utf8'), '# Extra\n');
-  assert.deepEqual(result.projectionOperations.map(({ skillName, change }) => ({ skillName, change })), [
-    { skillName: 'demo', change: 'create' },
-    { skillName: 'demo', change: 'replace' },
-    { skillName: 'extra', change: 'create' },
-  ]);
-  const applied = await loadLocalDevice(local, options.deviceId);
-  assert.equal(applied.desired_generation, 2);
-  assert.equal(applied.applied_generation, 2);
-  const reported = JSON.parse((await git(['show', 'main:state/test.json'], remote)).stdout);
-  assert.equal(reported.applied_generation, 2);
-  assert.equal((await git(['status', '--porcelain'], local)).stdout, '');
-  assert.equal((await git(['rev-parse', 'HEAD'], local)).stdout,
-    (await git(['rev-parse', 'refs/heads/main'], remote)).stdout);
-  assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\npush\n');
-});
+    assert.equal(result.pushed, true);
+    assert.equal(result.rebasedBeforePush, true);
+    assert.equal(await readFile(path.join(local, skillPath), 'utf8'), '# Version 2\n');
+    if (keepDemo) assert.equal(await readFile(path.join(target, 'demo', 'SKILL.md'), 'utf8'), '# Version 2\n');
+    else await assert.rejects(lstat(path.join(target, 'demo')), { code: 'ENOENT' });
+    assert.equal(await readFile(path.join(target, 'extra', 'SKILL.md'), 'utf8'), '# Extra\n');
+    const operations = result.projectionOperations.map(({ skillName, change }) => ({ skillName, change }));
+    assert.deepEqual(operations, [
+      { skillName: 'demo', change: 'create' },
+      { skillName: 'demo', change: keepDemo ? 'replace' : 'remove' },
+      { skillName: 'extra', change: 'create' },
+    ]);
+    const applied = await loadLocalDevice(local, options.deviceId);
+    assert.equal(applied.desired_generation, 2);
+    assert.equal(applied.applied_generation, 2);
+    const reported = JSON.parse((await git(['show', 'main:state/test.json'], remote)).stdout);
+    assert.equal(reported.applied_generation, 2);
+    assert.equal((await git(['status', '--porcelain'], local)).stdout, '');
+    assert.equal((await git(['rev-parse', 'HEAD'], local)).stdout,
+      (await git(['rev-parse', 'refs/heads/main'], remote)).stdout);
+    assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\npush\n');
+  });
+}
 
 test('syncVault validates newly pulled content before applying retry projections', async (t) => {
   const { root, remote, local, other, target, options } = await pushRaceFixture(t);
@@ -454,60 +459,71 @@ test('pushWithPullRebaseRetry stops after a second push rejection', async (t) =>
     (await git(['rev-parse', 'HEAD'], other)).stdout);
 });
 
-test('sync preserves unresolved autostash conflicts until the user resolves them', async () => {
-  const root = await tempDir();
-  const remote = path.join(root, 'remote.git');
-  const local = path.join(root, 'local');
-  const other = path.join(root, 'other');
-  const skillPath = path.join('skills', 'demo', 'SKILL.md');
+for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, true]) {
+  test(`sync preserves a ${staged ? 'staged' : 'working-tree'} edit conflicting with an upstream ${remoteChange}`, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const remote = path.join(root, 'remote.git');
+    const local = path.join(root, 'local');
+    const other = path.join(root, 'other');
+    const skillFile = path.join('skills', 'demo', 'SKILL.md');
+    const notes = path.join('skills', 'demo', 'instructions.md');
 
-  await git(['init', '--bare', remote]);
-  await git(['clone', remote, local]);
-  await git(['checkout', '-b', 'main'], local);
-  await configureUser(local);
-  await ensureVault(local);
-  await mkdir(path.dirname(path.join(local, skillPath)), { recursive: true });
-  await writeFile(path.join(local, skillPath), '# Demo\nOriginal instruction\n');
-  await rebuildRegistry(local);
-  await git(['add', '-A'], local);
-  await git(['commit', '-m', 'initial vault'], local);
-  await git(['push', '-u', 'origin', 'main'], local);
-  await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
-  const registryBefore = await readFile(path.join(local, 'registry.json'), 'utf8');
+    await git(['init', '--bare', remote]);
+    await git(['clone', remote, local]);
+    await git(['checkout', '-b', 'main'], local);
+    await configureUser(local);
+    await ensureVault(local);
+    await mkdir(path.dirname(path.join(local, skillFile)), { recursive: true });
+    await writeFile(path.join(local, skillFile), '# Demo\n');
+    await writeFile(path.join(local, notes), 'Original instruction\n');
+    await rebuildRegistry(local);
+    await git(['add', '-A'], local);
+    await git(['commit', '-m', 'initial vault'], local);
+    await git(['push', '-u', 'origin', 'main'], local);
+    await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+    const registryBefore = await readFile(path.join(local, 'registry.json'), 'utf8');
 
-  await git(['clone', remote, other]);
-  await configureUser(other);
-  await commitFile(other, skillPath, '# Demo\nRemote instruction\n', 'remote edit');
-  await git(['push'], other);
-  const remoteHead = (await git(['rev-parse', 'HEAD'], other)).stdout;
-  await writeFile(path.join(local, skillPath), '# Demo\nLocal instruction\n');
+    await git(['clone', remote, other]);
+    await configureUser(other);
+    if (remoteChange === 'deletion') {
+      await git(['rm', notes], other);
+      await git(['commit', '-m', 'remote deletion'], other);
+    } else {
+      await commitFile(other, notes, 'Remote instruction\n', 'remote edit');
+    }
+    await git(['push'], other);
+    const remoteHead = (await git(['rev-parse', 'HEAD'], other)).stdout;
+    await writeFile(path.join(local, notes), 'Local instruction\n');
+    if (staged) await git(['add', notes], local);
 
-  await assert.rejects(
-    syncVault({ vaultPath: local }),
-    /Unresolved Git conflicts/,
-  );
-  const conflicts = (await git(['ls-files', '--unmerged'], local)).stdout;
-  assert.ok(conflicts.includes('skills/demo/SKILL.md'));
-  const conflictedContent = await readFile(path.join(local, skillPath), 'utf8');
-  assert.match(conflictedContent, /Remote instruction/);
-  assert.match(conflictedContent, /Local instruction/);
-  assert.equal(await readFile(path.join(local, 'registry.json'), 'utf8'), registryBefore);
-  assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout, remoteHead);
+    await assert.rejects(
+      syncVault({ vaultPath: local }),
+      /Unresolved Git conflicts/,
+    );
+    const conflicts = (await git(['ls-files', '--unmerged'], local)).stdout;
+    assert.ok(conflicts.includes(notes));
+    const conflictedContent = await readFile(path.join(local, notes), 'utf8');
+    if (remoteChange === 'edit') assert.match(conflictedContent, /Remote instruction/);
+    assert.match(conflictedContent, /Local instruction/);
+    assert.equal(await readFile(path.join(local, 'registry.json'), 'utf8'), registryBefore);
+    assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout, remoteHead);
 
-  await assert.rejects(syncVault({ vaultPath: local, pull: false }), /Unresolved Git conflicts/);
-  await assert.rejects(commitAllIfChanged(local, 'must not resolve conflicts'), /Unresolved Git conflicts/);
-  assert.equal((await git(['ls-files', '--unmerged'], local)).stdout, conflicts);
-  assert.equal(await readFile(path.join(local, skillPath), 'utf8'), conflictedContent);
+    await assert.rejects(syncVault({ vaultPath: local, pull: false }), /Unresolved Git conflicts/);
+    await assert.rejects(commitAllIfChanged(local, 'must not resolve conflicts'), /Unresolved Git conflicts/);
+    assert.equal((await git(['ls-files', '--unmerged'], local)).stdout, conflicts);
+    assert.equal(await readFile(path.join(local, notes), 'utf8'), conflictedContent);
 
-  await writeFile(path.join(local, skillPath), '# Demo\nResolved instruction\n');
-  await git(['add', skillPath], local);
-  const result = await syncVault({ vaultPath: local, pull: false });
-  assert.equal(result.pushed, true);
-  assert.equal(
-    (await git(['show', 'main:skills/demo/SKILL.md'], remote)).stdout,
-    '# Demo\nResolved instruction\n',
-  );
-});
+    await writeFile(path.join(local, notes), 'Resolved instruction\n');
+    await git(['add', notes], local);
+    const result = await syncVault({ vaultPath: local, pull: false });
+    assert.equal(result.pushed, true);
+    assert.equal(
+      (await git(['show', `main:${notes}`], remote)).stdout,
+      'Resolved instruction\n',
+    );
+  });
+}
 
 test('sync merges registry conflicts from skills added on two devices at once', async () => {
   const root = await tempDir();
@@ -755,95 +771,102 @@ test('synced detected state cannot reset the local auto-adoption baseline', asyn
   assert.equal(registry.skills.existing, undefined);
 });
 
-test('legacy local paths are pinned before pulling changed synced paths', async () => {
-  const root = await tempDir();
-  const remote = path.join(root, 'remote.git');
-  const first = path.join(root, 'first');
-  const victim = path.join(root, 'victim');
-  const other = path.join(root, 'other');
-  const safe = path.join(root, 'approved', 'AGENTS.md');
-  const forged = path.join(root, 'forged', 'AGENTS.md');
-  const deviceId = 'victim';
+for (const directory of ['devices', 'state']) {
+  test(`legacy instruction paths in ${directory}/ are pinned before pulling a changed report`, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const remote = path.join(root, 'remote.git');
+    const first = path.join(root, 'first');
+    const victim = path.join(root, 'victim');
+    const other = path.join(root, 'other');
+    const safe = path.join(root, 'approved', 'AGENTS.md');
+    const forged = path.join(root, 'forged', 'AGENTS.md');
+    const deviceId = 'victim';
+    const historicalManifest = path.join(directory, `${deviceId}.json`);
+    async function writeLegacyPath(vault, instructionPath) {
+      await writeFile(path.join(vault, historicalManifest), JSON.stringify({
+        version: 1, device_id: deviceId, display_name: deviceId, installed: {}, targets: {},
+        instructions: { version: 1, agents: { paths: [instructionPath], applied_profile: null } },
+      }));
+    }
 
-  await git(['init', '--bare', remote]);
-  await git(['clone', remote, first]);
-  await configureUser(first);
-  await ensureVault(first);
-  const profile = globalInstructionsVaultPath(first, 'shared');
-  await mkdir(path.dirname(profile), { recursive: true });
-  await writeFile(profile, '# Shared\n');
-  await writeReportedDevice(first, deviceId, {
-    instructions: {
-      version: 1,
-      agents: {
-        paths: [safe],
-        applied_profile: null,
-      },
-    },
+    await git(['init', '--bare', remote]);
+    await git(['clone', remote, first]);
+    await configureUser(first);
+    await ensureVault(first);
+    const profile = globalInstructionsVaultPath(first, 'shared');
+    await mkdir(path.dirname(profile), { recursive: true });
+    await writeFile(profile, '# Shared\n');
+    if (directory === 'state') await writeDesiredDevice(first, deviceId);
+    await writeLegacyPath(first, safe);
+    await setGlobalInstructionsProfile({ vaultPath: first, deviceId, profile: 'shared' });
+    await git(['add', '-A'], first);
+    await git(['commit', '-m', 'initial vault'], first);
+    await git(['push', '-u', 'origin', 'HEAD:main'], first);
+    await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+
+    await git(['clone', remote, victim]);
+    await configureUser(victim);
+    await git(['clone', remote, other]);
+    await configureUser(other);
+    await writeLegacyPath(other, forged);
+    await git(['add', historicalManifest], other);
+    await git(['commit', '-m', 'change reported path'], other);
+    await git(['push'], other);
+    // Sync links the profile into ~/.claude/CLAUDE.md when a claude CLI is on PATH, so hide it
+    // and keep any agent paths inside the test root.
+    const bin = path.join(root, 'bin');
+    await mkdir(bin);
+    for (const command of ['git', 'sh']) {
+      await symlink((await run('sh', ['-c', `command -v ${command}`])).stdout.trim(), path.join(bin, command));
+    }
+    const { PATH, HOME } = process.env;
+    Object.assign(process.env, { PATH: bin, HOME: root });
+
+    await syncVault({
+      vaultPath: victim,
+      deviceId,
+      pull: true,
+      pushChanges: false,
+    }).finally(() => Object.assign(process.env, { PATH, HOME }));
+    const local = await loadLocalDevice(victim, deviceId);
+
+    assert.deepEqual(local.instructions.agents.paths, [safe]);
+    assert.equal((await lstat(safe)).isSymbolicLink(), true);
+    assert.equal(await readFile(safe, 'utf8'), '# Shared\n');
+    assert.equal(await exists(forged), false);
   });
-  await writeDesiredDevice(first, deviceId);
-  await setGlobalInstructionsProfile({ vaultPath: first, deviceId, profile: 'shared' });
-  await git(['add', '-A'], first);
-  await git(['commit', '-m', 'initial vault'], first);
-  await git(['push', '-u', 'origin', 'HEAD:main'], first);
-  await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+}
 
-  await git(['clone', remote, victim]);
-  await configureUser(victim);
-  await git(['clone', remote, other]);
-  await configureUser(other);
-  await writeReportedDevice(other, deviceId, {
-    instructions: {
-      version: 1,
-      agents: {
-        paths: [forged],
-        applied_profile: null,
-      },
-    },
+for (const linked of [false, true]) {
+  test(`a ${linked ? 'linked' : 'main'} worktree keeps private state outside the index and refuses a trackable copy`, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const main = path.join(root, 'main');
+    const vault = linked ? path.join(root, 'linked') : main;
+    await initializeVaultRepo(main);
+    await commitAllIfChanged(main, 'initial vault');
+    if (linked) await git(['worktree', 'add', '-b', 'linked', vault], main);
+    const head = (await git(['rev-parse', 'HEAD'], vault)).stdout;
+    await initializeLocalPathState({ vaultPath: vault, deviceId: 'local' });
+    const privatePath = await gitPrivatePath(vault, 'local', 'devices', 'local.json');
+    const contents = await readFile(privatePath, 'utf8');
+    assert.equal(JSON.parse(contents).device_id, 'local');
+    if (linked) assert.equal(privatePath.startsWith(`${vault}${path.sep}`), false);
+    assert.equal((await git(['status', '--porcelain'], vault)).stdout, '');
+
+    const fallback = path.join('.skillsync-local', 'devices', 'local.json');
+    await mkdir(path.dirname(path.join(vault, fallback)), { recursive: true });
+    await writeFile(path.join(vault, fallback), contents);
+    for (const staged of [false, true]) {
+      if (staged) await git(['add', fallback], vault);
+      await assert.rejects(syncVault({ vaultPath: vault, pull: false }), /Reserved local state path in Git-backed vault/);
+      assert.equal((await git(['rev-parse', 'HEAD'], vault)).stdout, head);
+      assert.equal((await git(['ls-files', '--', fallback], vault)).stdout.trim(), staged ? fallback : '');
+      assert.equal(await readFile(path.join(vault, fallback), 'utf8'), contents);
+    }
   });
-  await git(['add', 'state/victim.json'], other);
-  await git(['commit', '-m', 'change reported path'], other);
-  await git(['push'], other);
-  // Sync links the profile into ~/.claude/CLAUDE.md when a claude CLI is on PATH, so hide it
-  // and keep any agent paths inside the test root.
-  const bin = path.join(root, 'bin');
-  await mkdir(bin);
-  for (const command of ['git', 'sh']) {
-    await symlink((await run('sh', ['-c', `command -v ${command}`])).stdout.trim(), path.join(bin, command));
-  }
-  const { PATH, HOME } = process.env;
-  Object.assign(process.env, { PATH: bin, HOME: root });
-
-  await syncVault({
-    vaultPath: victim,
-    deviceId,
-    pull: true,
-    pushChanges: false,
-  }).finally(() => Object.assign(process.env, { PATH, HOME }));
-  const local = await loadLocalDevice(victim, deviceId);
-
-  assert.deepEqual(local.instructions.agents.paths, [safe]);
-  assert.equal((await lstat(safe)).isSymbolicLink(), true);
-  assert.equal(await readFile(safe, 'utf8'), '# Shared\n');
-  assert.equal(await exists(forged), false);
-});
-
-test('private local path state stays outside Git status', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-
-  await initializeVaultRepo(vault);
-  await git(['add', '-A'], vault);
-  await git(['commit', '-m', 'initial vault'], vault);
-  await initializeLocalPathState({ vaultPath: vault, deviceId: 'macbook' });
-
-  const privatePath = await gitPrivatePath(vault, 'local', 'devices', 'macbook.json');
-  const privateState = JSON.parse(await readFile(privatePath, 'utf8'));
-  const status = await git(['status', '--porcelain'], vault);
-
-  assert.equal(privateState.device_id, 'macbook');
-  assert.equal(status.stdout, '');
-});
+}
 
 test('tracked device reports omit device-local filesystem paths', async () => {
   const root = await tempDir();
@@ -888,25 +911,6 @@ test('tracked device reports omit device-local filesystem paths', async () => {
   assert.deepEqual(reported.instructions.agents, { applied_profile: 'shared' });
   assert.equal(JSON.stringify(reported).includes(root), false);
   assert.equal(staged.stdout.includes(root), false);
-});
-
-test('linked worktrees resolve private path state through Git', async () => {
-  const root = await tempDir();
-  const main = path.join(root, 'main');
-  const worktree = path.join(root, 'linked');
-
-  await initializeVaultRepo(main);
-  await git(['add', '-A'], main);
-  await git(['commit', '-m', 'initial vault'], main);
-  await git(['worktree', 'add', '-b', 'linked', worktree], main);
-  await initializeLocalPathState({ vaultPath: worktree, deviceId: 'linux' });
-
-  const privatePath = await gitPrivatePath(worktree, 'local', 'devices', 'linux.json');
-  const status = await git(['status', '--porcelain'], worktree);
-
-  assert.equal(await exists(privatePath), true);
-  assert.equal(privatePath.startsWith(`${worktree}${path.sep}`), false);
-  assert.equal(status.stdout, '');
 });
 
 test('invalid private local path state fails closed', async () => {

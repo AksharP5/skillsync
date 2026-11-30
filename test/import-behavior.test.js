@@ -79,32 +79,34 @@ async function managedImportFixture(t, { mode = 'copy', alias = false } = {}) {
   return { ...context, target, managed: path.join(target, 'a-managed') };
 }
 
-test('agent import reports unreadable containers before importing any skills', {
-  skip: !process.getuid || process.getuid() === 0,
-}, async (t) => {
-  const { home, vault, cli } = await fixture(t);
-  const source = path.join(home, '.codex', 'skills');
-  await makeSkill(source, 'readable', '# Readable');
-  const restricted = path.join(source, 'restricted');
-  await makeSkill(restricted, 'hidden', '# Hidden');
-  await chmod(restricted, 0o111);
-  try {
-    await assert.rejects(cli(['import', 'codex']), (error) => {
-      assert.equal(error.code, 1);
-      assert.match(error.stderr, /EACCES/);
-      assert.ok(error.stderr.includes(restricted));
-      assert.doesNotMatch(error.stdout, /added to vault/);
-      return true;
-    });
-  } finally {
-    await chmod(restricted, 0o700);
-  }
-  assert.deepEqual(await readdir(path.join(vault, 'skills')), []);
-  assert.equal(await readFile(path.join(source, 'readable', 'SKILL.md'), 'utf8'),
-    '---\nname: readable\n---\n# Readable\n');
-  assert.equal(await readFile(path.join(restricted, 'hidden', 'SKILL.md'), 'utf8'),
-    '---\nname: hidden\n---\n# Hidden\n');
-});
+for (const blocked of ['a-restricted', 'z-container/restricted']) {
+  test(`agent import stops before copying any skills when ${blocked} is unreadable`, {
+    skip: !process.getuid || process.getuid() === 0,
+  }, async (t) => {
+    const { home, vault, cli } = await fixture(t);
+    const source = path.join(home, '.codex', 'skills');
+    await makeSkill(source, 'readable', '# Readable');
+    const restricted = path.join(source, blocked);
+    await makeSkill(restricted, 'hidden', '# Hidden');
+    await chmod(restricted, 0o111);
+    try {
+      await assert.rejects(cli(['import', 'codex']), (error) => {
+        assert.equal(error.code, 1);
+        assert.match(error.stderr, /EACCES/);
+        assert.ok(error.stderr.includes(restricted));
+        assert.doesNotMatch(error.stdout, /added to vault/);
+        return true;
+      });
+    } finally {
+      await chmod(restricted, 0o700);
+    }
+    assert.deepEqual(await readdir(path.join(vault, 'skills')), []);
+    assert.equal(await readFile(path.join(source, 'readable', 'SKILL.md'), 'utf8'),
+      '---\nname: readable\n---\n# Readable\n');
+    assert.equal(await readFile(path.join(restricted, 'hidden', 'SKILL.md'), 'utf8'),
+      '---\nname: hidden\n---\n# Hidden\n');
+  });
+}
 
 for (const mode of ['copy', 'symlink']) {
   test(`agent import skips owned ${mode} projections and imports new standalone skills`, async (t) => {

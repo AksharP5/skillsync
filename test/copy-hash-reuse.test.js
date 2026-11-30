@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { addTarget, applyLinks, installSkill, managedProjections } from '../src/core/device.js';
@@ -75,11 +75,27 @@ test('installed-copy diagnostics refresh source content and permissions while ch
   assert.deepEqual((await managedProjections(options)).map(copy => copy.status), ['ok', 'ok']);
 });
 
-test('symlinks to directories or missing paths in a copy are reported as local changes', async t => {
+test('only copies with added links drift and explicit discard repairs precisely those copies', async t => {
   const { options, copies } = await createCopies(t);
-  await symlink(path.dirname(copies[0]), path.join(copies[0], 'linked-dir'));
-  await symlink(path.join(copies[0], 'missing'), path.join(copies[1], 'dangling'));
-  await assert.rejects(applyLinks(options), /Managed copy has local changes/);
-  assert.equal((await applyLinks({ ...options, discardLocalChanges: true })).operations.length, 2);
-  assert.deepEqual((await applyLinks(options)).operations, []);
+  const kinds = ['clean', 'directory', 'missing'];
+  for (const first of kinds) {
+    for (const second of kinds) {
+      const links = [];
+      for (const [i, kind] of [first, second].entries()) {
+        if (kind === 'clean') continue;
+        const file = path.join(copies[i], 'local-link');
+        const target = kind === 'directory' ? '..' : 'missing';
+        await symlink(target, file);
+        links.push([file, target]);
+      }
+      assert.deepEqual((await managedProjections(options)).map((copy) => copy.status),
+        [first, second].map((kind) => kind === 'clean' ? 'ok' : 'drifted'));
+      if (links.length) {
+        await assert.rejects(applyLinks(options), /Managed copy has local changes/);
+        for (const [file, target] of links) assert.equal(await readlink(file), target);
+      }
+      assert.equal((await applyLinks({ ...options, discardLocalChanges: true })).operations.length, links.length);
+      assert.deepEqual((await applyLinks(options)).operations, []);
+    }
+  }
 });

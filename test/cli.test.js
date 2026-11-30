@@ -350,29 +350,36 @@ for (const command of ['setup', 'connect']) {
 test('relative target and scan paths stay anchored when syncing and scanning elsewhere', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, '.skillsync', 'repo');
-  const original = path.join(home, 'original');
-  const elsewhere = path.join(home, 'elsewhere');
-  await mkdir(original);
-  await mkdir(elsewhere);
+  const original = path.join(home, 'original', 'commands');
+  const elsewhere = path.join(home, 'elsewhere', 'commands');
+  await mkdir(original, { recursive: true });
+  await mkdir(elsewhere, { recursive: true });
   await writeConfig(home, vault);
-  await makeSkill(path.join(vault, 'skills'), 'example');
+  await makeSkill(path.join(vault, 'skills'), 'example', '# Canonical skill\n');
   await rebuildRegistry(vault);
-  const cliPath = path.resolve('src/cli.js');
-  const cli = (args, cwd) => execFileAsync(process.execPath, [cliPath, ...args], {
-    cwd,
-    env: cliEnv(home),
-  });
+  const targets = [];
+  for (const mode of ['copy', 'symlink']) {
+    for (const prefix of ['.', '..']) {
+      const name = `${mode}-${prefix === '.' ? 'here' : 'parent'}`;
+      const targetPath = `${prefix}/${name}/skills`;
+      const scanPath = `${prefix}/${name}/discovery`;
+      await runCli(home, ['target', 'add', name, targetPath, '--mode', mode, '--scan-path', scanPath, '--no-auto-adopt'], { cwd: original });
+      await makeSkill(path.resolve(original, scanPath), `original-${name}`);
+      await makeSkill(path.resolve(elsewhere, scanPath), `elsewhere-${name}`);
+      targets.push({ name, targetPath, mode });
+    }
+  }
 
-  await cli(['target', 'add', 'custom', './skills', '--scan-path', './discovery', '--no-auto-adopt'], original);
-  await cli(['install', 'example', '--target', 'custom'], original);
-  await makeSkill(path.join(original, 'discovery'), 'original-only');
-  await makeSkill(path.join(elsewhere, 'discovery'), 'elsewhere-only');
-  await cli(['sync', '--no-pull'], elsewhere);
-  const { stdout } = await cli(['scan', '--json'], elsewhere);
-
-  assert.equal((await lstat(path.join(original, 'skills', 'example'))).isSymbolicLink(), true);
-  assert.equal(await exists(path.join(elsewhere, 'skills', 'example')), false);
-  assert.deepEqual(JSON.parse(stdout).skills.map((skill) => skill.name), ['original-only']);
+  await runCli(home, ['install', 'example', '--target', targets.map(({ name }) => name).join(',')], { cwd: elsewhere });
+  await runCli(home, ['sync', '--no-pull'], { cwd: elsewhere });
+  const { stdout } = await runCli(home, ['scan', '--json'], { cwd: elsewhere });
+  for (const { mode, targetPath } of targets) {
+    const projection = path.resolve(original, targetPath, 'example');
+    assert.equal((await lstat(projection)).isSymbolicLink(), mode === 'symlink');
+    assert.equal(await readFile(path.join(projection, 'SKILL.md'), 'utf8'), '# Canonical skill\n');
+    assert.equal(await exists(path.resolve(elsewhere, targetPath, 'example')), false);
+  }
+  assert.deepEqual(JSON.parse(stdout).skills.map((skill) => skill.name).sort(), targets.map(({ name }) => `original-${name}`).sort());
 });
 
 test('relative instruction paths stay anchored through sync, unlink, and disable', async (t) => {
@@ -407,36 +414,40 @@ test('relative instruction paths stay anchored through sync, unlink, and disable
   }
 });
 
-test('rerunning setup preserves configured targets and their installed skills', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
-  const targetPath = path.join(home, 'custom-codex', 'skills');
-  const scanPath = path.dirname(targetPath);
-  const deviceId = defaultDeviceId();
-  await writeConfig(home, vault, deviceId);
-  await git(['remote', 'set-url', 'origin', 'https://github.com/test/skills'], vault);
-  await git(['remote', 'set-url', '--push', 'origin', path.join(home, '.skillsync', 'test-remote.git')], vault);
-  await mkdir(path.join(home, '.codex'));
-  await makeSkill(path.join(vault, 'skills'), 'installed-skill');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath, scanPath, mode: 'copy', autoImport: false });
-  await installSkill({ vaultPath: vault, deviceId, skillName: 'installed-skill', targets: ['codex'] });
-  await applyLinks({ vaultPath: vault, deviceId });
+for (const mode of ['copy', 'symlink']) {
+  test(`rerunning setup preserves a configured ${mode} target and its installed skills`, async (t) => {
+    const home = await tempDir(t);
+    const vault = path.join(home, '.skillsync', 'repo');
+    const targetPath = path.join(home, 'custom-codex', 'skills');
+    const scanPath = path.dirname(targetPath);
+    const deviceId = defaultDeviceId();
+    await writeConfig(home, vault, deviceId);
+    await git(['remote', 'set-url', 'origin', 'https://github.com/test/skills'], vault);
+    await git(['remote', 'set-url', '--push', 'origin', path.join(home, '.skillsync', 'test-remote.git')], vault);
+    await mkdir(path.join(home, '.codex'));
+    await makeSkill(path.join(vault, 'skills'), 'installed-skill');
+    await rebuildRegistry(vault);
+    await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath, scanPath, mode, autoImport: false });
+    await installSkill({ vaultPath: vault, deviceId, skillName: 'installed-skill', targets: ['codex'] });
+    await applyLinks({ vaultPath: vault, deviceId });
 
-  await execFileAsync(process.execPath, [
-    path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes',
-  ], {
-    cwd: path.resolve('.'),
-    env: await setupEnv(home, 'https://github.com/test/skills'),
+    await execFileAsync(process.execPath, [
+      path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes',
+    ], {
+      cwd: path.resolve('.'),
+      env: await setupEnv(home, 'https://github.com/test/skills'),
+    });
+
+    const device = await loadLocalDevice(vault, deviceId);
+    assert.deepEqual(device.targets.codex, { path: targetPath, scan_path: scanPath, mode, auto_import: false });
+    const projection = path.join(targetPath, 'installed-skill');
+    assert.equal((await lstat(projection)).isSymbolicLink(), mode === 'symlink');
+    assert.equal(await readFile(path.join(projection, 'SKILL.md'), 'utf8'), '# Skill\n');
+    assert.equal(await exists(path.join(home, '.codex', 'skills', 'installed-skill')), false);
   });
+}
 
-  const device = await loadLocalDevice(vault, deviceId);
-  assert.deepEqual(device.targets.codex, { path: targetPath, scan_path: scanPath, mode: 'copy', auto_import: false });
-  assert.equal((await lstat(path.join(targetPath, 'installed-skill'))).isDirectory(), true);
-  assert.equal(await exists(path.join(home, '.codex', 'skills', 'installed-skill')), false);
-});
-
-test('rerunning setup reconciles another device commit before publishing a new target', async (t) => {
+test('rerunning stale setup preserves remote additions, edits, and deletions when publishing a new target', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, 'vault');
   const remote = path.join(home, 'vault.git');
@@ -447,12 +458,6 @@ test('rerunning setup reconciles another device commit before publishing a new t
   await execFileAsync(process.execPath, args, { env });
 
   await git(['clone', '--branch', 'main', remote, other]);
-  await writeFile(path.join(other, 'remote-note.txt'), 'Change from another device\n');
-  await git(['add', 'remote-note.txt'], other);
-  await git(['commit', '-m', 'add remote note'], other, { env });
-  await git(['push'], other);
-  await mkdir(path.join(home, '.codex'));
-
   // Keep the GitHub identity check while routing Git transfers to the local fixture.
   const repoUrl = 'https://github.com/test/skills';
   await git(['remote', 'set-url', 'origin', repoUrl], vault);
@@ -466,25 +471,40 @@ fi
 exec "$SKILLSYNC_TEST_GIT" "$@"
 `);
   await chmod(gitShim, 0o755);
-  const { stdout } = await execFileAsync(process.execPath, args, {
-    env: {
-      ...env,
-      SKILLSYNC_TEST_REPO_VIEW: JSON.stringify({ isPrivate: true, url: repoUrl }),
-      SKILLSYNC_TEST_GIT: gitPath.trim(),
-      SKILLSYNC_TEST_REMOTE: remote,
-    },
-  });
+  const setupEnvironment = {
+    ...env,
+    SKILLSYNC_TEST_REPO_VIEW: JSON.stringify({ isPrivate: true, url: repoUrl }),
+    SKILLSYNC_TEST_GIT: gitPath.trim(),
+    SKILLSYNC_TEST_REMOTE: remote,
+  };
+  const note = 'remote-note.txt';
+  for (const [target, agentDir, targetPath, content] of [
+    ['codex', '.codex', '~/.codex/skills', 'Added by another device\n'],
+    ['claude', '.claude', '~/.claude/skills', 'Edited by another device\n'],
+    ['grok', 'agent-data', '~/agent-data/workflows', null],
+  ]) {
+    await git(['pull', '--ff-only'], other);
+    if (content === null) await unlink(path.join(other, note));
+    else await writeFile(path.join(other, note), content);
+    await git(['add', note], other);
+    await git(['commit', '-m', `update note before detecting ${target}`], other, { env: setupEnvironment });
+    await git(['push'], other);
+    const remoteChange = (await git(['rev-parse', 'HEAD'], other)).stdout.trim();
+    assert.notEqual((await git(['rev-parse', 'HEAD'], vault)).stdout.trim(), remoteChange);
+    await mkdir(path.join(home, agentDir));
 
-  assert.match(stdout, /SkillSync setup complete/);
-  assert.equal(await readFile(path.join(vault, 'remote-note.txt'), 'utf8'), 'Change from another device\n');
-  const device = await loadLocalDevice(vault, defaultDeviceId());
-  assert.equal(device.targets.codex.path, '~/.codex/skills');
-  const { stdout: localHead } = await git(['rev-parse', 'HEAD'], vault);
-  const { stdout: remoteHead } = await git(['rev-parse', 'refs/heads/main'], remote);
-  assert.equal(localHead, remoteHead);
-  const { stdout: reported } = await git(['show', `main:state/${device.device_id}.json`], remote);
-  assert.equal(JSON.parse(reported).targets.codex.auto_adopt, true);
-  assert.equal((await git(['status', '--porcelain'], vault)).stdout, '');
+    const { stdout } = await execFileAsync(process.execPath, args, { env: setupEnvironment });
+    assert.match(stdout, /SkillSync setup complete/);
+    if (content === null) await assert.rejects(readFile(path.join(vault, note)), { code: 'ENOENT' });
+    else assert.equal(await readFile(path.join(vault, note), 'utf8'), content);
+    const device = await loadLocalDevice(vault, defaultDeviceId());
+    assert.equal(device.targets[target].path, targetPath);
+    const { stdout: reported } = await git(['show', `main:state/${device.device_id}.json`], remote);
+    assert.equal(JSON.parse(reported).targets[target].auto_adopt, true);
+    await git(['merge-base', '--is-ancestor', remoteChange, 'main'], remote);
+    assert.equal((await git(['rev-parse', 'HEAD'], vault)).stdout, (await git(['rev-parse', 'main'], remote)).stdout);
+    assert.equal((await git(['status', '--porcelain'], vault)).stdout, '');
+  }
 });
 
 test('changing a target or scan path baselines existing skills before auto-adopting new ones', async (t) => {
@@ -1114,37 +1134,50 @@ test('instructions enable adopts the global AGENTS.md and disable leaves a local
 });
 
 for (const provider of ['codex', 'cursor']) {
-  test(`instructions --use-vault recovers a replaced ${provider} link while automatic sync preserves the replacement`, async (t) => {
-    const home = await tempDir(t);
-    const vault = path.join(home, '.skillsync', 'repo');
-    const source = path.join(home, 'AGENTS.md');
-    const destination = provider === 'cursor'
-      ? path.join(home, '.cursor', 'rules', 'skillsync.mdc')
-      : path.join(home, '.codex', 'AGENTS.md');
-    await writeConfig(home, vault);
-    await writeFile(source, '# Shared instructions\n');
-    await runCli(home, ['instructions', 'import', '--name', 'shared', '--from', source, '--to', destination]);
-    await unlink(destination);
-    await writeFile(destination, '# Local replacement\n');
+  for (const replacement of ['file', 'symlink']) {
+    test(`sync preserves a replacement ${provider} ${replacement} and --use-vault backs it up`, async (t) => {
+      const home = await tempDir(t);
+      const vault = path.join(home, '.skillsync', 'repo');
+      const source = path.join(home, 'AGENTS.md');
+      const destination = provider === 'cursor'
+        ? path.join(home, '.cursor', 'rules', 'skillsync.mdc')
+        : path.join(home, '.codex', 'AGENTS.md');
+      await writeConfig(home, vault);
+      await writeFile(source, '# Shared instructions\n');
+      await runCli(home, ['instructions', 'import', '--name', 'shared', '--from', source, '--to', destination]);
+      await unlink(destination);
+      const external = path.join(home, 'local-rules.md');
+      const link = path.relative(path.dirname(destination), external);
+      if (replacement === 'symlink') {
+        await writeFile(external, '# Local replacement\n');
+        await symlink(link, destination);
+      } else {
+        await writeFile(destination, '# Local replacement\n');
+      }
 
-    await assert.rejects(() => runCli(home, ['sync', '--no-pull']), (error) => {
-      assert.match(error.stderr, /Refusing to overwrite unmanaged global instructions/);
-      return true;
+      await assert.rejects(() => runCli(home, ['sync', '--no-pull']), (error) => {
+        assert.match(error.stderr, /Refusing to overwrite unmanaged global instructions/);
+        return true;
+      });
+      assert.equal(await readFile(destination, 'utf8'), '# Local replacement\n');
+
+      const recovered = await runCli(home, [
+        'instructions', 'enable', '--profile', 'shared', '--path', destination, '--use-vault',
+      ]);
+      const backup = recovered.stdout.match(/Preserved previous local path: (.+)/)?.[1];
+      assert.ok(backup);
+      assert.equal(await readFile(backup, 'utf8'), '# Local replacement\n');
+      if (replacement === 'symlink') {
+        assert.equal(await readlink(backup), link);
+        assert.equal(await readFile(external, 'utf8'), '# Local replacement\n');
+      }
+      assert.equal((await lstat(destination)).isSymbolicLink(), true);
+      assert.equal(await readFile(path.join(vault, 'globals', 'AGENTS.md'), 'utf8'), '# Shared instructions\n');
+      const content = await readFile(destination, 'utf8');
+      if (provider === 'cursor') assert.match(content, /alwaysApply: true\n---\n# Shared instructions\n$/);
+      if (provider === 'codex') assert.equal(content, '# Shared instructions\n');
     });
-    assert.equal(await readFile(destination, 'utf8'), '# Local replacement\n');
-
-    const recovered = await runCli(home, [
-      'instructions', 'enable', '--profile', 'shared', '--path', destination, '--use-vault',
-    ]);
-    const backup = recovered.stdout.match(/Preserved previous local path: (.+)/)?.[1];
-    assert.ok(backup);
-    assert.equal(await readFile(backup, 'utf8'), '# Local replacement\n');
-    assert.equal((await lstat(destination)).isSymbolicLink(), true);
-    assert.equal(await readFile(path.join(vault, 'globals', 'AGENTS.md'), 'utf8'), '# Shared instructions\n');
-    const content = await readFile(destination, 'utf8');
-    if (provider === 'cursor') assert.match(content, /alwaysApply: true\n---\n# Shared instructions\n$/);
-    if (provider === 'codex') assert.equal(content, '# Shared instructions\n');
-  });
+  }
 }
 
 test('Cursor CLI instructions enable from an existing profile and remain stable during status checks', async (t) => {

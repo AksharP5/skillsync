@@ -14,25 +14,31 @@ test('invalid detected names preserve the last valid inventory and remain recove
   const scanPath = path.join(root, 'scan');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
   await addTarget({ ...options, name: 'codex', targetPath: scanPath, autoImport: false });
+  await mkdir(path.join(scanPath, 'seen'), { recursive: true });
+  await writeFile(path.join(scanPath, 'seen', 'SKILL.md'), '# Seen\n');
   const baseline = await scanTargets(options);
   const reportPath = path.join(options.vaultPath, 'state', 'local.json');
   const report = await readFile(reportPath, 'utf8');
-  for (const [directory, content] of [
-    ['constructor', '# Constructor\n'],
-    ['example', '---\nname: __proto__\n---\n'],
-    ['example', '---\nname: ..\n---\n'],
-  ]) {
-    const skillPath = path.join(scanPath, directory);
-    await mkdir(skillPath, { recursive: true });
-    await writeFile(path.join(skillPath, 'SKILL.md'), content);
-    await assert.rejects(scanTargets(options), /Detected skill name/);
-    assert.equal(await readFile(reportPath, 'utf8'), report);
-    assert.deepEqual((await loadLocalDevice(options.vaultPath, options.deviceId)).detected, baseline.detected);
-    await rm(skillPath, { recursive: true });
+  await mkdir(path.join(scanPath, 'pending'));
+  await writeFile(path.join(scanPath, 'pending', 'SKILL.md'), '# Pending\n');
+  for (const reserved of ['__proto__', 'prototype', 'constructor', '.', '..']) {
+    const spelling = `--${reserved.toUpperCase()}--`;
+    for (const [directory, content] of [
+      [spelling, '# Use the directory name\n'],
+      ['example', `---\nname: "${spelling}"\n---\n`],
+    ]) {
+      const skillPath = path.join(scanPath, directory);
+      await mkdir(skillPath);
+      await writeFile(path.join(skillPath, 'SKILL.md'), content);
+      await assert.rejects(scanTargets(options), /Detected skill name/);
+      assert.equal(await readFile(reportPath, 'utf8'), report);
+      assert.deepEqual((await loadLocalDevice(options.vaultPath, options.deviceId)).detected, baseline.detected);
+      await rm(skillPath, { recursive: true });
+    }
   }
   await mkdir(path.join(scanPath, 'corrected'));
   await writeFile(path.join(scanPath, 'corrected', 'SKILL.md'), '# Corrected\n');
-  assert.deepEqual((await scanTargets(options)).detected.codex.map((skill) => skill.name), ['corrected']);
+  assert.deepEqual((await scanTargets(options)).detected.codex.map((skill) => skill.name), ['corrected', 'pending', 'seen']);
 });
 
 for (const throughSymlink of [false, true]) {

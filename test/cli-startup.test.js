@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,6 +11,15 @@ import { git } from '../src/core/git.js';
 
 const execFileAsync = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+
+test('the package advertises the Node release lines supported by its interactive prompts', async () => {
+  const [manifest, lock] = await Promise.all(['package.json', 'package-lock.json'].map(async (file) =>
+    JSON.parse(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'))));
+  const releaseLines = (entry) => entry.engines.node.split('||').map((line) => line.trim()).sort();
+  const supported = releaseLines(lock.packages['node_modules/@inquirer/prompts']);
+  assert.deepEqual(releaseLines(manifest), supported);
+  assert.deepEqual(releaseLines(lock.packages['']), supported);
+});
 
 async function fixture(t, loader) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-startup-'));

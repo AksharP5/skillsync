@@ -16,13 +16,14 @@ const exec = promisify(execFile);
 const deviceModule = new URL('../src/core/device.js', import.meta.url).href;
 const syncModule = new URL('../src/core/sync.js', import.meta.url).href;
 
-async function fixture(t) {
+async function fixture(t, separateGitDir = false) {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-first-state-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote');
   await git(['init', '--bare', '--quiet', remote]);
-  await git(['clone', '--quiet', remote, vaultPath]);
+  const metadata = separateGitDir ? ['--separate-git-dir', path.join(root, 'metadata')] : [];
+  await git(['clone', '--quiet', ...metadata, remote, vaultPath]);
   await git(['config', 'user.name', 'Test'], vaultPath);
   await git(['config', 'user.email', 'test@example.invalid'], vaultPath);
   const canonical = path.join(vaultPath, 'skills', 'victim');
@@ -110,17 +111,20 @@ for (const initialize of [initializeLocalPathState, migrateLegacyLocalPathState]
   });
 }
 
-test('a device whose private paths were lost is told to rerun setup and recovers after it', async (t) => {
-  const f = await fixture(t);
-  assert.deepEqual(await publish(f), { ok: true, pruned: [] });
-  await fs.rm(f.localState);
+for (const separateGitDir of [false, true]) {
+  test(`missing private paths in a clone with ${separateGitDir ? 'separate' : 'local'} Git metadata require setup before sync`, async (t) => {
+    const f = await fixture(t, separateGitDir);
+    assert.deepEqual(await publish(f), { ok: true, pruned: [] });
+    await fs.rm(f.localState);
 
-  await assert.rejects(
-    syncVault({ ...f.options, pull: false, pushChanges: false }),
-    /Local paths for local are not initialized; run SkillSync setup or reconnect this device/,
-  );
+    await assert.rejects(
+      syncVault({ ...f.options, pull: false, pushChanges: false }),
+      /Local paths for local are not initialized; run SkillSync setup or reconnect this device/,
+    );
 
-  await initializeLocalPathState(f.options);
-  assert.deepEqual(await publish(f), { ok: true, pruned: [] });
-  await assertPreserved(f);
-});
+    await assert.rejects(fs.lstat(f.localState), { code: 'ENOENT' });
+    await initializeLocalPathState(f.options);
+    assert.deepEqual(await publish(f), { ok: true, pruned: [] });
+    await assertPreserved(f);
+  });
+}

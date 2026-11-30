@@ -33,35 +33,36 @@ test('a failed Cursor refresh preserves the complete rule until retry succeeds',
   await writeFile(canonical, content);
 
   const originalWrite = fs.writeFile;
-  let injected = false;
-  const mock = t.mock.method(fs, 'writeFile', async (file, data, ...args) => {
-    if (!injected && await realpath(path.dirname(file)) === generatedDirectory) {
-      injected = true;
-      await originalWrite(file, Buffer.from(data).subarray(0, 7), ...args);
-      throw Object.assign(new Error('Simulated full Cursor filesystem'), { code: 'ENOSPC' });
-    }
-    return originalWrite(file, data, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(() => applyGlobalInstructions(options), { code: 'ENOSPC' });
-  } finally {
-    mock.mock.restore();
+  const expected = `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`;
+  for (const writeLimit of [0, 7, Buffer.byteLength(expected) - 1]) {
+    let injected = false;
+    const mock = t.mock.method(fs, 'writeFile', async (file, data, ...args) => {
+      if (!injected && await realpath(path.dirname(file)) === generatedDirectory) {
+        injected = true;
+        await originalWrite(file, Buffer.from(data).subarray(0, writeLimit), ...args);
+        throw Object.assign(new Error('Simulated full Cursor filesystem'), { code: 'ENOSPC' });
+      }
+      return originalWrite(file, data, ...args);
+    });
     syncBuiltinESMExports();
+    try {
+      await assert.rejects(() => applyGlobalInstructions(options), { code: 'ENOSPC' });
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.equal(injected, true);
+    assert.equal((await lstat(cursor)).isSymbolicLink(), true);
+    assert.equal(await readlink(cursor), link);
+    assert.deepEqual(await readFile(cursor), original);
+    assert.equal(await readFile(codex, 'utf8'), content);
+    assert.equal(await readFile(canonical, 'utf8'), content);
+    assert.deepEqual(await readdir(generatedDirectory), entries);
   }
-
-  assert.equal(injected, true);
-  assert.equal((await lstat(cursor)).isSymbolicLink(), true);
-  assert.equal(await readlink(cursor), link);
-  assert.deepEqual(await readFile(cursor), original);
-  assert.equal(await readFile(codex, 'utf8'), content);
-  assert.equal(await readFile(canonical, 'utf8'), content);
-  assert.deepEqual(await readdir(generatedDirectory), entries);
 
   await applyGlobalInstructions(options);
 
-  assert.equal(await readFile(cursor, 'utf8'),
-    `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`);
+  assert.equal(await readFile(cursor, 'utf8'), expected);
   assert.equal(await readlink(cursor), link);
   assert.deepEqual(await readdir(generatedDirectory), entries);
 });
