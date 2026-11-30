@@ -343,7 +343,7 @@ async function writeGeneratedFile(filePath, text, { write = writeFile, marker, g
   // A same-format timestamp has the same length. Avoid reading larger or non-regular files.
   if (info?.isFile() && info.size === contents.length) {
     const previous = await readFile(filePath).catch((error) => {
-      if (error.code === 'ENOENT') return null;
+      if (['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) return null;
       throw error;
     });
     if (previous?.equals(contents) || (previous && marker && sameDatedContent(previous, contents, marker, generatedAt))) return;
@@ -358,7 +358,7 @@ function sameDatedContent(previous, contents, marker, generatedAt) {
     || !previous.subarray(end).equals(contents.subarray(end))) return false;
   const date = previous.subarray(start, end).toString('utf8');
   const time = Date.parse(date);
-  return Number.isFinite(time) && time <= Date.parse(generatedAt) && new Date(time).toISOString() === date;
+  return Number.isFinite(time) && new Date(time).toISOString() === date;
 }
 
 async function removeObsoletePacks(vaultPath, packs) {

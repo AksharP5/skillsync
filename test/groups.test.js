@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -99,22 +99,22 @@ test('repeat generation keeps unchanged timestamps and only refreshes changed ou
   assert.equal((await lstat(path.join(vaultPath, 'GROUPS.md'))).mtimeMs, oldDate.getTime());
 });
 
-test('generation repairs missing, corrupt, and invalid or future dated outputs', async (t) => {
+test('generation preserves a timestamp from a faster device and repairs damaged outputs', async (t) => {
   const vaultPath = await createVault(t, { kept: ['example'] });
   const file = (name) => path.join(vaultPath, name);
   const manifest = file('packs/kept.json');
   const index = file('GROUPS.md');
   const readManifest = async () => JSON.parse(await readFile(manifest, 'utf8'));
-  for (const timestamp of ['2000-02-30T00:00:00.000Z', '2999-01-01T00:00:00.000Z']) {
+  const fasterDevice = new Date(Date.now() + 5 * 60_000).toISOString();
+  for (const [timestamp, keep] of [['2000-02-30T00:00:00.000Z', false], [fasterDevice, true]]) {
     await writeFile(index, (await readFile(index, 'utf8')).replace(/^Last generated: .*$/m, `Last generated: ${timestamp}`));
     await writeJson(manifest, { ...await readManifest(), generated_at: timestamp });
 
     await generateGroups({ vaultPath });
 
     const repaired = (await readManifest()).generated_at;
-    assert.notEqual(repaired, timestamp);
+    assert.equal(repaired === timestamp, keep);
     assert.equal(new Date(repaired).toISOString(), repaired);
-    assert.ok(Date.parse(repaired) <= Date.now());
     const indexText = await readFile(index, 'utf8');
     assert.equal(indexText.match(/^Last generated: (.*)$/m)?.[1], repaired);
   }
@@ -138,6 +138,31 @@ test('generation repairs missing, corrupt, and invalid or future dated outputs',
   await unlink(page);
   await mkdir(page);
   await assert.rejects(generateGroups({ vaultPath }), { code: 'EISDIR' });
+});
+
+test('generation updates an unreadable output and still reports a failed write', {
+  skip: process.platform === 'win32' || !process.getuid || process.getuid() === 0,
+}, async (t) => {
+  const vaultPath = await createVault(t, { kept: ['example'] });
+  const index = path.join(vaultPath, 'GROUPS.md');
+  const original = await readFile(index, 'utf8');
+  await writeFile(index, original.replace('# Skill groups', '# Other groups'));
+  await chmod(index, 0o200);
+  try {
+    await assert.rejects(readFile(index), { code: 'EACCES' });
+    await generateGroups({ vaultPath });
+    assert.equal((await lstat(index)).mode & 0o777, 0o200);
+  } finally {
+    await chmod(index, 0o600);
+  }
+  assert.match(await readFile(index, 'utf8'), /^# Skill groups\n/);
+
+  await chmod(index, 0o000);
+  try {
+    await assert.rejects(generateGroups({ vaultPath }), { code: 'EACCES', path: index });
+  } finally {
+    await chmod(index, 0o600);
+  }
 });
 
 test('previewing empty packs leaves existing generated files untouched', async (t) => {
