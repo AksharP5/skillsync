@@ -6,6 +6,7 @@ import path from 'node:path';
 import { addTarget, applyLinks, installSkill, managedProjections } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 async function createCopies(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-multiple-copies-'));
@@ -30,6 +31,17 @@ async function createCopies(t) {
   return { ...options, options, source, copies: targets.map(target => path.join(target, 'example')) };
 }
 
+async function readSharedSourceAtMostOnce(t, source, operation) {
+  let reads = 0;
+  const asset = path.join(source, 'notes.local');
+  const result = await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+    if (file === asset) reads++;
+    return readFile(file, ...args);
+  }, operation);
+  assert.ok(reads <= 1, `Read the shared notes.local source asset ${reads} times`);
+  return result;
+}
+
 test('multiple copy targets observe ignored content and permission changes on each apply', async t => {
   const { vaultPath, options, source, copies } = await createCopies(t);
   const registry = await readFile(path.join(vaultPath, 'registry.json'), 'utf8');
@@ -42,7 +54,8 @@ test('multiple copy targets observe ignored content and permission changes on ea
       assert.equal(await readFile(path.join(copy, 'notes.local'), 'utf8'), contents);
       if (process.platform !== 'win32') assert.equal((await stat(path.join(copy, 'run.sh'))).mode & 0o777, mode);
     }
-    assert.deepEqual((await applyLinks(options)).operations, []);
+    const idle = await readSharedSourceAtMostOnce(t, source, () => applyLinks(options));
+    assert.deepEqual(idle.operations, []);
   }
   assert.equal(await readFile(path.join(vaultPath, 'registry.json'), 'utf8'), registry);
 });
@@ -60,7 +73,8 @@ test('local drift in a later copy target blocks all replacements', async t => {
 
 test('installed-copy diagnostics refresh source content and permissions while checking each copy for drift', async t => {
   const { options, source, copies } = await createCopies(t);
-  assert.deepEqual((await managedProjections(options)).map(copy => copy.status), ['ok', 'ok']);
+  const installed = await readSharedSourceAtMostOnce(t, source, () => managedProjections(options));
+  assert.deepEqual(installed.map(copy => copy.status), ['ok', 'ok']);
 
   await writeFile(path.join(source, 'notes.local'), 'Updated local asset\n');
   assert.deepEqual((await managedProjections(options)).map(copy => copy.status), ['outdated', 'outdated']);
