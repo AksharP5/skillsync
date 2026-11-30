@@ -136,9 +136,9 @@ export async function generateGroups({ vaultPath, write = true } = {}) {
   const registry = await loadRegistry(vaultPath);
   const skillNames = Object.keys(registry.skills).sort();
   const config = await loadGroupsConfig(vaultPath);
-  const packs = normalizePacks(config.packs || DEFAULT_PACKS, skillNames);
-  const sourceMap = buildSourceMap(config.sources || {}, packs, skillNames);
-  const categories = buildCategories({ configuredCategories: config.categories || {}, packs, skillNames });
+  const packs = normalizePacks(config.packs ?? DEFAULT_PACKS, skillNames);
+  const sourceMap = buildSourceMap(config.sources ?? {}, packs, skillNames);
+  const categories = buildCategories({ configuredCategories: config.categories ?? {}, packs, skillNames });
   const docs = buildDocs({ skillNames, packs, sourceMap, categories });
 
   if (write) {
@@ -168,9 +168,22 @@ export async function loadGroupsConfig(vaultPath) {
           throw new Error(`Pack ${name} must be a skill array or an object`);
         }
         const skills = Array.isArray(pack) ? pack : pack.skills;
-        if (!Array.isArray(skills) || !skills.every((skill) => typeof skill === 'string')) {
+        if (!isSkillList(skills)) {
           throw new Error(`Skills for pack ${name} must be an array of names`);
         }
+        for (const field of ['title', 'description']) {
+          if (pack[field] !== undefined && typeof pack[field] !== 'string') {
+            throw new Error(`Pack ${name} ${field} must be a string`);
+          }
+        }
+      }
+    }
+    for (const field of ['sources', 'categories']) {
+      const groups = value[field];
+      if (groups === undefined) continue;
+      if (!object(groups)) throw new Error(`${field} must be an object keyed by group name`);
+      for (const [name, skills] of Object.entries(groups)) {
+        if (!isSkillList(skills)) throw new Error(`${field}.${name} must be an array of skill names`);
       }
     }
     return value;
@@ -179,13 +192,16 @@ export async function loadGroupsConfig(vaultPath) {
   }
 }
 
+function isSkillList(value) {
+  return Array.isArray(value) && value.every((name) => typeof name === 'string');
+}
+
 function normalizePacks(packConfig, skillNames) {
   const available = new Set(skillNames);
   const packs = Object.create(null);
   for (const [packName, raw] of Object.entries(packConfig)) {
-    assertSafePathSegment(packName, 'Pack name');
-    const pack = Array.isArray(raw) ? { title: titleCase(packName), skills: raw } : raw;
-    const skills = [...new Set((pack.skills || []).filter((name) => available.has(name)))].sort();
+    const pack = Array.isArray(raw) ? { skills: raw } : raw;
+    const skills = [...new Set(pack.skills.filter((name) => available.has(name)))].sort();
     if (!skills.length) continue;
     packs[packName] = {
       name: packName,
@@ -200,7 +216,6 @@ function normalizePacks(packConfig, skillNames) {
 function buildSourceMap(sourceConfig, packs, skillNames) {
   const sources = new Map(skillNames.map((name) => [name, 'unknown']));
   for (const [source, names] of Object.entries(sourceConfig)) {
-    if (!Array.isArray(names)) continue;
     for (const name of names) {
       if (sources.has(name)) sources.set(name, normalizeSource(source));
     }
@@ -226,7 +241,6 @@ function normalizeSource(source) {
 function buildCategories({ configuredCategories, packs, skillNames }) {
   const categories = Object.create(null);
   for (const [category, names] of Object.entries(configuredCategories)) {
-    if (!Array.isArray(names)) continue;
     categories[category] = [...new Set(names.filter((name) => skillNames.includes(name)))].sort();
   }
   for (const [packName, pack] of Object.entries(packs)) {
@@ -346,8 +360,7 @@ async function removeObsoletePacks(vaultPath, packs) {
     });
     if (pack?.generated_by !== 'skillsync groups'
       || pack.name !== packName
-      || !Array.isArray(pack.skills)
-      || !pack.skills.every((name) => typeof name === 'string')) continue;
+      || !isSkillList(pack.skills)) continue;
 
     const pagePath = path.join(vaultPath, 'groups', `${packName}.md`);
     const page = await pathInfo(pagePath);
