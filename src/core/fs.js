@@ -1,4 +1,4 @@
-import { chmod, cp, lstat, mkdir, open, readFile, readdir, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, cp, link, lstat, mkdir, open, readFile, readdir, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -35,33 +35,39 @@ export async function readJson(filePath, fallback = undefined) {
   }
 }
 
-export async function writeJson(filePath, value) {
-  await ensureDir(path.dirname(filePath));
-  const temporary = path.join(
-    path.dirname(filePath),
-    `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`,
-  );
-  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { flag: 'wx' })
-    .then(() => rename(temporary, filePath))
-    .catch(async (error) => {
-      await rm(temporary, { force: true });
-      throw error;
-    });
+export async function pathInfo(filePath, options) {
+  return lstat(filePath, options).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+}
+
+export async function writeAtomic(filePath, content, { private: privateFile = false, exclusive = false } = {}) {
+  const directory = path.dirname(filePath);
+  await mkdir(directory, { recursive: true, mode: privateFile ? 0o700 : 0o777 });
+  if (privateFile) await chmod(directory, 0o700);
+  const temporary = path.join(directory, `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`);
+  try {
+    await writeFile(temporary, content, { flag: 'wx', mode: privateFile ? 0o600 : 0o666 });
+    if (exclusive) {
+      await link(temporary, filePath);
+      await rm(temporary);
+    } else {
+      await rename(temporary, filePath);
+    }
+  } catch (error) {
+    await rm(temporary, { force: true });
+    throw error;
+  }
+  if (privateFile) await chmod(filePath, 0o600);
+}
+
+export async function writeJson(filePath, value, options) {
+  await writeAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, options);
 }
 
 export async function writePrivateJson(filePath, value) {
-  const directory = path.dirname(filePath);
-  await mkdir(directory, { recursive: true, mode: 0o700 });
-  await chmod(directory, 0o700);
-  const temporary = path.join(directory, `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`);
-  await writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, {
-    flag: 'wx',
-    mode: 0o600,
-  }).then(() => rename(temporary, filePath)).catch(async (error) => {
-    await rm(temporary, { force: true });
-    throw error;
-  });
-  await chmod(filePath, 0o600);
+  await writeAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, { private: true });
 }
 
 export async function copyDir(source, destination) {

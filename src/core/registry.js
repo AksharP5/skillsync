@@ -1,8 +1,10 @@
 import { constants } from 'node:fs';
 import { access, chmod, cp, lstat, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
+import { withDirectoryLease } from './lease.js';
 import { checkSkillFolder } from './check.js';
 import { normalizeGlobalInstalled, normalizeInstalled, readDeviceState, writeDeviceState } from './device-assignments.js';
 import { git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, withVaultReferences } from './git.js';
@@ -12,6 +14,7 @@ import {
   ensureDir,
   exists,
   hashDirectory,
+  pathInfo,
   readJson,
   readSkillName,
   removePath,
@@ -38,13 +41,39 @@ export async function ensureVault(vaultPath) {
   await ensureDir(path.join(vaultPath, 'skills'));
   await ensureDir(path.join(vaultPath, 'devices'));
   await ensureDir(path.join(vaultPath, 'state'));
-  const registryPath = path.join(vaultPath, REGISTRY_FILE);
-  if (!await exists(registryPath)) {
-    await writeJson(registryPath, emptyRegistry());
+  for (const [file, value] of [[REGISTRY_FILE, emptyRegistry], [VAULT_CONFIG_FILE, defaultVaultConfig]]) {
+    const destination = path.join(vaultPath, file);
+    if (await exists(destination)) continue;
+    try {
+      await writeJson(destination, value(), { exclusive: true });
+    } catch (error) {
+      if (error.code === 'EEXIST') {
+        // An existing dangling symlink does not point to published metadata.
+        await stat(destination);
+        continue;
+      }
+      if (!['ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EPERM'].includes(error.code)) throw error;
+      await initializeWithoutHardLinks(vaultPath, destination, value());
+    }
   }
-  const vaultConfigPath = path.join(vaultPath, VAULT_CONFIG_FILE);
-  if (!await exists(vaultConfigPath)) {
-    await writeJson(vaultConfigPath, defaultVaultConfig());
+}
+
+// A filesystem without hard links still publishes complete JSON via rename. Other
+// first-time readers wait for the initializer before deciding whether to write.
+async function initializeWithoutHardLinks(vaultPath, destination, value) {
+  const directory = await gitPrivatePath(vaultPath, 'initialization') || vaultPath;
+  const deadline = performance.now() + 10_000;
+  while (!await exists(destination)) {
+    try {
+      return await withDirectoryLease(directory, { label: 'vault initialization', lockName: '.skillsync-initialize.lock' }, async () => {
+        const entry = await pathInfo(destination);
+        if (entry) await stat(destination);
+        else await writeJson(destination, value);
+      });
+    } catch (error) {
+      if (error.code !== 'SKILLSYNC_LEASE_BUSY' || performance.now() >= deadline) throw error;
+      await delay(20);
+    }
   }
 }
 
@@ -151,13 +180,17 @@ async function removeDisposableDirectory(directory) {
   await removePath(directory);
 }
 
-export async function addSkillToVault({ vaultPath, sourcePath, name, overwrite = false }) {
+export async function addSkillToVault(options) {
+  return withVaultReferences(options.vaultPath, () => importSkill(options));
+}
+
+async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
   const comparison = await compareSkillToVault({ vaultPath, sourcePath, name });
   if (comparison.status === 'different' && !overwrite) {
     throw new Error(`Skill already exists in vault with different content: ${comparison.name}`);
   }
   if (comparison.status === 'identical') {
-    await ensureSkillInRegistry(vaultPath, comparison.name);
+    await updateSkillEntry(vaultPath, comparison.name);
     return { name: comparison.name, path: comparison.path, status: 'identical' };
   }
   const importRoot = await gitPrivatePath(vaultPath, 'imports')
@@ -235,11 +268,15 @@ export async function addSkillToVault({ vaultPath, sourcePath, name, overwrite =
 }
 
 export async function ensureSkillInRegistry(vaultPath, skillName) {
+  return withVaultReferences(vaultPath, () => updateSkillEntry(vaultPath, skillName));
+}
+
+async function updateSkillEntry(vaultPath, skillName) {
   assertSafePathSegment(skillName, 'Skill name');
   const registry = await loadRegistry(vaultPath);
   const previous = registry.skills[skillName];
-  const entry = await matchingLegacyEntry(vaultPath, skillName, previous)
-    ?? await registryEntryForSkill(vaultPath, skillName);
+  const previousAtPath = previous?.path === path.posix.join('skills', skillName) ? previous : undefined;
+  const entry = await registryEntryForSkill(vaultPath, skillName, undefined, previousAtPath);
   if (previous?.path === entry.path && previous.hash === entry.hash && previous.updated_at) {
     return previous;
   }
@@ -248,28 +285,22 @@ export async function ensureSkillInRegistry(vaultPath, skillName) {
   return registry.skills[skillName];
 }
 
-export async function registryEntryForSkill(vaultPath, skillName, ignoredPaths) {
+export async function registryEntryForSkill(vaultPath, skillName, ignoredPaths, previous) {
   assertSafePathSegment(skillName, 'Skill name');
-  const skillPath = path.join(vaultPath, 'skills', skillName);
-  await validateSkillFolder(skillPath);
-  return {
-    path: path.posix.join('skills', skillName),
-    hash: await hashSyncedDirectory(vaultPath, path.posix.join('skills', skillName), ignoredPaths),
-    updated_at: new Date().toISOString(),
-  };
-}
-
-// Releases up to 0.14.0 write legacy `sha256:` hashes and replace any other format. Keeping a
-// legacy entry while its legacy hash still matches lets mixed-version devices share a vault
-// without rewriting each other's entries. Like 0.14.0, this trusts the legacy hash, which cannot
-// tell NUL bytes inside a file from a boundary between two files.
-async function matchingLegacyEntry(vaultPath, skillName, previous, ignoredPaths) {
   const relativePath = path.posix.join('skills', skillName);
-  if (previous?.path !== relativePath || !previous.updated_at
-    || typeof previous.hash !== 'string' || !previous.hash.startsWith('sha256:')) return null;
   await validateSkillFolder(path.join(vaultPath, relativePath));
-  const hash = await hashSyncedDirectory(vaultPath, relativePath, ignoredPaths, { legacy: true });
-  return hash === previous.hash ? { path: relativePath, hash, updated_at: previous.updated_at } : null;
+  // Retain matching legacy hashes so older devices don't rewrite unchanged registry entries.
+  if (previous?.path === relativePath && previous.updated_at && typeof previous.hash === 'string'
+    && previous.hash.startsWith('sha256:')) {
+    const hash = await hashSyncedDirectory(vaultPath, relativePath, ignoredPaths, { legacy: true });
+    if (hash === previous.hash) return { path: relativePath, hash, updated_at: previous.updated_at };
+  }
+  const hash = await hashSyncedDirectory(vaultPath, relativePath, ignoredPaths);
+  return {
+    path: relativePath,
+    hash,
+    updated_at: previous?.hash === hash && previous.updated_at ? previous.updated_at : new Date().toISOString(),
+  };
 }
 
 export async function buildRegistry(vaultPath, previousSkills = {}) {
@@ -281,49 +312,44 @@ export async function buildRegistry(vaultPath, previousSkills = {}) {
     if (!entry.isDirectory()) continue;
     const skillName = assertSafePathSegment(entry.name, 'Skill name');
     if (!await exists(path.join(skillsDir, skillName, 'SKILL.md'))) continue;
-    registry.skills[skillName] = await matchingLegacyEntry(vaultPath, skillName, previousSkills[skillName], ignoredPaths)
-      ?? await registryEntryForSkill(vaultPath, skillName, ignoredPaths);
+    registry.skills[skillName] = await registryEntryForSkill(vaultPath, skillName, ignoredPaths, previousSkills[skillName]);
   }
   return registry;
-}
-
-async function buildFromPrevious(vaultPath, before) {
-  const after = await buildRegistry(vaultPath, before?.skills ?? {});
-  for (const [name, entry] of Object.entries(after.skills)) {
-    const previous = before?.skills?.[name];
-    if (previous?.hash === entry.hash && previous.updated_at) {
-      after.skills[name].updated_at = previous.updated_at;
-    }
-  }
-  return after;
 }
 
 export async function rebuildRegistry(vaultPath) {
+  return withVaultReferences(vaultPath, () => updateRegistry(vaultPath, { repair: true }));
+}
+
+async function updateRegistry(vaultPath, { repair = false } = {}) {
   await ensureVault(vaultPath);
   const before = await readJson(path.join(vaultPath, REGISTRY_FILE), null).catch((error) => {
     // Rebuilding repairs invalid JSON, so its previous entries are optional.
-    if (error instanceof SyntaxError) return null;
+    if (repair && error instanceof SyntaxError) return null;
     throw error;
   });
-  const registry = await buildFromPrevious(vaultPath, before);
-  await saveRegistry(vaultPath, registry);
+  const registry = await buildRegistry(vaultPath, before?.skills ?? {});
+  if (repair || !isDeepStrictEqual(before, registry)) await saveRegistry(vaultPath, registry);
   return registry;
 }
 
+// Called by the conflict resolver while the rebase owns vault references.
 // Rebuilds a registry that both sides of a rebase changed, keeping timestamps of unchanged skills.
 export async function mergeRegistryConflict(vaultPath) {
   const sides = await Promise.all([2, 3].map((stage) => git(['show', `:${stage}:${REGISTRY_FILE}`], vaultPath)
     .then(({ stdout }) => JSON.parse(stdout).skills)
     .catch(() => ({}))));
-  await saveRegistry(vaultPath, await buildFromPrevious(vaultPath, { skills: { ...sides[0], ...sides[1] } }));
+  await saveRegistry(vaultPath, await buildRegistry(vaultPath, { ...sides[0], ...sides[1] }));
 }
 
 export async function refreshChangedRegistryEntries(vaultPath) {
   await ensureVault(vaultPath);
   const before = await readJson(path.join(vaultPath, REGISTRY_FILE), emptyRegistry());
-  const after = await buildFromPrevious(vaultPath, before);
-  if (!isDeepStrictEqual(before, after)) await saveRegistry(vaultPath, after);
-  return after;
+  const after = await buildRegistry(vaultPath, before?.skills ?? {});
+  // An unchanged refresh is read-only. Before publishing, rebuild from current files
+  // under the same lease as add, delete and pull so a stale scan cannot replace them.
+  if (isDeepStrictEqual(before, after)) return after;
+  return withVaultReferences(vaultPath, () => updateRegistry(vaultPath));
 }
 
 export async function deleteSkillFromVault({ vaultPath, skillName, eligible }) {

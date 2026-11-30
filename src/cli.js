@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { constants } from 'node:fs';
-import { access, lstat, mkdir, readdir, realpath, stat, writeFile } from 'node:fs/promises';
+import { access, mkdir, readdir, realpath, writeFile } from 'node:fs/promises';
 import { homedir, platform } from 'node:os';
 import path from 'node:path';
 
@@ -9,6 +9,7 @@ import {
   addTarget,
   defaultDeviceId,
   inspectTargets,
+  hasSymlinkBelowRoot,
   isManagedSkillPath,
   installSkill,
   installSkills,
@@ -31,6 +32,7 @@ import {
 import { checkVault, checkVaultForPush } from './core/check.js';
 import { isGlobalInstallTarget } from './core/device-assignments.js';
 import {
+  assignedSkillNames,
   matrixAssignmentChanges,
   renderSkillSelectionChanges,
   renderSkillDeviceMatrix,
@@ -171,7 +173,7 @@ const pluginsSpec = {
     show: { usage: 'skillsync plugins show <profile> [--agent codex|claude]', operands: [pluginProfileArg], options: agentOptions },
     import: {
       usage: 'skillsync plugins import --name <profile> [--plugin plugin@marketplace] [--auto-adopt|--no-auto-adopt] [--agent codex|claude]',
-      optional: [pluginProfileArg],
+      operands: [pluginProfileArg],
       options: {
         '--name': pluginProfileArg,
         '--plugin': listArgument('plugin'),
@@ -365,13 +367,14 @@ function parseArguments(spec, rest, name) {
     if (!slot) throw new Error(`Unexpected argument ${token}. ${usage}`);
     positionals.push(slot(token, usage));
   }
-  if (positionals.length < operands.length) throw new Error(usage);
   if (exclusive.length && exclusive.every((flag) => flags.includes(flag))) {
     throw new Error(`Choose only one: ${exclusive.join(' or ')}`);
   }
-  if (operandOption && positionals.length && flags.includes(operandOption)) {
-    throw new Error(`Give either an argument or ${operandOption}, not both. ${usage}`);
+  if (operandOption && flags.includes(operandOption)) {
+    if (positionals.length) throw new Error(`Give either an argument or ${operandOption}, not both. ${usage}`);
+    positionals.push(flagValue(flags, operandOption));
   }
+  if (positionals.length < operands.length) throw new Error(usage);
   return [...slots.map((_, index) => positionals[index]), ...flags];
 }
 
@@ -418,10 +421,7 @@ function pathArgument(value, usage) {
 
 function flagValue(rest, flag, fallback = undefined) {
   const index = rest.indexOf(flag);
-  if (index === -1) return fallback;
-  const value = rest[index + 1];
-  if (!value?.trim() || value.startsWith('-')) throw new Error(`Missing value for ${flag}`);
-  return value;
+  return index === -1 ? fallback : rest[index + 1];
 }
 
 function flagList(rest, flags) {
@@ -431,10 +431,6 @@ function flagList(rest, flags) {
     values.push(...commaSeparatedValues(rest[index + 1]));
   }
   return [...new Set(values)];
-}
-
-function hasFlag(rest, flag) {
-  return rest.includes(flag);
 }
 
 async function promptWithEscape(promptPromise, escapeValue = null) {
@@ -562,7 +558,7 @@ async function requireGitHubTools() {
 }
 
 async function setup(rest) {
-  const yes = hasFlag(rest, '--yes') || hasFlag(rest, '-y');
+  const yes = rest.includes('--yes') || rest.includes('-y');
   await requireGitHubTools();
 
   const repoArg = flagValue(rest, '--repo');
@@ -697,19 +693,12 @@ async function status() {
   console.log(`Vault: ${config.repoPath}`);
   console.log(`Device: ${device.display_name} (${device.device_id})`);
   console.log(`Available skills: ${Object.keys(registry.skills).length}`);
-  console.log(`Installed here: ${detectedCount} local detected, ${countManagedSkills(device)} SkillSync-managed`);
+  console.log(`Installed here: ${detectedCount} local detected, ${assignedSkillNames(device).size} SkillSync-managed`);
   console.log(`Targets: ${Object.keys(device.targets).join(', ') || 'none'}`);
 }
 
 function countDetectedSkills(device) {
   return Object.values(device.detected || {}).reduce((count, skills) => count + (Array.isArray(skills) ? skills.length : 0), 0);
-}
-
-function countManagedSkills(device) {
-  return new Set([
-    ...Object.keys(device.installed || {}),
-    ...(Array.isArray(device.global_installed) ? device.global_installed : []),
-  ]).size;
 }
 
 async function listSkills() {
@@ -815,7 +804,7 @@ async function groupsCommand(rest) {
   await push(config.repoPath);
   console.log(`Generated skill groups for ${result.skillCount} skills across ${result.packCount} packs.`);
   console.log(`Files: ${result.files.join(', ')}`);
-  if (hasFlag(rest, '--summary')) {
+  if (rest.includes('--summary')) {
     console.log(`Sources: ${Object.entries(result.sourceCounts).map(([source, count]) => `${source}=${count}`).join(', ')}`);
   }
 }
@@ -870,7 +859,7 @@ async function packCommand(rest) {
       return;
     }
     await installSkills({ vaultPath: config.repoPath, deviceId: config.deviceId, skillNames: pack.skills, targets });
-    await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
+    await publishLocalChanges(config);
     for (const skillName of pack.skills) {
       console.log(`Installed ${skillName}${targets ? ` -> ${targets.join(', ')}` : ''}`);
     }
@@ -931,6 +920,10 @@ async function pullBeforeRemoteEdit(config, deviceId) {
   });
 }
 
+function publishLocalChanges(config, options) {
+  return syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false, ...options });
+}
+
 function deviceApplyState(device) {
   return device.applied_generation === device.desired_generation
     ? `applied generation ${device.applied_generation}`
@@ -988,8 +981,12 @@ async function pluginsCommand(rest = []) {
   const subcommand = rest[0] || 'status';
   const agent = flagValue(rest, '--agent', 'codex');
   const { label, ui, uninstall } = pluginProvider(agent);
-  const config = await configured();
 
+  const requested = flagList(rest, ['--plugin', '--plugins']);
+  if (subcommand === 'import' && !requested.length && !rest.includes('--auto-adopt') && !process.stdin.isTTY) {
+    throw new Error('Non-interactive plugin import requires --plugin plugin@marketplace');
+  }
+  const config = await configured();
   if (subcommand === 'profiles') {
     const [assignments, states] = await Promise.all([
       listPluginAssignments(config.repoPath, agent),
@@ -1025,22 +1022,15 @@ async function pluginsCommand(rest = []) {
   }
 
   if (subcommand === 'import') {
-    const name = flagValue(rest, '--name') || rest[1];
-    if (!name) {
-      throw new Error('Usage: skillsync plugins import --name <profile> [--plugin plugin@marketplace] [--auto-adopt|--no-auto-adopt] [--agent codex|claude]');
-    }
+    const name = rest[1];
     const inspection = await inspectPlugins({ agent });
     if (!inspection.available) throw new Error(inspection.error);
     const importable = importablePluginSelectors(inspection.installed, agent);
     if (!importable.length) {
       throw new Error(`No enabled, user-managed ${label} plugins are installed on this device`);
     }
-    const requested = flagList(rest, ['--plugin', '--plugins']);
-    if (!requested.length && !hasFlag(rest, '--auto-adopt') && !process.stdin.isTTY) {
-      throw new Error('Non-interactive plugin import requires --plugin plugin@marketplace');
-    }
     let selected = requested;
-    if (!selected.length && hasFlag(rest, '--auto-adopt')) selected = importable;
+    if (!selected.length && rest.includes('--auto-adopt')) selected = importable;
     if (!selected.length) {
       const { checkbox } = await import('@inquirer/prompts');
       selected = await promptWithEscape(checkbox({
@@ -1059,8 +1049,8 @@ async function pluginsCommand(rest = []) {
       throw error;
     });
     let autoAdopt = existing?.auto_adopt ?? false;
-    if (hasFlag(rest, '--auto-adopt')) autoAdopt = true;
-    if (hasFlag(rest, '--no-auto-adopt')) autoAdopt = false;
+    if (rest.includes('--auto-adopt')) autoAdopt = true;
+    if (rest.includes('--no-auto-adopt')) autoAdopt = false;
     const profile = await savePluginProfile({
       vaultPath: config.repoPath,
       name,
@@ -1082,11 +1072,7 @@ async function pluginsCommand(rest = []) {
       profile: profile.name,
       agent,
     });
-    await syncVault({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      pull: false,
-    });
+    await publishLocalChanges(config);
     console.log(`Imported ${profile.plugins.length} ${label} plugins into ${profile.name}, assigned it to ${config.deviceId}, and set auto-adopt ${profile.auto_adopt ? 'on' : 'off'}.`);
     return;
   }
@@ -1097,12 +1083,7 @@ async function pluginsCommand(rest = []) {
     await pullBeforeRemoteEdit(config, deviceId);
     await requireKnownDevice(config.repoPath, deviceId);
     await assignPluginProfile({ vaultPath: config.repoPath, deviceId, profile, agent });
-    const synced = await syncVault({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      pull: false,
-      retryFailedPlugins: true,
-    });
+    const synced = await publishLocalChanges(config, { retryFailedPlugins: true });
     const plugins = agent === 'claude' ? synced.claudePlugins : synced.plugins;
     if (deviceId === config.deviceId) {
       if (plugins?.available && plugins.applied_profile === profile) {
@@ -1130,11 +1111,7 @@ async function pluginsCommand(rest = []) {
       enabled,
       agent,
     });
-    await syncVault({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      pull: false,
-    });
+    await publishLocalChanges(config);
     console.log(`Plugin auto-adoption for ${name}: ${enabled ? 'on' : 'off'}`);
     return;
   }
@@ -1148,11 +1125,7 @@ async function pluginsCommand(rest = []) {
       selector,
       agent,
     });
-    await syncVault({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      pull: false,
-    });
+    await publishLocalChanges(config);
     // 0.14.0 syncs Codex profiles but knows nothing of removals, so its auto-adoption re-adds them.
     console.log(`Removed ${selector} from ${label} plugin profile ${removed.profile}. ${agent === 'codex'
       ? 'Devices on skillsync 0.14.0 or older ignore removals and can add it back through auto-adoption until they upgrade; newer devices will not install it.'
@@ -1250,27 +1223,26 @@ async function pluginsCommand(rest = []) {
 
 async function matrixCommand(rest = []) {
   const config = await configured();
-  if (hasFlag(rest, '--edit')) {
-    if (!process.stdin.isTTY) {
-      throw new Error('The matrix editor needs an interactive terminal. Run: skillsync matrix --edit');
-    }
-    return matrixEditorScreen(config);
-  }
+  if (rest.includes('--edit')) return matrixEditorScreen(config);
+  console.log(await currentSkillMatrix(config));
+}
+
+async function currentSkillMatrix(config) {
   await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: true });
   const registry = await loadRegistry(config.repoPath);
   const devices = await listDevices(config.repoPath);
-  console.log(renderSkillDeviceMatrix({
+  return renderSkillDeviceMatrix({
     skills: Object.keys(registry.skills),
     devices,
     maxWidth: process.stdout.columns || 120,
-  }));
+  });
 }
 
 async function instructionsCommand(rest = []) {
   const subcommand = rest[0] || 'status';
   const config = await loadConfig();
   const targetDeviceId = flagValue(rest, '--device', config.deviceId);
-  if ((subcommand === 'use' || subcommand === 'use-device') && targetDeviceId !== config.deviceId && hasFlag(rest, '--path')) {
+  if ((subcommand === 'use' || subcommand === 'use-device') && targetDeviceId !== config.deviceId && rest.includes('--path')) {
     throw new Error('--path applies only to the current device. Set it on the destination device.');
   }
   await configured({ config });
@@ -1278,7 +1250,7 @@ async function instructionsCommand(rest = []) {
   // Changing commands publish only after they succeed.
   await syncInstructionChanges(config, { pull: true, apply: report, pushChanges: report });
 
-  if (subcommand === 'status' || subcommand === 'profiles') {
+  if (report) {
     const [profiles, reportedDevices, localDevice] = await Promise.all([
       listGlobalInstructionProfiles(config.repoPath),
       listDevices(config.repoPath),
@@ -1354,7 +1326,7 @@ async function instructionsCommand(rest = []) {
   }
   if (subcommand === 'import') {
     const device = await loadLocalDevice(config.repoPath, config.deviceId);
-    const explicitSource = hasFlag(rest, '--from') || hasFlag(rest, '--path');
+    const explicitSource = rest.includes('--from') || rest.includes('--path');
     const sourcePath = flagValue(
       rest,
       '--from',
@@ -1373,7 +1345,7 @@ async function instructionsCommand(rest = []) {
           : device.instructions.agents?.paths?.length
           ? device.instructions.agents.paths
           : [sourcePath],
-      separate: hasFlag(rest, '--separate'),
+      separate: rest.includes('--separate'),
     });
     await syncInstructionChanges(config);
     console.log(result.deduplicated
@@ -1419,7 +1391,7 @@ async function instructionsCommand(rest = []) {
     const result = await forkGlobalInstructionsProfile({
       vaultPath: config.repoPath,
       deviceId: config.deviceId,
-      profile: rest[1] || flagValue(rest, '--name', config.deviceId),
+      profile: rest[1] || config.deviceId,
     });
     await syncInstructionChanges(config);
     console.log(`Forked global instructions into profile ${result.profile}.`);
@@ -1452,8 +1424,8 @@ async function instructionsCommand(rest = []) {
   }
   if (subcommand === 'enable') {
     const targetPath = flagValue(rest, '--path', DEFAULT_GLOBAL_INSTRUCTIONS_PATH);
-    const fromLocal = hasFlag(rest, '--from-local');
-    const useVault = hasFlag(rest, '--use-vault');
+    const fromLocal = rest.includes('--from-local');
+    const useVault = rest.includes('--use-vault');
     const profiles = await listGlobalInstructionProfiles(config.repoPath);
     let strategy = fromLocal
       ? 'from-local'
@@ -1496,7 +1468,7 @@ async function instructionsCommand(rest = []) {
         ],
       }), 'cancel');
       if (strategy === 'cancel') return;
-      if (strategy === 'from-local' && !hasFlag(rest, '--profile')) {
+      if (strategy === 'from-local' && !rest.includes('--profile')) {
         profile = config.deviceId;
       }
     }
@@ -1541,32 +1513,15 @@ async function instructionsCommand(rest = []) {
   }
 }
 
-function instructionSyncMessages(result) {
-  const messages = [];
+function printInstructionSyncMessages(result, prefix = '') {
   for (const conflict of result.instructionProviderConflicts || []) {
-    messages.push({
-      level: 'warn',
-      text: `Claude instructions differ and remain unmanaged: ${conflict}. Import or link that path explicitly to resolve it.`,
-    });
+    console.warn(`${prefix}Claude instructions differ and remain unmanaged: ${conflict}. Import or link that path explicitly to resolve it.`);
   }
   for (const backup of result.instructionProviderBackups || []) {
-    messages.push({
-      level: 'log',
-      text: `Preserved matching Claude instructions before linking: ${backup}.`,
-    });
+    console.log(`${prefix}Preserved matching Claude instructions before linking: ${backup}.`);
   }
   if (result.prunedInstructionProfiles?.length) {
-    messages.push({
-      level: 'log',
-      text: `Removed unused instruction profiles: ${result.prunedInstructionProfiles.join(', ')}.`,
-    });
-  }
-  return messages;
-}
-
-function printInstructionSyncMessages(result, prefix = '') {
-  for (const message of instructionSyncMessages(result)) {
-    console[message.level](`${prefix}${message.text}`);
+    console.log(`${prefix}Removed unused instruction profiles: ${result.prunedInstructionProfiles.join(', ')}.`);
   }
 }
 
@@ -1611,17 +1566,14 @@ async function targetsMatchingSourcePath({ config, skillName, sourcePath, prefer
 }
 
 async function installManagedSkill({ config, skillName, targets, sourcePath }) {
-  if (!targets?.length) return { installed: false, replacedTarget: null, replaceUnmanagedPaths: [] };
+  if (!targets.length) return { replaceUnmanagedPaths: [] };
   await ensureSkillInRegistry(config.repoPath, skillName);
   await installSkill({ vaultPath: config.repoPath, deviceId: config.deviceId, skillName, targets });
-  const matchingTargets = sourcePath ? await targetsMatchingSourcePath({ config, skillName, sourcePath, preferredTargets: targets }) : [];
-  const replaceUnmanagedPaths = matchingTargets.length && await exists(sourcePath)
-    ? [path.resolve(sourcePath)]
-    : [];
+  if (!sourcePath) return { replaceUnmanagedPaths: [] };
+  const matches = await targetsMatchingSourcePath({ config, skillName, sourcePath, preferredTargets: targets });
   return {
-    installed: true,
-    replacedTarget: matchingTargets[0] || null,
-    replaceUnmanagedPaths,
+    replacedTarget: matches[0],
+    replaceUnmanagedPaths: matches.length && await exists(sourcePath) ? [path.resolve(sourcePath)] : [],
   };
 }
 
@@ -1653,23 +1605,20 @@ async function renamedSkillName({ rest, currentName }) {
 
 async function addSkillWithConflictResolution({ config, sourcePath, name, rest = [], targets = [] }) {
   const comparison = await compareSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
-  if (comparison.status === 'new') {
-    const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
-    const managed = await installManagedSkill({ config, skillName: added.name, targets, sourcePath });
+  async function installResult(skillName, status, replacementStatus) {
+    const managed = await installManagedSkill({ config, skillName, targets, sourcePath });
     return {
-      name: added.name,
-      status: managed.replacedTarget ? 'added-and-linked' : 'added',
+      name: skillName,
+      status: managed.replacedTarget ? replacementStatus : status,
       replaceUnmanagedPaths: managed.replaceUnmanagedPaths,
     };
   }
-
+  if (comparison.status === 'new') {
+    const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
+    return installResult(added.name, 'added', 'added-and-linked');
+  }
   if (comparison.status === 'identical') {
-    const managed = await installManagedSkill({ config, skillName: comparison.name, targets, sourcePath });
-    return {
-      name: comparison.name,
-      status: managed.replacedTarget ? 'consolidated' : 'identical',
-      replaceUnmanagedPaths: managed.replaceUnmanagedPaths,
-    };
+    return installResult(comparison.name, 'identical', 'consolidated');
   }
 
   console.log(`\n${comparison.name} already exists in the vault with different content.`);
@@ -1677,31 +1626,17 @@ async function addSkillWithConflictResolution({ config, sourcePath, name, rest =
   if (summary) console.log(`Diff summary:\n${summary}\n`);
   const action = await chooseConflictAction({ rest, skillName: comparison.name, canUseVault: Boolean(targets.length) });
 
-  if (action === 'skip') {
-    return { name: comparison.name, status: 'skipped-conflict' };
-  }
-
   if (action === 'use-vault') {
     if (!targets.length) {
       console.log(`Keeping vault version for ${comparison.name}; local/source copy was left unchanged because no matching local target is configured.`);
       return { name: comparison.name, status: 'kept-vault' };
     }
-    const managed = await installManagedSkill({ config, skillName: comparison.name, targets, sourcePath });
-    return {
-      name: comparison.name,
-      status: managed.replacedTarget ? 'replaced-local-with-vault' : 'kept-vault',
-      replaceUnmanagedPaths: managed.replaceUnmanagedPaths,
-    };
+    return installResult(comparison.name, 'kept-vault', 'replaced-local-with-vault');
   }
 
   if (action === 'overwrite-vault') {
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name, overwrite: true });
-    const managed = await installManagedSkill({ config, skillName: added.name, targets, sourcePath });
-    return {
-      name: added.name,
-      status: managed.replacedTarget ? 'overwritten-and-linked' : 'overwritten',
-      replaceUnmanagedPaths: managed.replaceUnmanagedPaths,
-    };
+    return installResult(added.name, 'overwritten', 'overwritten-and-linked');
   }
 
   if (action === 'rename') {
@@ -1733,7 +1668,7 @@ function resultSummary(result) {
 async function addSkill(rest) {
   const source = rest[0];
   const sourcePath = expandHome(source);
-  if (hasFlag(rest, '--no-install') && (parseTargets(rest) || hasFlag(rest, '--all-targets'))) {
+  if (rest.includes('--no-install') && (parseTargets(rest) || rest.includes('--all-targets'))) {
     throw new Error('--no-install cannot be combined with install destinations');
   }
 
@@ -1741,7 +1676,7 @@ async function addSkill(rest) {
     return addRemoteSkills(source, rest);
   }
 
-  const remoteOnly = ['--list', '-l', '--skill', '-s', '--full-depth'].find((flag) => hasFlag(rest, flag));
+  const remoteOnly = ['--list', '-l', '--skill', '-s', '--full-depth'].find((flag) => rest.includes(flag));
   if (remoteOnly) throw new Error(`${remoteOnly} requires a Git source. A local source must be a single skill folder.`);
   const config = await configured();
   const targets = await chooseInstallTargets(config, rest);
@@ -1752,20 +1687,15 @@ async function addSkill(rest) {
     rest,
     targets,
   });
-  await syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: false,
-    replaceUnmanagedPaths: result.replaceUnmanagedPaths,
-  });
+  await publishLocalChanges(config, { replaceUnmanagedPaths: result.replaceUnmanagedPaths });
   console.log(resultSummary(result));
 }
 
 async function addRemoteSkills(source, rest) {
   const wanted = flagList(rest, ['--skill', '-s']);
   const name = flagValue(rest, '--name');
-  const listOnly = hasFlag(rest, '--list') || hasFlag(rest, '-l');
-  const fullDepth = hasFlag(rest, '--full-depth');
+  const listOnly = rest.includes('--list') || rest.includes('-l');
+  const fullDepth = rest.includes('--full-depth');
   const cloned = await cloneSkillSource(source);
   try {
     const discovered = await discoverSkillFolders(cloned.path, { fullDepth });
@@ -1807,12 +1737,7 @@ async function addRemoteSkills(source, rest) {
       });
       results.push(result);
     }
-    await syncVault({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      pull: false,
-      replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []),
-    });
+    await publishLocalChanges(config, { replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []) });
 
     console.log(`Processed ${results.length} skill${results.length === 1 ? '' : 's'} from ${source}:`);
     for (const result of results) console.log(`- ${resultSummary(result)}`);
@@ -1866,12 +1791,7 @@ async function importSkills(rest) {
     results.push(result);
     console.log(resultSummary(result));
   }
-  await syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: false,
-    replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []),
-  });
+  await publishLocalChanges(config, { replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []) });
 }
 
 async function chooseImportSource() {
@@ -1897,7 +1817,7 @@ async function install(rest) {
   await pullBeforeRemoteEdit(config, deviceId);
   await requireKnownDevice(config.repoPath, deviceId);
   await installSkill({ vaultPath: config.repoPath, deviceId, skillName, targets });
-  await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
+  await publishLocalChanges(config);
   console.log(deviceId === config.deviceId
     ? `Installed ${skillName} on this device.`
     : `Assigned ${skillName} to ${deviceId}; it will apply on that device's next sync.`);
@@ -1923,7 +1843,7 @@ async function uninstall(rest) {
   if (!removed) {
     throw new Error(`No matching assignment for ${skillName} on ${deviceId}${targets ? ` (${targets.join(', ')})` : ''}`);
   }
-  await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
+  await publishLocalChanges(config);
   console.log(deviceId === config.deviceId
     ? `Removed ${skillName} from this device.`
     : `Removed the ${skillName} assignment from ${deviceId}; it will apply on that device's next sync.`);
@@ -1931,7 +1851,7 @@ async function uninstall(rest) {
 
 async function deleteSkill(rest) {
   const skillName = rest[0];
-  const yes = hasFlag(rest, '--yes') || hasFlag(rest, '-y');
+  const yes = rest.includes('--yes') || rest.includes('-y');
   if (!yes && process.stdin.isTTY) {
     const { input } = await import('@inquirer/prompts');
     const typed = await input({ message: `Delete ${skillName} from the vault and all devices? Type the skill name to confirm:` });
@@ -1947,13 +1867,13 @@ async function deleteSkill(rest) {
   if (!await deleteSkillFromVault({ vaultPath: config.repoPath, skillName })) {
     throw new Error(`Skill not found in vault: ${skillName}`);
   }
-  await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
+  await publishLocalChanges(config);
   console.log(`Deleted ${skillName} from the vault.`);
 }
 
 function parseTargets(rest) {
   const targets = flagList(rest, ['--target', '-t']);
-  if (hasFlag(rest, '--global') || hasFlag(rest, '-g')) targets.unshift('global');
+  if (rest.includes('--global') || rest.includes('-g')) targets.unshift('global');
   return targets.length ? [...new Set(targets)] : undefined;
 }
 
@@ -1961,7 +1881,7 @@ async function chooseInstallTargets(config, rest) {
   const explicit = parseTargets(rest);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const available = Object.keys(device.targets || {}).sort();
-  if (explicit?.includes('*') || hasFlag(rest, '--all-targets')) {
+  if (explicit?.includes('*') || rest.includes('--all-targets')) {
     const targets = [...new Set([...available, ...(explicit || []).filter((target) => target !== '*')])];
     if (targets.length) validateRequestedTargets(device, targets);
     return targets;
@@ -1970,7 +1890,7 @@ async function chooseInstallTargets(config, rest) {
     validateRequestedTargets(device, explicit);
     return explicit;
   }
-  if (hasFlag(rest, '--no-install') || hasFlag(rest, '--yes') || hasFlag(rest, '-y') || !process.stdin.isTTY || !available.length) return [];
+  if (rest.includes('--no-install') || rest.includes('--yes') || rest.includes('-y') || !process.stdin.isTTY || !available.length) return [];
   const { checkbox, confirm } = await import('@inquirer/prompts');
   const shouldInstall = await confirm({ message: 'Install on this device now?', default: true });
   if (!shouldInstall) return [];
@@ -1990,7 +1910,7 @@ async function deviceCommand(rest) {
     const devices = await listDevices(config.repoPath);
     for (const device of devices) {
       const targets = Object.keys(device.targets || {}).join(', ') || 'no targets';
-      console.log(`- ${device.display_name} (${device.device_id})  [${targets} | auto-adopt ${deviceAutoAdoptState(device)} | ${countManagedSkills(device)} managed | ${deviceApplyState(device)}]`);
+      console.log(`- ${device.display_name} (${device.device_id})  [${targets} | auto-adopt ${deviceAutoAdoptState(device)} | ${assignedSkillNames(device).size} managed | ${deviceApplyState(device)}]`);
     }
     return;
   }
@@ -1999,7 +1919,7 @@ async function deviceCommand(rest) {
     const device = await requireKnownDevice(config.repoPath, deviceId);
     console.log(`Device: ${device.display_name} (${device.device_id})`);
     console.log(`State: ${deviceApplyState(device)}`);
-    console.log(`Managed skills: ${countManagedSkills(device)}`);
+    console.log(`Managed skills: ${assignedSkillNames(device).size}`);
     console.log('Targets:');
     for (const [name, targetConfig] of Object.entries(device.targets || {})) {
       const location = targetConfig.path ? `: ${targetConfig.path} (${targetConfig.mode})` : '';
@@ -2008,51 +1928,30 @@ async function deviceCommand(rest) {
   }
 }
 
-async function target(rest) {
-  const sub = rest[0];
+async function target([sub, name, value, ...options]) {
+  const config = await configured();
+  const targetOptions = { vaultPath: config.repoPath, deviceId: config.deviceId, name };
+  let message;
   if (sub === 'add') {
-    const [, name, targetPath] = rest;
-    const scanPath = flagValue(rest, '--scan-path');
-    const config = await configured();
+    const scanPath = flagValue(options, '--scan-path');
+    const autoImport = !options.includes('--no-auto-adopt') && !options.includes('--no-auto-import');
     await addTarget({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      name,
-      targetPath: path.resolve(expandHome(targetPath)),
-      mode: flagValue(rest, '--mode', 'symlink'),
+      ...targetOptions,
+      targetPath: path.resolve(expandHome(value)),
+      mode: flagValue(options, '--mode', 'symlink'),
       scanPath: scanPath ? path.resolve(expandHome(scanPath)) : undefined,
-      autoImport: hasFlag(rest, '--no-auto-adopt') || hasFlag(rest, '--no-auto-import')
-        ? false
-        : true,
+      autoImport,
     });
-    await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
-    console.log(`Added target ${name}: ${targetPath} (auto-adopt ${hasFlag(rest, '--no-auto-adopt') || hasFlag(rest, '--no-auto-import') ? 'off' : 'on'})`);
-    return;
+    message = `Added target ${name}: ${value} (auto-adopt ${autoImport ? 'on' : 'off'})`;
+  } else if (sub === 'remove') {
+    await removeTargetAndPrune(targetOptions);
+    message = `Removed target ${name}`;
+  } else {
+    await setTargetAutoImport({ ...targetOptions, enabled: value === 'on' });
+    message = `Auto-adoption for ${name}: ${value}`;
   }
-  if (sub === 'remove') {
-    const [, name] = rest;
-    const config = await configured();
-    await removeTargetAndPrune({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      name,
-    });
-    await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
-    console.log(`Removed target ${name}`);
-    return;
-  }
-  if (sub === 'auto-adopt' || sub === 'auto-import') {
-    const [, name, value] = rest;
-    const config = await configured();
-    await setTargetAutoImport({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      name,
-      enabled: value === 'on',
-    });
-    await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
-    console.log(`Auto-adoption for ${name}: ${value}`);
-  }
+  await publishLocalChanges(config);
+  console.log(message);
 }
 
 function deviceAutoAdoptState(device) {
@@ -2080,7 +1979,7 @@ async function autoAdoptCommand(rest) {
     deviceId: config.deviceId,
     enabled,
   });
-  await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
+  await publishLocalChanges(config);
   console.log(`Auto-adoption on ${config.deviceId}: ${enabled ? 'on' : 'off'}`);
 }
 
@@ -2105,15 +2004,15 @@ async function policyCommand(rest) {
       name: 'delete_unassigned_skills',
       enabled,
     });
-    await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
+    await publishLocalChanges(config);
     console.log(`delete-unassigned-skills: ${enabled ? 'on' : 'off'}`);
   }
 }
 
 async function syncCommand(rest) {
-  const dryRun = hasFlag(rest, '--dry-run');
+  const dryRun = rest.includes('--dry-run');
   const config = await configured({ initialize: !dryRun });
-  const discardLocalChanges = hasFlag(rest, '--discard-local-changes');
+  const discardLocalChanges = rest.includes('--discard-local-changes');
   if (dryRun) {
     await checkVault(config.repoPath, { verifyRegistry: false });
     const plan = await planLinks({
@@ -2136,7 +2035,7 @@ async function syncCommand(rest) {
   const result = await syncVault({
     vaultPath: config.repoPath,
     deviceId: config.deviceId,
-    pull: !hasFlag(rest, '--no-pull'),
+    pull: !rest.includes('--no-pull'),
     discardLocalChanges,
     retryFailedPlugins: true,
     updatePlugins: true,
@@ -2165,7 +2064,7 @@ async function scanCommand(rest = []) {
     vaultPath: config.repoPath,
     deviceId: config.deviceId,
   });
-  if (hasFlag(rest, '--json')) {
+  if (rest.includes('--json')) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
@@ -2413,7 +2312,7 @@ async function skillsScreen(config) {
   for (const skill of localToRemove) {
     if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
   }
-  await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
+  await publishLocalChanges(config);
 
   const installedText = toInstall.length ? `Installed ${toInstall.join(', ')} to ${targets.join(', ')}.` : '';
   const removedText = removedNames.length ? `Removed ${removedNames.join(', ')} from this device.` : '';
@@ -2485,7 +2384,7 @@ async function installedScreen(config) {
   for (const skill of selectedSkills) {
     if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
   }
-  await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
+  await publishLocalChanges(config);
   if (removedNames.length) console.log(`\nRemoved ${removedNames.join(', ')} from this device.\n`);
 }
 
@@ -2571,20 +2470,6 @@ async function requireRemovableDirectory(directory) {
   for (const entry of entries) {
     if (entry.isDirectory()) await requireRemovableDirectory(path.join(directory, entry.name));
   }
-}
-
-async function hasSymlinkBelowRoot(childPath, rootPath) {
-  const relative = path.relative(rootPath, childPath);
-  if (!relative || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
-    return true;
-  }
-  let current = rootPath;
-  for (const segment of relative.split(path.sep)) {
-    current = path.join(current, segment);
-    const info = await lstat(current).catch(() => null);
-    if (!info || info.isSymbolicLink()) return true;
-  }
-  return false;
 }
 
 async function uninstallLocalSkill({ config, device, skill }) {
@@ -2676,12 +2561,7 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
   }
   if (!updatedNames.length) return;
 
-  await syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: false,
-    replaceUnmanagedPaths,
-  });
+  await publishLocalChanges(config, { replaceUnmanagedPaths });
   console.log(`\nUpdated from vault: ${updatedNames.join(', ')}.${skipped.length ? ` Skipped local-only: ${skipped.join(', ')}.` : ''}\n`);
 }
 
@@ -2713,7 +2593,7 @@ async function devicesScreen(config) {
   const devices = await listDevices(config.repoPath);
   const back = Symbol('back');
   const choices = devices.map((device) => {
-    const installed = countManagedSkills(device);
+    const installed = assignedSkillNames(device).size;
     const detected = countDetectedSkills(device);
     const targets = Object.keys(device.targets || {}).join(', ') || 'no targets';
     return {
@@ -2734,18 +2614,7 @@ async function devicesScreen(config) {
 
 async function matrixScreen(config) {
   const { select } = await import('@inquirer/prompts');
-  await syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: true,
-  });
-  const registry = await loadRegistry(config.repoPath);
-  const devices = await listDevices(config.repoPath);
-  console.log(`\n${renderSkillDeviceMatrix({
-    skills: Object.keys(registry.skills),
-    devices,
-    maxWidth: process.stdout.columns || 120,
-  })}\n`);
+  console.log(`\n${await currentSkillMatrix(config)}\n`);
   const action = await promptWithEscape(select({
     message: 'Skill matrix',
     loop: false,
@@ -2757,13 +2626,6 @@ async function matrixScreen(config) {
   }));
   if (action === 'edit-matrix') await matrixEditorScreen(config, { syncFirst: false });
   if (action === 'edit') await devicesScreen(config);
-}
-
-function assignedSkillNames(device) {
-  return new Set([
-    ...Object.keys(device.installed || {}),
-    ...(device.global_installed || []),
-  ]);
 }
 
 function deviceTargetChoices(device, selected = []) {
@@ -2902,11 +2764,7 @@ async function applyMatrixDraft({ config, changes }) {
       });
     }
   }
-  return syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: false,
-  });
+  return publishLocalChanges(config);
 }
 
 async function matrixEditorScreen(config, { syncFirst = true } = {}) {
@@ -3020,11 +2878,7 @@ async function applyDeviceAssignmentChanges({ config, deviceId, toInstall, toUni
       skillNames: toUninstall,
     });
   }
-  const syncResult = await syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: false,
-  });
+  const syncResult = await publishLocalChanges(config);
   return syncResult.prunedSkills || [];
 }
 
@@ -3068,9 +2922,7 @@ async function deviceSkillsScreen(config, deviceId) {
     }),
   }));
   if (!selected) return;
-  const selectedNames = new Set(selected);
-  const toInstall = names.filter((name) => selectedNames.has(name) && !assigned.has(name));
-  const toUninstall = names.filter((name) => !selectedNames.has(name) && assigned.has(name));
+  const { toInstall, toUninstall } = skillSelectionChanges({ skills: names, selected, installed: assigned });
   if (!toInstall.length && !toUninstall.length) {
     console.log('\nNo assignment changes.\n');
     return;
@@ -3133,11 +2985,7 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
       skillName,
     });
   }
-  const syncResult = await syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: false,
-  });
+  const syncResult = await publishLocalChanges(config);
   console.log(`\nUpdated ${skillName} on ${device.display_name}.${deviceId === config.deviceId ? '' : ' It will apply on the next sync.'}${syncResult.prunedSkills?.length ? ` Deleted from vault: ${syncResult.prunedSkills.join(', ')}.` : ''}\n`);
 }
 
@@ -3241,7 +3089,7 @@ async function settingsScreen(config) {
       deviceId: config.deviceId,
       enabled: next,
     });
-    await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: false });
+    await publishLocalChanges(config);
     console.log(`\nAuto-adoption on ${device.display_name}: ${next ? 'on' : 'off'}\n`);
     return;
   }
@@ -3261,11 +3109,7 @@ async function settingsScreen(config) {
     name: 'delete_unassigned_skills',
     enabled: next,
   });
-  await syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: false,
-  });
+  await publishLocalChanges(config);
   console.log(`\ndelete-unassigned-skills: ${next ? 'on' : 'off'}\n`);
 }
 
@@ -3362,5 +3206,17 @@ async function instructionProfileSettingsScreen(config, device) {
 }
 
 function help() {
-  console.log(`SkillSync\n\nUsage:\n  skillsync                 Open TUI\n  skillsync setup [--name skills] [--repo owner/repo|url] [--path path] [--yes]\n  skillsync connect <owner/repo|url> [--path path]\n  skillsync status\n  skillsync list\n  skillsync installed [--device id]\n  skillsync matrix [--edit]\n  skillsync instructions status\n  skillsync instructions profiles\n  skillsync instructions import [--name profile] [--from path] [--to path] [--separate]\n  skillsync instructions use <profile> [--device id] [--path path]\n  skillsync instructions use-device <source-device> [--device target-device] [--path path]\n  skillsync instructions fork [profile]\n  skillsync instructions link <path>\n  skillsync instructions unlink <path>\n  skillsync instructions enable [--profile profile] [--path path] [--from-local|--use-vault]\n  skillsync instructions disable [--device id]\n  skillsync plugins status [--agent codex|claude]\n  skillsync plugins profiles [--agent codex|claude]\n  skillsync plugins show <profile> [--agent codex|claude]\n  skillsync plugins import --name <profile> [--plugin plugin@marketplace] [--auto-adopt|--no-auto-adopt] [--agent codex|claude]\n  skillsync plugins use <profile> [--device id] [--agent codex|claude]\n  skillsync plugins auto-adopt <profile> <on|off> [--agent codex|claude]\n  skillsync plugins remove <plugin@marketplace> [--agent codex|claude]\n  skillsync device list\n  skillsync device show <id>\n  skillsync groups [--summary]\n  skillsync pack list\n  skillsync pack show <pack>\n  skillsync pack install <pack> [--target targets] [--global]\n  skillsync add <skill-folder-or-git-url> [--name name] [--skill name] [--list] [--target targets] [--global] [--no-install] [--conflict skip|use-vault|overwrite-vault|rename]\n  skillsync import <hermes|codex|opencode> [--conflict skip|use-vault|overwrite-vault|rename]\n  skillsync install <skill> [--device id] [--target targets] [--global]\n  skillsync uninstall <skill> [--device id] [--target targets] [--global]\n  skillsync delete <skill> [--yes]\n  skillsync target add <name> <path> [--mode symlink|copy] [--scan-path path] [--no-auto-adopt]\n  skillsync target remove <name>\n  skillsync target auto-adopt <name> <on|off>\n  skillsync auto-adopt [show|on|off]\n  skillsync policy show\n  skillsync policy set delete-unassigned-skills <on|off>\n  skillsync scan [--json]\n  skillsync sync [--dry-run] [--no-pull] [--discard-local-changes]\n  skillsync rollback\n  skillsync check\n  skillsync service install\n  skillsync doctor\n  skillsync daemon\n`);
+  const lines = ['skillsync                 Open TUI'];
+  function list(specs, prefix) {
+    const seen = new Set();
+    for (const [name, spec] of Object.entries(specs)) {
+      if (seen.has(spec) || spec.run === help || spec.run === runUi) continue;
+      seen.add(spec);
+      const command = `${prefix} ${name}`;
+      if (spec.subcommands) list(spec.subcommands, command);
+      else lines.push(spec.usage || command);
+    }
+  }
+  list(commands, 'skillsync');
+  console.log(`SkillSync\n\nUsage:\n  ${lines.join('\n  ')}\n`);
 }

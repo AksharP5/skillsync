@@ -1,15 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { lstat, mkdir, readFile, readdir, rename, rmdir, unlink } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
-import { ensureDir, readJson, removePath, writePrivateJson } from './fs.js';
-
-async function pathInfo(filePath) {
-  return lstat(filePath).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-}
+import { ensureDir, pathInfo, readJson, removePath, writePrivateJson } from './fs.js';
 
 const processToken = randomUUID();
 // Linux exposes a boot ID and a process start time for identifying reused PIDs.
@@ -47,9 +40,9 @@ async function ownerIsRunning(owner) {
   return owner.pid !== process.pid || !owner.process || owner.process === processToken;
 }
 
-export async function acquireDirectoryLease(root, { label = 'apply', recover } = {}) {
+export async function acquireDirectoryLease(root, { label = 'apply', lockName = 'lock', recover } = {}) {
   await ensureDir(root);
-  const lockPath = path.join(root, 'lock');
+  const lockPath = path.join(root, lockName);
   const id = randomUUID();
   const ownerName = `owner-${id}.json`;
   const pendingPath = path.join(root, `.lock-${id}`);
@@ -79,11 +72,11 @@ export async function acquireDirectoryLease(root, { label = 'apply', recover } =
           })
           : null;
         if (await ownerIsRunning(owner)) {
-          throw new Error(`Another SkillSync ${label} is already running`);
+          throw Object.assign(new Error(`Another SkillSync ${label} is already running`), { code: 'SKILLSYNC_LEASE_BUSY' });
         }
         const lockInfo = await pathInfo(lockPath);
         if (!owner && lockInfo && Date.now() - lockInfo.mtimeMs < 60_000) {
-          throw new Error(`Another SkillSync ${label} is already starting`);
+          throw Object.assign(new Error(`Another SkillSync ${label} is already starting`), { code: 'SKILLSYNC_LEASE_BUSY' });
         }
         await releaseLock(lockPath, previousOwner);
       }
@@ -102,9 +95,18 @@ export async function acquireDirectoryLease(root, { label = 'apply', recover } =
         throw error;
       }
     }
-    throw new Error(`Could not acquire the SkillSync ${label} lock: ${lockPath}`);
+    throw Object.assign(new Error(`Could not acquire the SkillSync ${label} lock: ${lockPath}`), { code: 'SKILLSYNC_LEASE_BUSY' });
   } finally {
     await removePath(pendingPath);
+  }
+}
+
+export async function withDirectoryLease(root, options, operation) {
+  const release = await acquireDirectoryLease(root, options);
+  try {
+    return await operation();
+  } finally {
+    await release();
   }
 }
 

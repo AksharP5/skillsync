@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -162,9 +162,33 @@ test('invalid arguments exit 1 before changing the vault, the remote, or service
     const after = await snapshot();
     const changed = Object.keys(before).filter((key) => after[key] !== before[key]);
     if (code !== 1 || changed.length) failures.push({ args: args.join(' '), code, changed });
-    Object.assign(before, after);
   }
   assert.deepEqual(failures, []);
+});
+
+test('plugin import validates its two required choices before initializing a vault', async (t) => {
+  const home = await mkdtemp(path.join(tmpdir(), 'skillsync-plugin-arguments-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const vault = path.join(home, 'vault');
+  await git(['init', '-q', vault]);
+  await mkdir(path.join(home, '.config', 'skillsync'), { recursive: true });
+  await writeFile(path.join(home, '.config', 'skillsync', 'config.json'),
+    JSON.stringify({ repoPath: vault, deviceId: 'local' }));
+
+  for (const alias of ['plugin', 'plugins']) {
+    for (const agent of ['codex', 'claude']) {
+      for (const [args, expected] of [
+        [[], /Usage: skillsync plugins import/],
+        [['--auto-adopt'], /Usage: skillsync plugins import/],
+        [['--name', 'shared'], /Non-interactive plugin import requires --plugin/],
+      ]) {
+        await assert.rejects(execFileAsync(process.execPath,
+          [cliPath, alias, 'import', '--agent', agent, ...args], { env: { ...process.env, HOME: home } }), expected);
+        assert.deepEqual(await readdir(vault), ['.git']);
+        assert.equal(await exists(path.join(vault, '.git', 'skillsync')), false);
+      }
+    }
+  }
 });
 
 test('failures that depend on vault state commit and push nothing', async (t) => {
@@ -311,6 +335,19 @@ test('help flags print usage instead of running the command', async (t) => {
   assert.deepEqual(await snapshot(), before);
 });
 
+test('an omitted plugin subcommand is equivalent to status for either alias and provider', async (t) => {
+  const { run, snapshot } = await fixture(t);
+  const before = await snapshot();
+  for (const agent of ['codex', 'claude']) {
+    const options = ['--agent', agent];
+    const { stdout } = await run(['plugins', 'status', ...options]);
+    for (const alias of ['plugin', 'plugins']) {
+      assert.equal((await run([alias, ...options])).stdout, stdout);
+    }
+  }
+  assert.deepEqual(await snapshot(), before);
+});
+
 test('documented aliases, option order and dashed paths keep working', async (t) => {
   const { home, vault, run } = await fixture(t);
   await mkdir(path.join(home, '-source'));
@@ -319,7 +356,6 @@ test('documented aliases, option order and dashed paths keep working', async (t)
     ['installed', '-d', 'local'],
     ['agents', 'profiles'],
     ['plugin', 'show', 'shared'],
-    ['plugins', '--agent', 'codex'],
     ['devices', 'show', 'local'],
     ['packs', 'install', 'demo', '-g'],
     ['install', 'demo', '-d', 'remote', '-t', 'codex'],

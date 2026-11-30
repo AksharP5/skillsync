@@ -1,4 +1,4 @@
-import { cp, lstat, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import {
@@ -11,7 +11,7 @@ import {
   sweepUnusedSkills,
 } from './device.js';
 import { checkVault, checkVaultForPush } from './check.js';
-import { assertSafePathSegment, readJson, writePrivateJson } from './fs.js';
+import { assertSafePathSegment, pathInfo, readJson, writePrivateJson } from './fs.js';
 import {
   assertNoGitConflicts,
   commitAllIfChanged,
@@ -30,16 +30,9 @@ import {
   reconcileGlobalInstructionProviders,
   restoreReferencedSweptInstructionProfiles,
 } from './instructions.js';
-import { acquireDirectoryLease } from './lease.js';
+import { withDirectoryLease } from './lease.js';
 import { syncPlugins, updatePlugins } from './plugins.js';
 import { REGISTRY_FILE, ensureVault, mergeRegistryConflict, refreshChangedRegistryEntries } from './registry.js';
-
-async function pathInfo(filePath) {
-  return lstat(filePath, { bigint: true }).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-}
 
 function parseRemnantRecovery(value) {
   const object = (entry) => entry !== null && typeof entry === 'object' && !Array.isArray(entry);
@@ -104,7 +97,7 @@ async function remnantCandidates(vaultPath) {
       // Vault validation handles invalid names. They are ineligible for deferred recovery.
       continue;
     }
-    const info = await pathInfo(path.join(root, entry.name));
+    const info = await pathInfo(path.join(root, entry.name), { bigint: true });
     if (!info?.isDirectory()) continue;
     candidates.push(directoryIdentity(entry.name, info));
   }
@@ -113,7 +106,7 @@ async function remnantCandidates(vaultPath) {
 
 async function remnantInfo(vaultPath, name) {
   const skillPath = path.join(vaultPath, 'skills', name);
-  const info = await pathInfo(skillPath);
+  const info = await pathInfo(skillPath, { bigint: true });
   if (!info?.isDirectory() || await pathInfo(path.join(skillPath, 'SKILL.md'))) return null;
   const { stdout: tracked } = await git([
     '--literal-pathspecs', 'ls-files', '-z', '--', path.posix.join('skills', name),
@@ -200,13 +193,9 @@ function mergePluginResults(previous, next) {
 export function syncVault({ updatePlugins: runPluginUpdates = false, ...options } = {}) {
   return withGitPrivatePathCache(async () => {
     const syncRoot = await gitPrivatePath(options.vaultPath, 'sync');
-    const release = syncRoot ? await acquireDirectoryLease(syncRoot, { label: 'sync' }) : null;
-    let result;
-    try {
-      result = await sync(options);
-    } finally {
-      await release?.();
-    }
+    const result = syncRoot
+      ? await withDirectoryLease(syncRoot, { label: 'sync' }, () => sync(options))
+      : await sync(options);
     // Agent updates can take minutes. The Git and projection work is already complete.
     if (runPluginUpdates && options.deviceId) {
       for (const [key, agent] of PLUGIN_RESULTS) {

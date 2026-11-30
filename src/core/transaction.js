@@ -20,22 +20,16 @@ import path from 'node:path';
 import {
   assertSafePathSegment,
   ensureDir,
+  pathInfo,
   readJson,
   removePath,
   writePrivateJson,
 } from './fs.js';
 import { gitPrivatePath } from './git.js';
-import { acquireDirectoryLease } from './lease.js';
+import { withDirectoryLease } from './lease.js';
 
 const BACKUP_VERSION = 1;
 const BACKUP_LIMIT = 10;
-
-async function pathInfo(filePath) {
-  return lstat(filePath).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-}
 
 async function makeDirectoryWritable(directory) {
   try {
@@ -152,37 +146,56 @@ async function createBackup(root, deviceId, roots, operations) {
   const deviceRoot = path.join(root, 'backups', assertSafePathSegment(deviceId, 'Device ID'));
   const id = await backupId(deviceRoot);
   const backupPath = path.join(deviceRoot, id);
-  await mkdir(backupPath, { recursive: true, mode: 0o700 });
-  const entries = [];
-  for (const [index, operation] of operations.entries()) {
-    entries.push(await captureEntry(operation.destination, backupPath, index));
+  await mkdir(deviceRoot, { recursive: true, mode: 0o700 });
+  await mkdir(backupPath, { mode: 0o700 });
+  try {
+    const manifest = {
+      version: BACKUP_VERSION,
+      id,
+      device_id: deviceId,
+      created_at: new Date().toISOString(),
+      state: 'in-progress',
+      roots,
+      entries: await captureEntries(operations, backupPath),
+    };
+    await writePrivateJson(path.join(backupPath, 'manifest.json'), manifest);
+    return { backupPath, manifest };
+  } catch (error) {
+    // The projections are still untouched. An unfinished capture has no recovery value.
+    await removeProjectionPath(backupPath).catch((cleanupError) => {
+      throw new AggregateError([error, cleanupError],
+        `Backup failed: ${error.message}\nCould not remove incomplete backup: ${cleanupError.message}`, { cause: error });
+    });
+    throw error;
   }
-  const manifest = {
-    version: BACKUP_VERSION,
-    id,
-    device_id: deviceId,
-    created_at: new Date().toISOString(),
-    state: 'in-progress',
-    roots,
-    entries,
-  };
-  await writePrivateJson(path.join(backupPath, 'manifest.json'), manifest);
-  return { backupPath, manifest };
 }
 
-async function stagePath(destination) {
+async function captureEntries(operations, backupPath) {
+  const entries = [];
+  for (const [index, { destination }] of operations.entries()) {
+    entries.push(await captureEntry(destination, backupPath, index));
+  }
+  return entries;
+}
+
+async function replaceProjection(destination, stage) {
+  await ensureDir(path.dirname(destination));
   const temporary = path.join(
     path.dirname(destination),
     `.${path.basename(destination)}.skillsync-${randomUUID()}.tmp`,
   );
   if (await pathInfo(temporary)) throw new Error(`Temporary projection path already exists: ${temporary}`);
-  return temporary;
+  try {
+    await stage(temporary);
+    await removeProjectionPath(destination);
+    await rename(temporary, destination);
+  } finally {
+    await removeProjectionPath(temporary);
+  }
 }
 
 async function replaceWithCopy(source, destination, marker) {
-  await ensureDir(path.dirname(destination));
-  const temporary = await stagePath(destination);
-  try {
+  return replaceProjection(destination, async (temporary) => {
     await cp(source, temporary, { recursive: true, force: true, dereference: false, verbatimSymlinks: true });
     if (marker !== undefined) {
       const mode = await makeDirectoryWritable(temporary);
@@ -192,40 +205,17 @@ async function replaceWithCopy(source, destination, marker) {
       );
       if (mode !== null) await chmod(temporary, mode);
     }
-    await removeProjectionPath(destination);
-    await rename(temporary, destination);
-  } finally {
-    await removeProjectionPath(temporary);
-  }
-}
-
-async function replaceWithFile(source, destination, mode) {
-  await ensureDir(path.dirname(destination));
-  const temporary = await stagePath(destination);
-  try {
-    await copyFile(source, temporary);
-    await chmod(temporary, mode);
-    await removeProjectionPath(destination);
-    await rename(temporary, destination);
-  } finally {
-    await removeProjectionPath(temporary);
-  }
+  });
 }
 
 async function replaceWithSymlink(source, destination, explicitLink = null) {
-  await ensureDir(path.dirname(destination));
-  const temporary = await stagePath(destination);
-  try {
+  return replaceProjection(destination, async (temporary) => {
     const link = explicitLink || path.relative(
       await realpath(path.dirname(destination)),
       await realpath(source),
     );
     await symlink(link, temporary, 'dir');
-    await removeProjectionPath(destination);
-    await rename(temporary, destination);
-  } finally {
-    await removeProjectionPath(temporary);
-  }
+  });
 }
 
 async function applyOperation(operation) {
@@ -308,7 +298,10 @@ async function restoreBackup(backupPath, manifest, deviceId, allowedRoots) {
     }
     const stored = path.resolve(entry.stored || '');
     if (entry.type === 'file') {
-      await replaceWithFile(stored, entry.destination, entry.mode);
+      await replaceProjection(entry.destination, async (temporary) => {
+        await copyFile(stored, temporary);
+        await chmod(temporary, entry.mode);
+      });
       continue;
     }
     await replaceWithCopy(stored, entry.destination);
@@ -347,23 +340,25 @@ async function recoverInterrupted(root, allowedRoots) {
 
 async function pruneBackups(root, deviceId, activeBackupId) {
   const deviceRoot = path.join(root, 'backups', deviceId);
-  const old = (await readBackupIds(deviceRoot))
-    .filter((id) => id !== activeBackupId)
-    .sort()
-    .reverse()
-    .slice(BACKUP_LIMIT - 1);
-  for (const name of old) await removeProjectionPath(path.join(deviceRoot, name));
+  const ids = await readBackupIds(deviceRoot);
+  if (ids.length <= BACKUP_LIMIT) return;
+  let retained = 1; // Reserve the active backup for reconciliation rollback.
+  for (const id of ids.sort().reverse()) {
+    if (id === activeBackupId) continue;
+    const backup = path.join(deviceRoot, id);
+    // A crash during capture can leave a directory without a completed manifest.
+    const manifest = await readJson(path.join(backup, 'manifest.json'), null).catch((error) => {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    });
+    if (!['applied', 'recovered', 'rolled-back'].includes(manifest?.state)) continue;
+    if (retained < BACKUP_LIMIT) retained++;
+    else await removeProjectionPath(backup);
+  }
 }
 
 async function withLock(root, allowedRoots, callback) {
-  const release = await acquireDirectoryLease(root, {
-    recover: () => recoverInterrupted(root, allowedRoots),
-  });
-  try {
-    return await callback();
-  } finally {
-    await release();
-  }
+  return withDirectoryLease(root, { recover: () => recoverInterrupted(root, allowedRoots) }, callback);
 }
 
 export async function applyFilesystemPlan({
@@ -440,8 +435,7 @@ export async function applyFilesystemPlan({
   });
 }
 
-async function rollbackBackup({ vaultPath, deviceId, allowedRoots, backupId: id }) {
-  const root = await transactionRoot(vaultPath);
+async function rollbackBackup({ root, deviceId, allowedRoots, backupId: id }) {
   const backupPath = path.join(
     root,
     'backups',
@@ -453,10 +447,7 @@ async function rollbackBackup({ vaultPath, deviceId, allowedRoots, backupId: id 
   await preflightBackup(backupPath, manifest, deviceId, allowedRoots);
   // Keep what rollback replaces, which can include edits made after the apply.
   const replacedPath = await mkdtemp(path.join(backupPath, 'replaced-'));
-  const replaced = [];
-  for (const [index, entry] of manifest.entries.entries()) {
-    replaced.push(await captureEntry(entry.destination, replacedPath, index));
-  }
+  const replaced = await captureEntries(manifest.entries, replacedPath);
   const snapshotId = path.basename(replacedPath);
   await writePrivateJson(path.join(replacedPath, 'manifest.json'), {
     ...manifest, id: snapshotId, entries: replaced,
@@ -494,7 +485,7 @@ export async function rollbackFilesystemBackup({
   const allowedRoots = normalizeRoots(roots);
   const root = await transactionRoot(vaultPath);
   return withLock(root, allowedRoots, () => rollbackBackup({
-    vaultPath,
+    root,
     deviceId,
     allowedRoots,
     backupId: id,
@@ -522,7 +513,7 @@ export async function rollbackLatestFilesystemBackup({ vaultPath, deviceId, root
       }
       // Local-only backups retain roots that were device-approved when captured.
       return rollbackBackup({
-        vaultPath,
+        root,
         deviceId,
         allowedRoots: normalizeRoots([...allowedRoots, ...manifest.roots]),
         backupId: id,

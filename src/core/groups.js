@@ -1,7 +1,7 @@
-import { lstat, readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { assertSafePathSegment, ensureDir, exists, readJson, writeJson } from './fs.js';
+import { assertSafePathSegment, ensureDir, exists, pathInfo, readJson, writeJson } from './fs.js';
 import { loadRegistry } from './registry.js';
 
 const GROUPS_CONFIG_FILE = 'groups.json';
@@ -350,10 +350,7 @@ async function removeObsoletePacks(vaultPath, packs) {
       || !pack.skills.every((name) => typeof name === 'string')) continue;
 
     const pagePath = path.join(vaultPath, 'groups', `${packName}.md`);
-    const page = await lstat(pagePath).catch((error) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
+    const page = await pathInfo(pagePath);
     // Group pages have no ownership marker, so preserve anything the user changed.
     if (page?.isFile() && await readFile(pagePath, 'utf8') === packPage(pack)) {
       await unlink(pagePath);

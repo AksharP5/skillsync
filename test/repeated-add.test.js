@@ -58,13 +58,14 @@ test('repeated targeted adds preserve the registry and Git heads while real chan
   const originalHead = await head(vault);
   assert.equal(await head(remote), originalHead);
 
-  const repeated = await cli(args);
-
-  assert.match(repeated.stdout, /already identical in vault/);
-  assert.equal(await readFile(registryPath, 'utf8'), registry);
-  assert.equal(await head(vault), originalHead);
-  assert.equal(await head(remote), originalHead);
-  assert.equal((await runGit(['status', '--porcelain'], vault)).stdout, '');
+  for (const options of [['--target', 'codex'], ['-t', 'codex,codex'], ['--target', 'codex', '-t', 'codex']]) {
+    const repeated = await cli(['add', source, ...options]);
+    assert.match(repeated.stdout, /already identical in vault/);
+    assert.equal(await readFile(registryPath, 'utf8'), registry);
+    assert.equal(await head(vault), originalHead);
+    assert.equal(await head(remote), originalHead);
+    assert.equal((await runGit(['status', '--porcelain'], vault)).stdout, '');
+  }
 
   await cli(['add', source, '--target', 'claude']);
   const assignedHead = await head(vault);

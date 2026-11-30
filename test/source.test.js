@@ -56,18 +56,20 @@ test('OpenCode import follows absolute XDG config paths and ignores invalid over
   assert.equal(importSourceForAgent('codex', { XDG_CONFIG_HOME: configHome }).root, '~/.codex/skills');
 });
 
-test('detects remote skill sources and parses refs', () => {
-  assert.equal(isRemoteSkillSource('example-org/example-skill'), true);
-  assert.equal(isRemoteSkillSource('https://github.com/example-org/example-skill'), true);
-  assert.equal(isRemoteSkillSource('./local-skill'), false);
-  assert.deepEqual(splitSourceRef('example-org/example-skill#main'), {
-    source: 'example-org/example-skill',
-    ref: 'main',
-  });
-  assert.deepEqual(cloneUrlForSource('example-org/example-skill#main'), {
-    cloneUrl: 'https://github.com/example-org/example-skill.git',
-    ref: 'main',
-  });
+test('repository shorthand expands to HTTPS and explicit Git transports keep their URLs', () => {
+  for (const repository of ['team/skill', 'example-org/Demo_2.0']) {
+    for (const input of [repository, `https://github.com/${repository}`, `git@github.com:${repository}.git`]) {
+      for (const ref of [undefined, 'main', 'release/v1.2']) {
+        const source = ref ? `${input}#${ref}` : input;
+        assert.equal(isRemoteSkillSource(source), true);
+        assert.deepEqual(splitSourceRef(source), { source: input, ref });
+        assert.deepEqual(cloneUrlForSource(source), {
+          cloneUrl: input === repository ? `https://github.com/${repository}.git` : input, ref,
+        });
+      }
+    }
+    assert.equal(isRemoteSkillSource(`./${repository}`), false);
+  }
 });
 
 test('discovers skill folders and respects root SKILL.md stopping behavior', async () => {
@@ -82,16 +84,23 @@ test('discovers skill folders and respects root SKILL.md stopping behavior', asy
   assert.deepEqual(full.map((skill) => skill.relative).sort(), ['.', 'nested']);
 });
 
-test('selectDiscoveredSkills filters by requested skill names', async () => {
+test('requesting skills by folder, declared name or both selects each matching path once', async (t) => {
   const root = await tempDir();
-  const vibe = await makeSkill(root, 'example-skill', '# Vibe\n');
-  await makeSkill(root, 'other-skill', '# Other\n');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await makeSkill(root, 'alpha', '---\nname: first\n---\n');
+  await makeSkill(root, 'beta', '---\nname: second\n---\n');
   const skills = await discoverSkillFolders(root);
-
-  assert.deepEqual(selectDiscoveredSkills(skills, ['example-skill']), [
-    { name: 'example-skill', path: vibe, relative: 'example-skill' },
-  ]);
-  assert.throws(() => selectDiscoveredSkills(skills, ['missing']), /Skill not found/);
+  for (const first of [[], ['alpha'], ['first'], ['first', 'alpha']]) {
+    for (const second of [[], ['beta'], ['second'], ['second', 'beta']]) {
+      const wanted = [...first, ...second];
+      const expected = !wanted.length ? ['first', 'second']
+        : [...(first.length ? ['first'] : []), ...(second.length ? ['second'] : [])];
+      for (const names of [wanted, [...wanted].reverse(), [...wanted, ...wanted]]) {
+        assert.deepEqual(selectDiscoveredSkills(skills, names).map((skill) => skill.name), expected);
+        assert.throws(() => selectDiscoveredSkills(skills, [...names, 'absent']), /Skill not found in source: absent/);
+      }
+    }
+  }
 });
 
 test('source discovery treats a missing agent directory as empty', async (t) => {

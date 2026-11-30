@@ -5,7 +5,7 @@ import { chmod, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { assertSafePathSegment, exists, hashDirectory, readJson, writePrivateJson } from './fs.js';
-import { acquireDirectoryLease } from './lease.js';
+import { withDirectoryLease } from './lease.js';
 
 const privatePathCache = new AsyncLocalStorage();
 
@@ -125,7 +125,7 @@ export async function gitPrivatePath(repoPath, ...segments) {
   const key = JSON.stringify([path.resolve(repoPath), relativePath]);
   if (cache?.has(key)) return cache.get(key);
   const { stdout } = await git(['rev-parse', '--git-path', relativePath], repoPath);
-  const resolved = path.resolve(repoPath, stdout.trim());
+  const resolved = path.resolve(repoPath, stdout.replace(/\n$/, ''));
   cache?.set(key, resolved);
   return resolved;
 }
@@ -166,12 +166,7 @@ export async function withVaultReferences(vaultPath, operation) {
   const root = await vaultReferencesRoot(vaultPath);
   await mkdir(root, { recursive: true, mode: 0o700 });
   await chmod(root, 0o700);
-  const release = await acquireDirectoryLease(root, { label: 'references update' });
-  try {
-    return await operation();
-  } finally {
-    await release();
-  }
+  return withDirectoryLease(root, { label: 'references update' }, operation);
 }
 
 export async function cloneRepo(repo, repoPath) {
@@ -194,14 +189,12 @@ async function assertNoGitRebase(repoPath) {
   }
 }
 
-// Finishes a stopped rebase while resolveConflicts handles every conflicted path;
-// otherwise aborts it, so the branch and any autostashed changes are restored.
+// Each successful continuation can expose conflicts in the next local commit.
 async function settleRebase(repoPath, resolveConflicts, failure) {
   while (await rebaseInProgress(repoPath)) {
     const { stdout } = await git(['diff', '--name-only', '--diff-filter=U', '-z'], repoPath);
     const paths = stdout.split('\0').filter(Boolean);
     if (!paths.length || !resolveConflicts || !await resolveConflicts(paths)) {
-      await git(['rebase', '--abort'], repoPath);
       throw new Error([
         `Remote vault changes conflict with local commits${paths.length ? ` in ${paths.join(', ')}` : ''}.`,
         `Run git pull --rebase in ${repoPath}, resolve the conflicts, finish with git rebase --continue, then sync again.`,
@@ -224,7 +217,16 @@ export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}
       if (beforePull) await beforePull(previousHead.trim() || null);
       await git(['pull', '--rebase', '--autostash'], repoPath).catch(async (error) => {
         if (!await rebaseInProgress(repoPath)) throw error;
-        await settleRebase(repoPath, resolveConflicts, error);
+        try {
+          await settleRebase(repoPath, resolveConflicts, error);
+        } catch (resolutionError) {
+          // Restore the branch and autostash even if the resolver or staging itself failed.
+          await git(['rebase', '--abort'], repoPath).catch((abortError) => {
+            throw new AggregateError([resolutionError, abortError],
+              `${resolutionError.message}\nGit could not abort the rebase: ${abortError.message}`);
+          });
+          throw resolutionError;
+        }
       });
       await assertNoGitConflicts(repoPath);
       return previousHead.trim() || null;

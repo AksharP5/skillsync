@@ -147,48 +147,29 @@ test('plugin profiles are normalized and assigned per device', async () => {
   assert.equal((await loadPluginProfile(vaultPath, 'shared')).auto_adopt, true);
 });
 
-test('auto-adopting profiles use eligible plugins from assigned device inventories', () => {
-  const profile = effectivePluginProfile({
-    version: 1,
-    name: 'shared',
-    provider: 'codex',
-    auto_adopt: true,
-    plugins: ['github@openai-curated'],
-  }, {
-    assignments: [
-      { device_id: 'mac', profile: 'shared' },
-      { device_id: 'vps', profile: 'shared' },
-      { device_id: 'personal', profile: 'other' },
-    ],
-    states: [
-      {
-        device_id: 'mac',
-        installed: normalizePluginList({
-          installed: [
-            { pluginId: 'notion@openai-curated', enabled: true },
-            { pluginId: 'gmail@openai-curated', enabled: false },
-            { pluginId: 'sites@openai-bundled', enabled: true },
-          ],
-        }),
-      },
-      {
-        device_id: 'personal',
-        installed: normalizePluginList({
-          installed: [{ pluginId: 'private@custom-marketplace', enabled: true }],
-        }),
-      },
-    ],
-    deviceId: 'vps',
-    installed: normalizePluginList({
-      installed: [{ pluginId: 'vercel@openai-curated', enabled: true }],
-    }),
-  });
-
-  assert.deepEqual(profile.plugins, [
-    'github@openai-curated',
-    'notion@openai-curated',
-    'vercel@openai-curated',
-  ]);
+test('profile membership respects assignment, portability, live inventory and explicit removal', () => {
+  const flags = [false, true];
+  for (const provider of ['claude', 'codex']) {
+    for (const auto_adopt of flags) for (const selected of flags) for (const assigned of flags) {
+      for (const removed of flags) for (const enabled of flags) for (const portable of flags) {
+        const selector = 'example@custom';
+        const plugin = { selector, marketplace: 'custom', enabled, portable };
+        const profile = { name: 'shared', provider, auto_adopt, plugins: selected ? [selector] : [] };
+        const options = {
+          assignments: [{ device_id: 'local', profile: assigned ? 'shared' : 'other' }],
+          states: [{ device_id: 'local', installed: [plugin, plugin] }],
+          deviceId: 'local',
+          removed: removed ? [selector] : [],
+        };
+        for (const installed of [null, [], [plugin]]) {
+          const effective = effectivePluginProfile(profile, { ...options, installed });
+          const adopted = auto_adopt && assigned && enabled && portable && installed?.length !== 0;
+          assert.deepEqual(effective.plugins, !removed && (selected || adopted) ? [selector] : [],
+            JSON.stringify({ profile, options, installed }));
+        }
+      }
+    }
+  }
 });
 
 test('plugin sync installs only missing selections and preserves extra plugins', async () => {
@@ -285,72 +266,27 @@ test('plugin sync installs only missing selections and preserves extra plugins',
   });
 });
 
-test('plugin reports ignore package updates and product-managed inventory', async () => {
+test('plugin reports ignore package updates and product-managed inventory', async (t) => {
   const vaultPath = await tempDir();
+  t.after(() => rm(vaultPath, { recursive: true, force: true }));
   const deviceId = 'mac';
-  await savePluginProfile({
-    vaultPath,
-    name: 'shared',
-    plugins: ['github@openai-curated'],
-  });
+  const pluginId = 'github@openai-curated';
+  await savePluginProfile({ vaultPath, name: 'shared', plugins: [pluginId] });
   await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
-
-  let installed = [
-    {
-      pluginId: 'github@openai-curated',
-      version: '1.0.0',
-      enabled: true,
-      authPolicy: 'ON_INSTALL',
-    },
-    {
-      pluginId: 'sites@openai-bundled',
-      version: '1.0.0',
-      enabled: true,
-      authPolicy: 'ON_INSTALL',
-    },
-  ];
-  const runCommand = async () => ({
-    stdout: JSON.stringify({ installed }),
-    stderr: '',
-    code: 0,
+  const publish = (installed) => syncPlugins({
+    vaultPath, deviceId, commandAvailable: async () => true,
+    runCommand: async () => ({ stdout: JSON.stringify({ installed }) }),
   });
-
-  await syncPlugins({
-    vaultPath,
-    deviceId,
-    commandAvailable: async () => true,
-    runCommand,
-  });
+  await publish([{ pluginId }]);
   const first = await loadPluginState(vaultPath, deviceId);
-
-  installed = [
-    {
-      pluginId: 'github@openai-curated',
-      version: '2.0.0',
-      enabled: true,
-      authPolicy: 'ON_USE',
-    },
-    {
-      pluginId: 'sites@openai-bundled',
-      version: '2.0.0',
-      enabled: true,
-      authPolicy: 'ON_USE',
-    },
-    {
-      pluginId: 'codex-app-tools@openai-bundled',
-      version: '0.1.0',
-      enabled: true,
-      authPolicy: 'ON_INSTALL',
-    },
-  ];
-  await syncPlugins({
-    vaultPath,
-    deviceId,
-    commandAvailable: async () => true,
-    runCommand,
-  });
-
-  assert.deepEqual(await loadPluginState(vaultPath, deviceId), first);
+  for (const version of ['1.0.0', '2.1.0-beta']) {
+    for (const authPolicy of ['ON_INSTALL', 'ON_USE']) {
+      for (const bundled of [[], ['sites@openai-bundled'], ['sites@openai-primary-runtime', 'tools@openai-bundled']]) {
+        await publish([pluginId, ...bundled].map((id) => ({ pluginId: id, version, authPolicy })));
+        assert.deepEqual(await loadPluginState(vaultPath, deviceId), first);
+      }
+    }
+  }
   assert.deepEqual(first.installed, [{
     selector: 'github@openai-curated',
     name: 'github',

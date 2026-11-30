@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { addTarget, installSkill, loadLocalDevice, removeTarget } from '../src/core/device.js';
+import { addTarget, applyLinks, installSkill, loadLocalDevice, removeTarget } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -50,7 +50,8 @@ for (const action of ['remove', 'move', 'mode']) {
           () => installSkill({ ...f.options, skillName: 'second', targets: ['codex'] }),
           /Another SkillSync references update is already running/,
         );
-        await assert.rejects(() => syncVault(f.options), /Another SkillSync apply is already running/);
+        await assert.rejects(() => syncVault(f.options), /Another SkillSync references update is already running/);
+        await assert.rejects(() => applyLinks(f.options), /Another SkillSync apply is already running/);
         const pending = await loadLocalDevice(f.vaultPath, 'local');
         assert.equal(pending.desired_generation, 2);
         assert.equal(pending.applied_generation, 1);

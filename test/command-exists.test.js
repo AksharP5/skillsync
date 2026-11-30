@@ -38,25 +38,18 @@ async function fixture(t) {
 
 test('command availability matches the inherited PATH instead of login profile changes', async (t) => {
   const { bin, loginBin, evaluate } = await fixture(t);
-  await writeFile(path.join(bin, 'skillsync-inherited-fixture'), '#!/bin/sh\nprintf inherited\n', { mode: 0o755 });
-  await writeFile(path.join(loginBin, 'skillsync-login-fixture'), '#!/bin/sh\nprintf login\n', { mode: 0o755 });
-
-  const result = await evaluate(`
-    const { commandExists, run } = await import(${JSON.stringify(gitModule)});
-    const direct = await run('skillsync-inherited-fixture', []);
-    let loginError;
-    try { await run('skillsync-login-fixture', []); }
-    catch (error) { loginError = error.code; }
-    console.log(JSON.stringify({
-      inherited: await commandExists('skillsync-inherited-fixture'),
-      loginOnly: await commandExists('skillsync-login-fixture'),
-      missing: await commandExists('skillsync-missing-fixture'),
-      direct: direct.stdout,
-      loginError,
-    }));
-  `);
-
-  assert.deepEqual(result, { inherited: true, loginOnly: false, missing: false, direct: 'inherited', loginError: 'ENOENT' });
+  for (const inherited of [false, true]) for (const login of [false, true]) {
+    const name = `skillsync-path-${Number(inherited)}-${Number(login)}`;
+    if (inherited) await writeFile(path.join(bin, name), '#!/bin/sh\nprintf inherited\n', { mode: 0o755 });
+    if (login) await writeFile(path.join(loginBin, name), '#!/bin/sh\nprintf login\n', { mode: 0o755 });
+    const result = await evaluate(`
+      const { commandExists, run } = await import(${JSON.stringify(gitModule)});
+      const name = ${JSON.stringify(name)};
+      const output = await run(name, []).then(({ stdout }) => stdout, error => error.code);
+      console.log(JSON.stringify([await commandExists(name), output]));
+    `);
+    assert.deepEqual(result, [inherited, inherited ? 'inherited' : 'ENOENT']);
+  }
 });
 
 test('plugin inspection reads Codex available on the inherited PATH', async (t) => {

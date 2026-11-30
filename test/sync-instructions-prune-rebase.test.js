@@ -22,65 +22,67 @@ async function cloneVault(remote, destination) {
   await git(['config', 'core.hooksPath', '.git/hooks'], destination);
 }
 
-test('a rejected sync push restores swept profiles a remote device selects or reports', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-profile-rebase-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const remote = path.join(root, 'remote.git');
-  const vaultPath = path.join(root, 'sweeper');
-  const other = path.join(root, 'other');
-  const name = 'team';
-  const body = '# Team instructions\n';
-  const cursorBody = '---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n' + body;
-  const cursorPath = path.join('globals', 'cursor', 'team.mdc');
-  await git(['init', '--bare', '-b', 'main', remote]);
-  await cloneVault(remote, vaultPath);
-  await ensureVault(vaultPath);
-  const source = globalInstructionsVaultPath(vaultPath, name);
-  await mkdir(path.dirname(source), { recursive: true });
-  await writeFile(source, body);
-  await writeFile(globalInstructionsVaultPath(vaultPath), '# Shared\n');
-  await writeFile(globalInstructionsVaultPath(vaultPath, 'unused'), '# Unused\n');
-  await mkdir(path.join(vaultPath, path.dirname(cursorPath)), { recursive: true });
-  await writeFile(path.join(vaultPath, cursorPath), cursorBody);
-  await saveDevice(vaultPath, newDevice('sweeper'));
-  await commitAllIfChanged(vaultPath, 'seed instruction profiles');
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
-  await cloneVault(remote, other);
+for (const [selected, applied] of [['shared', 'team'], ['team', 'shared']]) {
+  test(`a rejected sync push preserves selected ${selected} and applied ${applied} profiles`, async (t) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-profile-rebase-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const remote = path.join(root, 'remote.git');
+    const vaultPath = path.join(root, 'sweeper');
+    const other = path.join(root, 'other');
+    const bodies = { team: '# Team instructions\n', shared: '# Shared\n' };
+    const body = bodies[applied];
+    const cursorBody = '---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n' + body;
+    const cursorPath = path.join('globals', 'cursor', `${applied}.mdc`);
+    await git(['init', '--bare', '-b', 'main', remote]);
+    await cloneVault(remote, vaultPath);
+    await ensureVault(vaultPath);
+    const source = globalInstructionsVaultPath(vaultPath, 'team');
+    await mkdir(path.dirname(source), { recursive: true });
+    await writeFile(source, bodies.team);
+    await writeFile(globalInstructionsVaultPath(vaultPath), bodies.shared);
+    await writeFile(globalInstructionsVaultPath(vaultPath, 'unused'), '# Unused\n');
+    await mkdir(path.join(vaultPath, path.dirname(cursorPath)), { recursive: true });
+    await writeFile(path.join(vaultPath, cursorPath), cursorBody);
+    await saveDevice(vaultPath, newDevice('sweeper'));
+    await commitAllIfChanged(vaultPath, 'seed instruction profiles');
+    await git(['push', '-u', 'origin', 'main'], vaultPath);
+    await cloneVault(remote, other);
 
-  const destination = path.join(root, 'other-config', 'AGENTS.md');
-  const cursor = path.join(root, 'other-config', 'skillsync.mdc');
-  await selectGlobalInstructionsProfile({
-    vaultPath: other, deviceId: 'other', profile: name, targetPaths: [destination, cursor],
+    const destination = path.join(root, 'other-config', 'AGENTS.md');
+    const cursor = path.join(root, 'other-config', 'skillsync.mdc');
+    await selectGlobalInstructionsProfile({
+      vaultPath: other, deviceId: 'other', profile: applied, targetPaths: [destination, cursor],
+    });
+    await git(['checkout', 'HEAD', '--', globalInstructionsVaultPath('', selected), 'globals/agents/unused.md'], other);
+    // Publish a new selection before the device applies it, keeping the old report.
+    await setGlobalInstructionsProfile({ vaultPath: other, deviceId: 'other', profile: selected });
+    await commitAllIfChanged(other, `select ${selected} and report ${applied} still applied`);
+    // Publish the other device's commit after the sweeper commits its deletion.
+    await writeFile(path.join(vaultPath, '.git', 'hooks', 'post-commit'), [
+      '#!/bin/sh',
+      'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX',
+      'exec git -C "$(pwd)/../other" push',
+      '',
+    ].join('\n'), { mode: 0o755 });
+
+    const result = await syncVault({ vaultPath, deviceId: 'sweeper' });
+
+    assert.equal(result.rebasedBeforePush, true);
+    assert.deepEqual(result.prunedInstructionProfiles, ['unused']);
+    assert.equal((await git(['show', 'main:globals/agents/team.md'], remote)).stdout, bodies.team);
+    assert.equal((await git(['show', `main:${cursorPath}`], remote)).stdout, cursorBody);
+    assert.equal((await git(['show', 'main:globals/AGENTS.md'], remote)).stdout, bodies.shared);
+    await assert.rejects(git(['cat-file', '-e', 'main:globals/agents/unused.md'], remote));
+    await git(['pull', '--ff-only'], other);
+    assert.equal(await readFile(destination, 'utf8'), body);
+    assert.equal(await readFile(cursor, 'utf8'), cursorBody);
+
+    const followUp = await syncVault({ vaultPath, deviceId: 'sweeper' });
+    assert.equal(followUp.committed, false);
+    const journal = await gitPrivatePath(vaultPath, 'swept-instruction-profiles.json');
+    await assert.rejects(readFile(journal), { code: 'ENOENT' });
   });
-  await git(['checkout', 'HEAD', '--', 'globals/AGENTS.md', 'globals/agents/unused.md'], other);
-  // Publish a new selection before the device applies it, keeping the old report.
-  await setGlobalInstructionsProfile({ vaultPath: other, deviceId: 'other', profile: 'shared' });
-  await commitAllIfChanged(other, 'select shared and report team still applied');
-  // Publish the other device's commit after the sweeper commits its deletion.
-  await writeFile(path.join(vaultPath, '.git', 'hooks', 'post-commit'), [
-    '#!/bin/sh',
-    'unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX',
-    'exec git -C "$(pwd)/../other" push',
-    '',
-  ].join('\n'), { mode: 0o755 });
-
-  const result = await syncVault({ vaultPath, deviceId: 'sweeper' });
-
-  assert.equal(result.rebasedBeforePush, true);
-  assert.deepEqual(result.prunedInstructionProfiles, ['unused']);
-  assert.equal((await git(['show', 'main:globals/agents/team.md'], remote)).stdout, body);
-  assert.equal((await git(['show', 'main:globals/cursor/team.mdc'], remote)).stdout, cursorBody);
-  assert.equal((await git(['show', 'main:globals/AGENTS.md'], remote)).stdout, '# Shared\n');
-  await assert.rejects(git(['cat-file', '-e', 'main:globals/agents/unused.md'], remote));
-  await git(['pull', '--ff-only'], other);
-  assert.equal(await readFile(destination, 'utf8'), body);
-  assert.equal(await readFile(cursor, 'utf8'), cursorBody);
-
-  const followUp = await syncVault({ vaultPath, deviceId: 'sweeper' });
-  assert.equal(followUp.committed, false);
-  const journal = await gitPrivatePath(vaultPath, 'swept-instruction-profiles.json');
-  await assert.rejects(readFile(journal), { code: 'ENOENT' });
-});
+}
 
 test('sync cannot publish a new assignment whose instructions profile was already removed upstream', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-profile-deleted-upstream-'));
