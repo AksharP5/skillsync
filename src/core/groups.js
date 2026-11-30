@@ -1,7 +1,7 @@
 import { readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { assertSafePathSegment, ensureDir, exists, pathInfo, readJson, writeJson } from './fs.js';
+import { assertSafePathSegment, ensureDir, exists, pathInfo, readJson, writeAtomic } from './fs.js';
 import { loadRegistry } from './registry.js';
 
 const GROUPS_CONFIG_FILE = 'groups.json';
@@ -306,6 +306,7 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
   return {
     readme,
     groups: `${groups.join('\n')}\n`,
+    generatedAt: now,
     packPages: Object.fromEntries(Object.values(packs).map((pack) => [pack.name, packPage(pack)])),
     packJson: Object.fromEntries(Object.values(packs).map((pack) => [pack.name, {
       name: pack.name,
@@ -320,15 +321,44 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
 }
 
 async function writeGroupFiles(vaultPath, docs, packs) {
-  await writeFile(path.join(vaultPath, 'README.md'), docs.readme);
-  await writeFile(path.join(vaultPath, 'GROUPS.md'), docs.groups);
+  await writeGeneratedFile(path.join(vaultPath, 'README.md'), docs.readme);
+  await writeGeneratedFile(path.join(vaultPath, 'GROUPS.md'), docs.groups, {
+    marker: '\nLast generated: ', generatedAt: docs.generatedAt,
+  });
   await ensureDir(path.join(vaultPath, 'packs'));
   await ensureDir(path.join(vaultPath, 'groups'));
   for (const packName of Object.keys(packs)) {
-    await writeJson(path.join(vaultPath, 'packs', `${packName}.json`), docs.packJson[packName]);
-    await writeFile(path.join(vaultPath, 'groups', `${packName}.md`), docs.packPages[packName]);
+    const json = `${JSON.stringify(docs.packJson[packName], null, 2)}\n`;
+    await writeGeneratedFile(path.join(vaultPath, 'packs', `${packName}.json`), json, {
+      write: writeAtomic, marker: '\n  "generated_at": "', generatedAt: docs.generatedAt,
+    });
+    await writeGeneratedFile(path.join(vaultPath, 'groups', `${packName}.md`), docs.packPages[packName]);
   }
   await removeObsoletePacks(vaultPath, packs);
+}
+
+async function writeGeneratedFile(filePath, text, { write = writeFile, marker, generatedAt } = {}) {
+  const contents = Buffer.from(text);
+  const info = await pathInfo(filePath);
+  // A same-format timestamp has the same length. Avoid reading larger or non-regular files.
+  if (info?.isFile() && info.size === contents.length) {
+    const previous = await readFile(filePath).catch((error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    if (previous?.equals(contents) || (previous && marker && sameDatedContent(previous, contents, marker, generatedAt))) return;
+  }
+  await write(filePath, contents);
+}
+
+function sameDatedContent(previous, contents, marker, generatedAt) {
+  const start = contents.indexOf(marker) + Buffer.byteLength(marker);
+  const end = start + generatedAt.length;
+  if (!previous.subarray(0, start).equals(contents.subarray(0, start))
+    || !previous.subarray(end).equals(contents.subarray(end))) return false;
+  const date = previous.subarray(start, end).toString('utf8');
+  const time = Date.parse(date);
+  return Number.isFinite(time) && time <= Date.parse(generatedAt) && new Date(time).toISOString() === date;
 }
 
 async function removeObsoletePacks(vaultPath, packs) {
