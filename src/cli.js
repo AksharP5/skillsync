@@ -2299,7 +2299,7 @@ async function skillsScreen(config) {
   let targets = [];
   if (toInstall.length) {
     const currentDevice = await loadLocalDevice(config.repoPath, config.deviceId);
-    targets = await chooseTargetsForDevice(currentDevice, 'Install where?');
+    targets = await chooseTargetsForDevice(currentDevice, { message: 'Install where?' });
     if (!targets.length) return;
   }
 
@@ -2609,35 +2609,42 @@ async function matrixScreen(config) {
   if (action === 'edit') await devicesScreen(config);
 }
 
-function deviceTargetChoices(device, selected = []) {
-  const selectedTargets = new Set(selected);
+async function chooseTargetsForDevice(device, {
+  message = `Install where on ${device.display_name}?`,
+  currentTargets,
+} = {}) {
+  const editing = currentTargets !== undefined;
   const targetNames = Object.keys(device.targets || {}).sort();
-  return [
+  const selected = new Set(currentTargets ?? (targetNames.length ? targetNames : ['global']));
+  const choices = [
     {
       name: 'global: device-level assignment without an agent projection',
       value: 'global',
-      checked: selectedTargets.has('global'),
+      checked: selected.has('global'),
     },
     ...targetNames.map((name) => ({
       name: device.targets[name].path
         ? `${name}: ${device.targets[name].path}`
         : name,
       value: name,
-      checked: selectedTargets.has(name),
+      checked: selected.has(name),
     })),
   ];
-}
-
-async function chooseTargetsForDevice(device, message = `Install where on ${device.display_name}?`) {
-  const targetNames = Object.keys(device.targets || {});
-  const choices = deviceTargetChoices(device, targetNames.length ? targetNames : ['global']);
   return promptMenu('checkbox', {
     message,
     pageSize: promptPageSize(choices.length, { min: 6, max: 18 }),
     choices,
-    required: true,
-    instructions: 'Space toggles destinations. Enter confirms. Esc cancels.',
-  }, []);
+    ...(editing ? {} : { required: true }),
+    instructions: editing
+      ? 'Space toggles destinations. Enter applies. Clear all to uninstall.'
+      : 'Space toggles destinations. Enter confirms. Esc cancels.',
+  }, editing ? null : []);
+}
+
+function replaceSkillDestinations({ targets, ...assignment }) {
+  return targets.length
+    ? setSkillTargets({ ...assignment, targets })
+    : uninstallSkillAndPrune(assignment);
 }
 
 function matrixDeviceChoice(device, skillName) {
@@ -2721,21 +2728,8 @@ async function applyMatrixDraft({ config, changes }) {
       }
     }
   }
-  for (const change of changes) {
-    if (change.after.length) {
-      await setSkillTargets({
-        vaultPath: config.repoPath,
-        deviceId: change.deviceId,
-        skillName: change.skillName,
-        targets: change.after,
-      });
-    } else {
-      await uninstallSkillAndPrune({
-        vaultPath: config.repoPath,
-        deviceId: change.deviceId,
-        skillName: change.skillName,
-      });
-    }
+  for (const { deviceId, skillName, after: targets } of changes) {
+    await replaceSkillDestinations({ vaultPath: config.repoPath, deviceId, skillName, targets });
   }
   return publishLocalChanges(config);
 }
@@ -2929,28 +2923,12 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
     }),
   });
   if (!skillName) return;
-  const currentTargets = skillAssignmentTargets(device, skillName);
-  const targets = await promptMenu('checkbox', {
+  const targets = await chooseTargetsForDevice(device, {
     message: `${skillName} destinations on ${device.display_name}`,
-    pageSize: promptPageSize(Object.keys(device.targets || {}).length + 1, { min: 6, max: 18 }),
-    choices: deviceTargetChoices(device, currentTargets),
-    instructions: 'Space toggles destinations. Enter applies. Clear all to uninstall.',
-  }, null);
+    currentTargets: skillAssignmentTargets(device, skillName),
+  });
   if (targets === null) return;
-  if (targets.length) {
-    await setSkillTargets({
-      vaultPath: config.repoPath,
-      deviceId,
-      skillName,
-      targets,
-    });
-  } else {
-    await uninstallSkillAndPrune({
-      vaultPath: config.repoPath,
-      deviceId,
-      skillName,
-    });
-  }
+  await replaceSkillDestinations({ vaultPath: config.repoPath, deviceId, skillName, targets });
   const syncResult = await publishLocalChanges(config);
   console.log(`\nUpdated ${skillName} on ${device.display_name}.${deviceId === config.deviceId ? '' : ' It will apply on the next sync.'}${syncResult.prunedSkills?.length ? ` Deleted from vault: ${syncResult.prunedSkills.join(', ')}.` : ''}\n`);
 }
