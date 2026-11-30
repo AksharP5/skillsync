@@ -108,6 +108,48 @@ test('pack commands can use option-shaped names after the end-of-options marker'
   }
 });
 
+test('single-skill commands keep literal names separate from options and deletion confirmation', async (t) => {
+  const home = await tempDir(t);
+  const vault = path.join(home, 'vault');
+  const target = path.join(home, 'codex');
+  const device = { vaultPath: vault, deviceId: 'test-device' };
+  await writeConfig(home, vault);
+  await addTarget({ ...device, name: 'codex', targetPath: target, autoImport: false });
+  const names = ['--help', '-h', '--global', '--device', '-t', '--yes', '-y', '--'];
+  for (const name of names) await makeSkill(path.join(vault, 'skills'), name);
+  await rebuildRegistry(vault);
+
+  const help = (await runCli(home, ['help'])).stdout;
+  for (const [command, option] of [['install', '--global'], ['uninstall', '--global'], ['delete', '--yes']]) {
+    assert.equal((await runCli(home, [command, '--help', '--', '--help'])).stdout, help);
+    await assert.rejects(runCli(home, [command, '--', '--help', option]), /Unexpected argument/);
+  }
+
+  for (const name of names) {
+    await runCli(home, ['install', '--target', 'codex', '--', name]);
+    const installed = await loadDevice(vault, device.deviceId);
+    assert.deepEqual(installed.installed[name], ['codex']);
+    assert.ok(!installed.global_installed.includes(name));
+    assert.equal(await readFile(path.join(target, name, 'SKILL.md'), 'utf8'), '# Skill\n');
+
+    if (name === '--global') await runCli(home, ['install', '--global', '--', name]);
+    await runCli(home, ['uninstall', '-t', 'codex', '--', name]);
+    const uninstalled = await loadDevice(vault, device.deviceId);
+    assert.ok(!Object.hasOwn(uninstalled.installed, name));
+    assert.equal(uninstalled.global_installed.includes(name), name === '--global');
+    await assert.rejects(lstat(path.join(target, name)), { code: 'ENOENT' });
+
+    const folder = path.join(vault, 'skills', name);
+    if (['--yes', '-y'].includes(name)) {
+      await assert.rejects(runCli(home, ['delete', '--', name]), /Refusing to delete without --yes/);
+      assert.equal(await readFile(path.join(folder, 'SKILL.md'), 'utf8'), '# Skill\n');
+    }
+    const confirmation = name === '-y' ? '-y' : '--yes';
+    assert.equal((await runCli(home, ['delete', confirmation, '--', name])).stdout, `Deleted ${name} from the vault.\n`);
+    await assert.rejects(lstat(folder), { code: 'ENOENT' });
+  }
+});
+
 test('group generation rejects malformed config before committing or deleting packs', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, 'vault');

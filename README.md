@@ -343,6 +343,12 @@ Use `--global` to record a device-level install without projecting the skill int
 skillsync install my-skill --global
 ```
 
+If the skill name starts with a dash, put any options first and the name after `--`.
+
+```bash
+skillsync install --target codex -- --demo
+```
+
 Import skills already in a supported agent folder:
 
 ```bash
@@ -514,6 +520,13 @@ Delete it from the vault and every device:
 
 ```bash
 skillsync delete my-skill
+```
+
+For names starting with a dash, put options before `--`.
+
+```bash
+skillsync uninstall --target codex -- --demo
+skillsync delete --yes -- --demo
 ```
 
 After confirmation, deletion pulls the vault before removing the skill and its assignments, including assignments pushed by other devices since this checkout last synced. If the pull fails, deletion stops before removing the skill or changing assignments. If the vault has no folder, registry entry, or device assignment for the name, deletion fails with `Skill not found in vault` and commits and pushes nothing. A skill whose folder is already gone still deletes, clearing its assignments on every device. Deleting one skill preserves other skills' target and global assignments, including assignments in legacy device manifests.
