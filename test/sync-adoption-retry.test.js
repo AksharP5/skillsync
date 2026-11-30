@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { addTarget, loadLocalDevice, managedProjections, scanTargets } from '../src/core/device.js';
+import { addTarget, installSkills, loadLocalDevice, managedProjections, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -72,36 +72,54 @@ for (const mode of ['copy', 'symlink']) {
   });
 }
 
-test('cleanup uses the staged inventory to protect newly detected skills and prune newly absent skills', async (t) => {
+test('cleanup uses the current local scan and keeps every other device reference', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-staged-cleanup-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local', pushChanges: false };
-  const targetPath = path.join(root, 'target');
-  await makeSkill(path.join(options.vaultPath, 'skills', 'kept'), '# Canonical kept\n');
-  await makeSkill(path.join(options.vaultPath, 'skills', 'absent'), '# Canonical absent\n');
-  await rebuildRegistry(options.vaultPath);
-  await makeSkill(path.join(targetPath, 'absent'));
-  await addTarget({ ...options, name: 'codex', targetPath, autoImport: false });
+  const vaultPath = path.join(root, 'vault');
+  const options = { vaultPath, deviceId: 'local', pushChanges: false };
+  const remote = { vaultPath, deviceId: 'other' };
+  const target = path.join(root, 'target');
+  const otherTarget = path.join(root, 'other-target');
+  const cases = [];
+  for (const before of [false, true]) {
+    for (const now of [false, true]) {
+      for (const reference of ['none', 'detected', 'assigned', 'both', 'global']) {
+        const name = `${before ? 'seen' : 'new'}-${now ? 'present' : 'absent'}-${reference}`;
+        cases.push({ name, before, now, reference });
+        await makeSkill(path.join(vaultPath, 'skills', name), `# Canonical ${name}\n`);
+        if (before) await makeSkill(path.join(target, name), `# Standalone ${name}\n`);
+        if (reference === 'detected' || reference === 'both') await makeSkill(path.join(otherTarget, name));
+      }
+    }
+  }
+  await rebuildRegistry(vaultPath);
+  await addTarget({ ...options, name: 'codex', targetPath: target, autoImport: false });
+  await addTarget({ ...remote, name: 'codex', targetPath: otherTarget, autoImport: false });
+  const names = entries => entries.map(({ name }) => name).sort();
+  await installSkills({ ...remote, targets: ['codex'], skillNames: names(cases.filter(c => ['assigned', 'both'].includes(c.reference))) });
+  await installSkills({ ...remote, targets: ['global'], skillNames: names(cases.filter(c => c.reference === 'global')) });
+  await scanTargets(remote);
   await scanTargets(options);
-  await rm(path.join(targetPath, 'absent'), { recursive: true });
-  await makeSkill(path.join(targetPath, 'kept'), '# Newly detected standalone\n');
-  await setVaultPolicy({ vaultPath: options.vaultPath, name: 'delete_unassigned_skills', enabled: true });
-
+  for (const { name, before, now } of cases) {
+    if (!before && now) await makeSkill(path.join(target, name), `# Standalone ${name}\n`);
+    if (before && !now) await rm(path.join(target, name), { recursive: true });
+  }
+  await setVaultPolicy({ vaultPath, name: 'delete_unassigned_skills', enabled: true });
   const first = await syncVault(options);
-
-  assert.deepEqual(first.prunedSkills, ['absent']);
-  await assert.rejects(() => lstat(path.join(options.vaultPath, 'skills', 'absent')), { code: 'ENOENT' });
-  assert.equal(await readFile(path.join(options.vaultPath, 'skills', 'kept', 'SKILL.md'), 'utf8'), '# Canonical kept\n');
-  assert.equal(await readFile(path.join(targetPath, 'kept', 'SKILL.md'), 'utf8'), '# Newly detected standalone\n');
-  const reported = await loadLocalDevice(options.vaultPath, 'local');
-  assert.deepEqual(reported.detected.codex.map(({ name }) => name), ['kept']);
+  assert.deepEqual(first.prunedSkills, names(cases.filter(c => !c.now && c.reference === 'none')));
+  for (const { name, now, reference } of cases) {
+    const canonical = path.join(vaultPath, 'skills', name, 'SKILL.md');
+    if (now || reference !== 'none') assert.equal(await readFile(canonical, 'utf8'), `# Canonical ${name}\n`);
+    else await assert.rejects(lstat(canonical), { code: 'ENOENT' });
+    if (now) assert.equal(await readFile(path.join(target, name, 'SKILL.md'), 'utf8'), `# Standalone ${name}\n`);
+  }
+  const reported = await loadLocalDevice(vaultPath, 'local');
+  assert.deepEqual(names(reported.detected.codex), names(cases.filter(c => c.now)));
   assert.deepEqual(reported.installed, {});
 
-  await rm(path.join(targetPath, 'kept'), { recursive: true });
+  await rm(target, { recursive: true });
   const second = await syncVault(options);
-  assert.deepEqual(second.prunedSkills, ['kept']);
-  await assert.rejects(() => lstat(path.join(options.vaultPath, 'skills', 'kept')), { code: 'ENOENT' });
-
+  assert.deepEqual(second.prunedSkills, names(cases.filter(c => c.now && c.reference === 'none')));
   const reportPath = path.join(options.vaultPath, 'state', 'local.json');
   const baselinePath = path.join(options.vaultPath, '.skillsync-local', 'devices', 'local.json');
   const unchanged = await Promise.all([reportPath, baselinePath].map((file) => readFile(file, 'utf8')));

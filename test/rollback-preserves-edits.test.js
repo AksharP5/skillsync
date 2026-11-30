@@ -1,26 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
 
-test('rollback keeps a copy of edits made after the apply', async (t) => {
+test('rollback preserves post-apply edits regardless of which kind of entry replaces the projection', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-rollback-edits-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const target = path.join(root, 'target');
   const source = path.join(root, 'source');
-  const destination = path.join(target, 'demo');
-  await mkdir(source, { recursive: true });
-  await mkdir(target);
-  await writeFile(path.join(source, 'SKILL.md'), '# Demo\n');
+  await mkdir(source);
+  await writeFile(path.join(source, 'SKILL.md'), '# Vault');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local', roots: [target] };
-  await applyFilesystemPlan({ ...options, operations: [{ type: 'copy', source, destination }] });
-  await writeFile(path.join(destination, 'notes.md'), 'Edited after the apply\n');
+  const kinds = ['file', 'directory', 'symlink', 'missing'];
+  const operations = kinds.map(kind => ({ type: 'copy', source, destination: path.join(target, kind) }));
+  await applyFilesystemPlan({ ...options, operations });
 
-  const result = await rollbackLatestFilesystemBackup(options);
+  for (const { destination } of operations) {
+    const kind = path.basename(destination);
+    if (kind !== 'directory') await rm(destination, { recursive: true });
+    if (kind === 'directory') await writeFile(path.join(destination, 'notes.md'), 'Edited directory');
+    if (kind === 'file') await writeFile(destination, Buffer.from([0, 255]));
+    if (kind === 'symlink') await symlink('../my-local-edit', destination);
+  }
 
-  await assert.rejects(readFile(path.join(destination, 'SKILL.md')), { code: 'ENOENT' });
-  assert.equal(await readFile(path.join(result.replacedPath, 'entries', '0', 'notes.md'), 'utf8'), 'Edited after the apply\n');
+  const { replacedPath } = await rollbackLatestFilesystemBackup(options);
+  const { entries } = JSON.parse(await readFile(path.join(replacedPath, 'manifest.json'), 'utf8'));
+  assert.deepEqual(entries.map(entry => entry.type), kinds);
+  for (const entry of entries) {
+    await assert.rejects(readlink(entry.destination), { code: 'ENOENT' });
+    if (entry.type === 'directory') assert.equal(await readFile(path.join(entry.stored, 'notes.md'), 'utf8'), 'Edited directory');
+    if (entry.type === 'file') assert.deepEqual(await readFile(entry.stored), Buffer.from([0, 255]));
+    if (entry.type === 'symlink') assert.equal(entry.link, '../my-local-edit');
+  }
 });

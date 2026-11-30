@@ -1,0 +1,78 @@
+# SkillSync invariants
+
+The checks below call the production implementation. The proofs assume ordinary successful filesystem operations except at the explicitly injected failure points. They cover cooperating SkillSync processes on one checkout. External edits, abrupt power loss and differences between filesystems require separate evidence.
+
+## Assignment changes
+
+For a single skill, let `B` be its current set of destinations. Local targets and the global assignment are distinct elements. For an explicit, nonempty request `R`, installation yields `B ∪ R`, replacement yields `R`, and removal yields `B ∖ R`. With an empty request, installation and replacement select all configured local targets. Removal clears every destination.
+
+The representation splits the set into a list of local targets and one global membership bit. Normalization removes duplicates and converts the legacy global spelling to that bit. Installation takes the union of the two local lists and the disjunction of the global bits. Replacement takes the requested list and bit. Removal takes the local difference and clears the global bit exactly when requested. These operations establish the formulas separately for each destination, so the result holds for any finite number of targets. This argument assumes a valid normalized device and one successful write under the references lease.
+
+[The persisted-state test](../test/assignment-properties.test.js) runs all 192 combinations of prior state, request and operation for two local targets and the global assignment. It also checks the generation, the unrelated skill and the matrix diff after reading the manifest back.
+
+## Registry publication
+
+Before serialization, two imports of different skills could both read the same registry, create both folders and each write a snapshot containing only its own addition. Both returned success. Now the references lease covers comparison, import, registry publication and rollback. Assuming cooperating importers, the next successful import reads the preceding winner's registry. Induction over those successful imports therefore preserves the union of their skill names. Contending callers can retry a busy result. A caller which supplies its own full registry snapshot still owns its freshness.
+
+On first use, publishing a complete temporary file with an exclusive hard link gives initialization a single decision point. A successful link publishes the default. An existing valid destination wins. Filesystems without hard links use a lease and recheck the destination before writing. This prevents an earlier missing-file observation from overwriting a later import or policy update. The tests force that interleaving and start independent processes against an empty vault. [Registry publication and first reads](../test/registry-concurrency.test.js)
+
+## Backup retention
+
+For supported fixed-width UTC timestamps, the next backup timestamp is the maximum of the current time and one millisecond beyond every recognized previous timestamp. It therefore sorts after every recognized previous timestamp, even when the clock moves backward. Exhausting the supported year range fails before creating a backup.
+
+Let a completed backup be one whose manifest has state `applied`, `recovered` or `rolled-back`. Reserve one slot for the active backup. After examining the first *k* other completed backups in descending ID order, the algorithm retains exactly the first `min(k, 9)` of them. The base case retains none. Each next completed backup takes an available slot or is pruned. Each unfinished capture leaves the count unchanged. This proves retention of the active backup and the nine newest other completed histories when pruning succeeds. Rollback eligibility still requires `applied`.
+
+Previously, eleven failed captures could consume all the historical slots. A successful apply then pruned the earlier good snapshot. The regression checks restorability by rolling back twice and reading both versions. A separate test interrupts a twelve-operation plan after each operation and compares the restored directory tree, bytes, permissions and link text. [Capture failures](../test/transaction-backup-retention.test.js) · [Clock changes](../test/transaction-backup-order.test.js) · [Interrupted plans](../test/transaction-roundtrip.test.js)
+
+## Directory hash framing
+
+Consider a sorted sequence of regular files with distinct UTF-8 relative paths containing no NUL. Under the current format, a decoder can read a NUL-terminated path, an optional NUL-terminated executable mask if that format is selected, and a decimal byte count terminated by NUL. It then consumes exactly that many content bytes and one terminator. This recovers the first record and the start of the next record. Induction over the remaining records proves unique decoding for any finite such sequence. The argument concerns framing before SHA-256. Empty directories, ignored entries and filesystem names that cannot round-trip through UTF-8 fall outside this representation.
+
+The old format omitted the byte count. For example, one file named `a` with contents `x\0b\0y` and two files named `a` and `b` containing `x` and `y` respectively yield identical legacy input bytes. Existing unchanged registry entries can retain that hash for compatibility. [Counterexample family](../test/directory-hash-framing.test.js)
+
+## Selecting source folders
+
+For a discovered skill `s`, define `aliases(s)` as its declared name and folder basename. For a nonempty request set `W`, selection emits each input record whose aliases intersect `W`, in discovery order. After any prefix of the input, the matched-name set contains exactly the aliases of emitted records. Initially it is empty. Each selected record adds both aliases, and each skipped record leaves it unchanged. The final missing-name pass therefore reports exactly the requested names absent from every discovered skill, preserving the original error order and duplicates. An empty request returns the discovery list.
+
+The same argument bounds work to one discovery pass and one request pass, assuming constant-time set operations. Previously each requested folder alias could trigger another scan through all selected records. [Selection by folder and declared name](../test/source.test.js)
+
+## Plugin profiles
+
+For one selector under a valid profile, membership requires that the selector has not been removed and either it was stored in the profile or auto-adoption found an enabled, portable installation on an assigned device. An available inspection on the local device supersedes its saved report. An empty live inventory therefore differs from an unavailable inspection.
+
+The initial set contains the stored selectors. By induction over assignments and their installed entries, each eligible entry adds precisely its selector. All other entries leave the set unchanged. The final removal loop subtracts exactly its input set. Normalization sorts and deduplicates without changing membership. This proves the rule for any finite inventory under the provider's portability rules. Marketplace source selection and the behavior of external provider CLIs fall outside that argument. [Profile membership and provider integration tests](../test/plugins.test.js)
+
+## Git recovery
+
+A rebase started by sync must leave the user on the original branch if conflict resolution fails and Git can abort. The previous implementation aborted when the resolver declined a conflict but left HEAD detached when it threw. Both cases now use Git's abort operation. The test verifies the exact branch, commit, index, conflicted file and unrelated autostashed local edit in an actual checkout. A separate test starts a rebase outside SkillSync and checks that sync preserves its staged resolution. [Sync-started rebase](../test/git.test.js) · [User-started rebase](../test/provider-regressions.test.js)
+
+## Historical coverage
+
+The following regression families have executable properties with explicit domains. Each row names what varies and what a user should observe.
+
+| Historical fixes | Domain checked | Observable result |
+| --- | --- | --- |
+| #125, #107 | Pull or rejected push and rebase, copy or symlink, three ignore configurations | Remote deletion removes the managed projection and preserves ignored local contents. [Real Git remotes](../test/remote-deletion.test.js) |
+| #26, #208 | Two local detection bits and five remote reference states | Cleanup removes the skill only when the current inventory and assignments permit it. [Adoption and cleanup](../test/sync-adoption-retry.test.js) |
+| #238, #235, #241 | Changed or unchanged deployment, reconciliation success or failure, competing assignment or inventory publication | The report names the deployed generation. Rollback cannot overwrite a newer apply. [Generation](../test/applied-generation.test.js), [apply overlap](../test/sync-rollback-overlap.test.js), [publication races](../test/cleanup-reference-concurrency.test.js) |
+| #155, #137 | Plain vault and multiple Git layouts, failures at backup and state writes, old or replaced directories on retry | Recovery preserves the original contents or leaves them available for a retry. [Vault deletion](../test/vault-delete-recovery.test.js), [remote deletion](../test/remote-deletion.test.js) |
+| #115, #197 | Projection mode, scan and target aliases, duplicate paths and legacy baselines | All local paths are remembered and only newly eligible personal skills are adopted. [Auto-adoption](../test/auto-adoption.test.js) |
+| #268 | Both lock formats, live and earlier process identities, Linux boot and process start identifiers when available | Live owners retain the lease. Stale owners can be replaced. [Lease ownership](../test/lease-stale-owner.test.js) |
+| #274, #273 | Relative and absolute symlink chains up to depth four, pairs of target modes and root relationships | Saving keeps links intact. Rejected target changes preserve the previous configuration. [Config links](../test/config-symlink.test.js), [target planning](../test/core.test.js) |
+| #226, #250 | Binary partitions with embedded NUL bytes, executable and content-only hashing | Previously ambiguous regular-file boundaries produce distinct framed inputs. An unchanged legacy registry entry keeps its old hash. [Framing](../test/directory-hash-framing.test.js), [compatibility](../test/registry-legacy-compat.test.js) |
+| #179, #181, #204, 72e78e6 | All 64 availability and selection pairs over three skills, malformed config field types, duplicate names | Pack files and relative links match the intersection. Invalid input preserves existing documents. Listing leaves the vault unchanged. [Group generation](../test/groups.test.js), [listing](../test/pack-list.test.js) |
+| #248, #255, #259, #261 | Missing operands, repeated option spellings, destination subsets, implicit and explicit subcommands | Invalid commands preserve the vault. Equivalent valid spellings produce the same assignments. [Argument validation](../test/cli-arguments.test.js), [real CLI](../test/cli.test.js) |
+| #213, #262, #263, e8d004a | Timer boundaries, combinations of Git and GitHub CLI availability and authentication, repository spellings | Invalid timers, missing prerequisites and public repositories are rejected. [CLI](../test/cli.test.js) |
+| #48, #157 | Zero through twenty transient or permanent launchd failures, all ordered pairs of five PATH entry kinds | Retry only while launchd is busy. Select the first runnable executable. [Service behavior](../test/service.test.js) |
+| fafb3f5, bbbcee1, 8614ffa | Existing or owned vault or cancelled setup, detected and managed skill counts, first idle daemon tick | Setup follows the selected path, counts reflect distinct skills, and both Git heads stay unchanged on idle restart. [CLI](../test/cli.test.js) |
+| #177, #194, #64 | Inherited and login-only executable locations, equivalent add requests, combinations of provider package versions, authentication policy and bundled plugins | Tool detection follows the inherited environment. Repeated adds leave Git history intact. Provider-only metadata changes preserve the durable report. [Executable lookup](../test/command-exists.test.js), [repeated adds](../test/repeated-add.test.js), [plugins](../test/plugins.test.js) |
+| #195 | Every single byte split of a string containing one-, two-, three- and four-byte UTF-8 characters, with two exit statuses | Captured stdout and stderr preserve the original bytes as text on success and failure. [Child processes](../test/subprocess-utf8.test.js) |
+
+The first-parent history ending at `45c4166` contains 133 commits with a `fix` subject. A single commit can address several bugs. To find the test files changed by each original fix, including commits that changed none, run the following command from a clone with that history.
+
+```sh
+git log 45c4166 --first-parent --grep='^fix' --format='%h %s' --name-only |
+  awk '/^[0-9a-f]+ / {print "\n" $0} /^test\/.*\.test\.js$/ {print "  " $0}'
+```
+
+The original diff identifies the failing examples. Many remain specific to one fixture or process schedule. For instance, the Linux service path escaping checks use specific percent and dollar strings. The two-clone cleanup race tests exercise particular orders of events. The eight CI jobs exercise the supported Node and operating system combinations. Power loss during storage writes and arbitrary schedules between Git, other processes and the filesystem remain outside these proofs.

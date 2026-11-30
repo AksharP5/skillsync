@@ -104,11 +104,15 @@ export async function discoverSkillFolders(root, { fullDepth = false, skipVendor
 export function selectDiscoveredSkills(skills, wantedNames = []) {
   if (!wantedNames.length) return skills;
   const wanted = new Set(wantedNames);
-  const selected = skills.filter((skill) => wanted.has(skill.name) || wanted.has(path.basename(skill.path)));
-  const selectedNames = new Set(selected.map((skill) => skill.name));
-  const missing = wantedNames.filter((name) => !selectedNames.has(name) && !selected.some((skill) => path.basename(skill.path) === name));
-  if (missing.length) {
-    throw new Error(`Skill not found in source: ${missing.join(', ')}`);
-  }
+  const matched = new Set();
+  const selected = skills.filter((skill) => {
+    const folder = path.basename(skill.path);
+    if (!wanted.has(skill.name) && !wanted.has(folder)) return false;
+    matched.add(skill.name);
+    matched.add(folder);
+    return true;
+  });
+  const missing = wantedNames.filter((name) => !matched.has(name));
+  if (missing.length) throw new Error(`Skill not found in source: ${missing.join(', ')}`);
   return selected;
 }

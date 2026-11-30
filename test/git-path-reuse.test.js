@@ -68,3 +68,16 @@ test('private path reuse keeps linked worktree metadata separate', async (t) => 
     }
   });
 });
+
+test('private Git paths preserve every character of the requested filename', async (t) => {
+  const vault = await mkdtemp(path.join(tmpdir(), 'skillsync-private-names-'));
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  await git(['init', '--quiet', vault]);
+  const parent = path.join(vault, '.git', 'skillsync');
+  await withGitPrivatePathCache(async () => {
+    for (const prefix of ['', ' ']) for (const suffix of ['', ' ', '\t', '\n']) {
+      const name = `${prefix}café${suffix}`;
+      assert.equal(await gitPrivatePath(vault, name), path.join(parent, name));
+    }
+  });
+});

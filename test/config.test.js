@@ -37,9 +37,10 @@ test('malformed configuration values fail instead of selecting the default vault
   const configPath = path.join(root, 'config.json');
   for (const config of [
     null, false, [], 'vault', 1,
-    { repoPath: null }, { repoPath: false }, { repoPath: '' }, { repoPath: 42 },
-    { deviceId: false }, { deviceId: '' }, { deviceId: ['laptop'] },
-    { repo: false }, { repo: {} },
+    ...['repo', 'repoPath', 'deviceId'].flatMap((field) =>
+      ['', '   ', 0, 42, false, true, [], ['laptop'], {}, null]
+        .filter((value) => field !== 'repo' || value !== null)
+        .map((value) => ({ [field]: value }))),
   ]) {
     await writeFile(configPath, JSON.stringify(config));
     await assert.rejects(() => loadConfig(configPath), (error) => {

@@ -17,22 +17,31 @@ async function createVault(t, packs) {
   return vaultPath;
 }
 
-test('generation removes packs deleted from config or left without available skills', async (t) => {
-  const vaultPath = await createVault(t, {
-    removed: ['example'],
-    empty: ['example'],
-    unavailable: ['example'],
-    kept: ['example'],
-  });
-  await writeJson(path.join(vaultPath, 'groups.json'), {
-    packs: { empty: { title: 'Empty', skills: [] }, unavailable: ['missing'], kept: ['example'] },
-  });
+test('generated packs and their links match the intersection of configured and available skills', async (t) => {
+  const vaultPath = await createVault(t, { obsolete: ['example'] });
+  const names = ['first', 'second', 'third'];
+  const select = (mask) => names.filter((_, i) => mask & (1 << i));
+  for (let available = 0; available < 8; available++) {
+    await saveRegistry(vaultPath, { skills: Object.fromEntries(select(available).map((name) => [name, {}])) });
+    for (let selected = 0; selected < 8; selected++) {
+      const skills = select(selected).reverse();
+      const list = [...skills, ...skills];
+      await writeJson(path.join(vaultPath, 'groups.json'), { packs: { chosen: selected % 2 ? list : { skills: list } } });
 
-  const result = await generateGroups({ vaultPath });
+      const { packCount } = await generateGroups({ vaultPath });
 
-  assert.equal(result.packCount, 1);
-  assert.deepEqual(await readdir(path.join(vaultPath, 'packs')), ['kept.json']);
-  assert.deepEqual(await readdir(path.join(vaultPath, 'groups')), ['kept.md']);
+      const expected = select(selected & available);
+      assert.equal(packCount, expected.length ? 1 : 0);
+      assert.deepEqual(await readdir(path.join(vaultPath, 'packs')), expected.length ? ['chosen.json'] : []);
+      assert.deepEqual(await readdir(path.join(vaultPath, 'groups')), expected.length ? ['chosen.md'] : []);
+      if (!expected.length) continue;
+      const pack = JSON.parse(await readFile(path.join(vaultPath, 'packs/chosen.json'), 'utf8'));
+      const page = await readFile(path.join(vaultPath, 'groups/chosen.md'), 'utf8');
+      assert.deepEqual(pack.skills, expected);
+      assert.deepEqual(page.split('\n').filter((line) => line.startsWith('- [')),
+        expected.map((name) => `- [${name}](../skills/${name}/SKILL.md)`));
+    }
+  }
 });
 
 test('previewing empty packs leaves existing generated files untouched', async (t) => {
@@ -55,11 +64,10 @@ test('previewing empty packs leaves existing generated files untouched', async (
 test('malformed group configuration does not replace generated files', async (t) => {
   for (const config of [
     null, [], true, 42, 'groups',
-    { packs: [] }, { packs: false }, { packs: 'starter' },
-    { packs: { kept: 42 } }, { packs: { kept: { skills: null } } },
-    { packs: { kept: [42] } },
-    { packs: { kept: { title: 'Kept' } } },
-    { packs: { kept: { title: 'Kept', skill: ['example'] } } },
+    ...[[], null, true, 42, 'starter'].map((packs) => ({ packs })),
+    ...[true, 42, '', null, {}, { skill: ['example'] }, { skills: null },
+      ...[false, 42, {}, null, []].flatMap((bad) => [[bad], { skills: ['example', bad] }]),
+    ].map((kept) => ({ packs: { kept } })),
   ]) {
     await t.test(JSON.stringify(config), async (t) => {
       const vaultPath = await createVault(t, { kept: ['example'] });

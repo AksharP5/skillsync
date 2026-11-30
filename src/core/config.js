@@ -1,8 +1,8 @@
-import { lstat, mkdir, realpath } from 'node:fs/promises';
+import { mkdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-import { expandHome, readJson, writeJson } from './fs.js';
+import { expandHome, pathInfo, readJson, writeJson } from './fs.js';
 import { defaultDeviceId } from './device.js';
 
 export function defaultConfigPath() {
@@ -17,10 +17,7 @@ async function configFileExists(configPath) {
   const filePath = path.resolve(configPath);
   let candidate = filePath;
   while (true) {
-    const info = await lstat(candidate).catch((error) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
+    const info = await pathInfo(candidate);
     if (info) {
       if (candidate === filePath) return true;
       // Missing descendants use defaults only when their existing ancestor resolves.

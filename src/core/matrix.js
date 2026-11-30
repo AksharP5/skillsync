@@ -1,6 +1,6 @@
 import { assignedTargets } from './device-assignments.js';
 
-function assignedSkillNames(device) {
+export function assignedSkillNames(device) {
   return new Set([
     ...Object.keys(device.installed || {}),
     ...(device.global_installed || []),

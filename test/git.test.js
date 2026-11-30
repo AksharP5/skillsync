@@ -21,7 +21,7 @@ import {
   selectGlobalInstructionsProfile,
 } from '../src/core/instructions.js';
 import { exists } from '../src/core/fs.js';
-import { commitAllIfChanged, git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, pushWithPullRebaseRetry, run } from '../src/core/git.js';
+import { commitAllIfChanged, git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, pullRebase, pushWithPullRebaseRetry, run } from '../src/core/git.js';
 import { addSkillToVault, ensureVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 import { checkVault, checkVaultForPush } from '../src/core/check.js';
@@ -559,6 +559,7 @@ test('sync aborts a rebase it cannot resolve and leaves the branch usable', asyn
   await ensureVault(local);
   await mkdir(path.dirname(path.join(local, skillPath)), { recursive: true });
   await writeFile(path.join(local, skillPath), '# Demo\nOriginal\n');
+  await writeFile(path.join(local, 'notes.txt'), 'committed notes\n');
   await rebuildRegistry(local);
   await commitAllIfChanged(local, 'initial vault');
   await git(['push', '-u', 'origin', 'main'], local);
@@ -572,10 +573,20 @@ test('sync aborts a rebase it cannot resolve and leaves the branch usable', asyn
 
   await assert.rejects(syncVault({ vaultPath: local, pull: false }), /skills\/demo\/SKILL\.md/);
 
-  assert.equal((await git(['symbolic-ref', '--short', 'HEAD'], local)).stdout.trim(), 'main');
   await git(['merge-base', '--is-ancestor', localHead.trim(), 'HEAD'], local);
-  assert.equal((await git(['ls-files', '--unmerged'], local)).stdout, '');
-  assert.equal(await readFile(path.join(local, skillPath), 'utf8'), '# Demo\nLocal\n');
+  const beforePull = (await git(['rev-parse', 'HEAD'], local)).stdout;
+  await writeFile(path.join(local, 'notes.txt'), 'uncommitted notes\n');
+  for (const resolveConflicts of [
+    () => false,
+    () => { throw new Error('cannot rebuild registry'); },
+  ]) {
+    await assert.rejects(pullRebase(local, { resolveConflicts }), /skills\/demo|cannot rebuild registry/);
+    assert.equal((await git(['symbolic-ref', '--short', 'HEAD'], local)).stdout.trim(), 'main');
+    assert.equal((await git(['rev-parse', 'HEAD'], local)).stdout, beforePull);
+    assert.equal((await git(['ls-files', '--unmerged'], local)).stdout, '');
+    assert.equal(await readFile(path.join(local, skillPath), 'utf8'), '# Demo\nLocal\n');
+    assert.equal(await readFile(path.join(local, 'notes.txt'), 'utf8'), 'uncommitted notes\n');
+  }
 });
 
 test('sync refuses pending commits that contain a removed credential', async () => {

@@ -14,17 +14,17 @@ for (const includeExecutableBits of [false, true]) {
     const right = path.join(root, 'right');
     await mkdir(left);
     await mkdir(right);
-    await writeFile(path.join(left, 'a'), includeExecutableBits ? 'x\0b\x000\0y' : 'x\0b\0y');
-    await writeFile(path.join(right, 'a'), 'x');
-    await writeFile(path.join(right, 'b'), 'y');
-    for (const file of [path.join(left, 'a'), path.join(right, 'a'), path.join(right, 'b')]) {
-      await chmod(file, 0o644);
+    for (const chunk of ['', 'x', '\0b\0', 'é']) {
+      for (const tail of ['', '\0', '123', chunk]) {
+        const separator = includeExecutableBits ? '\0b\x000\0' : '\0b\0';
+        await writeFile(path.join(left, 'a'), chunk + separator + tail, { mode: 0o644 });
+        await writeFile(path.join(right, 'a'), chunk, { mode: 0o644 });
+        await writeFile(path.join(right, 'b'), tail, { mode: 0o644 });
+        const hash = (directory, legacy) => hashDirectory(directory, { includeExecutableBits, legacy });
+        assert.equal(await hash(left, true), await hash(right, true));
+        assert.notEqual(await hash(left, false), await hash(right, false));
+      }
     }
-
-    assert.notEqual(
-      await hashDirectory(left, { includeExecutableBits }),
-      await hashDirectory(right, { includeExecutableBits }),
-    );
   });
 }
 

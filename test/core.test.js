@@ -281,46 +281,37 @@ test('a dangling projection behind a symlinked target directory is removed after
   await assert.rejects(() => lstat(path.join(target, 'foo')), { code: 'ENOENT' });
 });
 
-test('adding a target rejects one that overlaps or mixes modes with an existing target', async () => {
+test('adding two targets accepts exactly disjoint roots or equal roots with equal modes', async (t) => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'skills');
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'parent', targetPath: target });
-
-  await assert.rejects(
-    () => addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'nested', targetPath: path.join(target, 'nested') }),
-    /Configured skill targets cannot overlap/,
-  );
-  await assert.rejects(
-    () => addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'copies', targetPath: target, mode: 'copy' }),
-    /must use the same projection mode/,
-  );
-  assert.deepEqual(Object.keys((await loadLocalDevice(vault, 'macbook')).targets), ['parent']);
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-});
-
-test('adding a target rejects overlapping target roots through symlink aliases', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const physicalTarget = path.join(root, 'physical-skills');
-  const aliasTarget = path.join(root, 'alias-skills');
-  await mkdir(path.join(physicalTarget, 'nested'), { recursive: true });
-  await symlink(physicalTarget, aliasTarget, 'dir');
-  await addTarget({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'alias',
-    targetPath: aliasTarget,
-  });
-  await assert.rejects(
-    () => addTarget({
-      vaultPath: vault,
-      deviceId: 'macbook',
-      name: 'nested',
-      targetPath: path.join(physicalTarget, 'nested'),
-    }),
-    /Configured skill targets cannot overlap/,
-  );
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const physical = path.join(root, 'skills');
+  const alias = path.join(root, 'alias');
+  await mkdir(physical);
+  await symlink(physical, alias, 'dir');
+  const pairs = [
+    [physical, alias, 'equal'],
+    [physical, path.join(alias, 'missing/child'), 'nested'],
+    [path.parse(root).root, physical, 'nested'],
+    [physical, path.join(root, 'skills-other'), 'disjoint'],
+  ];
+  const vaultPath = path.join(root, 'vault');
+  let id = 0;
+  for (const [left, right, relation] of pairs) {
+    for (const [first, second] of [[left, right], [right, left]]) {
+      for (const mode of ['copy', 'symlink']) {
+        const options = { vaultPath, deviceId: String(++id) };
+        await addTarget({ ...options, name: 'first', targetPath: first, mode: 'symlink' });
+        const add = () => addTarget({ ...options, name: 'second', targetPath: second, mode });
+        if (relation === 'nested' || (relation === 'equal' && mode === 'copy')) {
+          await assert.rejects(add, relation === 'nested' ? /cannot overlap/ : /must use the same projection mode/);
+          assert.deepEqual(Object.keys((await loadLocalDevice(vaultPath, options.deviceId)).targets), ['first']);
+        } else {
+          await add();
+          assert.deepEqual((await applyLinks(options)).operations, []);
+        }
+      }
+    }
+  }
 });
 
 test('installSkill tracks device-global installs without an agent target', async () => {
@@ -450,41 +441,26 @@ test('scanTargets records unmanaged local skills from a separate scan path', asy
   assert.deepEqual(device.installed['bog-hyperframes'], ['hermes']);
 });
 
-test('scanTargets falls back to the folder name when the frontmatter name has no slug characters', async () => {
+test('scan preserves each local path and publishes one path-free record per skill name', async (t) => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'claude-skills');
-  await mkdir(path.join(vault, 'skills'), { recursive: true });
-  await rebuildRegistry(vault);
-  await makeSkill(target, 'translate-ja', '---\nname: 日本語翻訳\n---\n# Translate\n');
-  const deviceId = 'laptop';
-  await addTarget({ vaultPath: vault, deviceId, name: 'claude', targetPath: target });
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vaultPath = path.join(root, 'vault');
+  const scanPath = path.join(root, 'scan');
+  const options = { vaultPath, deviceId: 'local' };
+  await addTarget({ ...options, name: 'agent', targetPath: path.join(scanPath, 'personal'), scanPath });
 
-  const device = await scanTargets({ vaultPath: vault, deviceId });
+  const expected = [];
+  for (const frontmatter of ['日本語翻訳', '漢字', '!!!']) {
+    const branch = `source-${expected.length}`;
+    await makeSkill(path.join(scanPath, branch), 'translate', `---\nname: ${frontmatter}\n---\n# Translate\n`);
+    expected.push({ name: 'translate', path: `${branch}/translate`, in_vault: false });
 
-  assert.deepEqual(device.detected.claude.map((skill) => skill.name), ['translate-ja']);
-});
-
-test('scanTargets preserves duplicate local paths and deduplicates shared reports by name', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const scanRoot = path.join(root, 'hermes-skills');
-  await makeSkill(path.join(scanRoot, 'openclaw-imports'), 'bog-hyperframes', '# Bog source\n');
-  await makeSkill(path.join(scanRoot, 'personal'), 'bog-hyperframes', '# Bog projection\n');
-  await rebuildRegistry(vault);
-
-  const deviceId = 'vps';
-  await addTarget({ vaultPath: vault, deviceId, name: 'hermes', targetPath: path.join(scanRoot, 'personal'), scanPath: scanRoot });
-
-  const device = await scanTargets({ vaultPath: vault, deviceId });
-
-  assert.deepEqual(device.detected.hermes.map((skill) => [skill.name, skill.path]), [
-    ['bog-hyperframes', 'openclaw-imports/bog-hyperframes'],
-    ['bog-hyperframes', 'personal/bog-hyperframes'],
-  ]);
-  assert.deepEqual((await loadDevice(vault, deviceId)).detected.hermes, [
-    { name: 'bog-hyperframes', in_vault: false },
-  ]);
+    for (let pass = 0; pass < 2; pass++) {
+      assert.deepEqual((await scanTargets(options)).detected.agent, expected);
+      assert.deepEqual((await loadDevice(vaultPath, options.deviceId)).detected.agent,
+        [{ name: 'translate', in_vault: false }]);
+    }
+  }
 });
 
 test('new targets auto-adopt by default and can be disabled for an entire device', async () => {
@@ -2101,18 +2077,28 @@ test('vault checks reject stale registry entries, secrets, and symlinks', async 
   await assert.rejects(() => checkVault(vault), /Invalid JSON: state\/broken.json/);
 });
 
-test('vault checks reject local-state paths that Git can track', async () => {
+test('Git vaults accept the empty plain-vault references directory and reject other local state', async (t) => {
   const root = await tempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
   const vault = path.join(root, 'vault');
+  const local = path.join(vault, '.skillsync-local');
   await rebuildRegistry(vault);
-  await mkdir(path.join(vault, '.git'), { recursive: true });
-  await mkdir(path.join(vault, '.skillsync-local'), { recursive: true });
-  await writeFile(path.join(vault, '.skillsync-local', 'device.json'), '{}\n');
-
-  await assert.rejects(
-    () => checkVault(vault),
-    /Reserved local state path in Git-backed vault: \.skillsync-local/,
-  );
+  await mkdir(path.join(vault, '.git'));
+  await checkVault(vault);
+  const unexpected = [
+    ['directory', '.'], ['directory', 'other'],
+    ['symlink', '.'], ['symlink', 'references'],
+    ['file', 'device.json'], ['file', 'references/inventory.json'],
+  ];
+  for (const [type, relative] of unexpected) {
+    await rm(local, { recursive: true, force: true });
+    const destination = path.join(local, relative);
+    await mkdir(path.dirname(destination), { recursive: true });
+    if (type === 'directory') await mkdir(destination);
+    if (type === 'symlink') await symlink(root, destination, 'dir');
+    if (type === 'file') await writeFile(destination, '{}');
+    await assert.rejects(checkVault(vault), /Reserved local state path in Git-backed vault/);
+  }
 });
 
 test('adding a skill rejects credentials before copying it into the vault', async () => {

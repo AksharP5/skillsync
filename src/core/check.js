@@ -1,8 +1,8 @@
 import { createReadStream } from 'node:fs';
-import { lstat, readFile, readdir } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
-import { assertSafePathSegment } from './fs.js';
+import { assertSafePathSegment, pathInfo } from './fs.js';
 import { globalInstructionsVaultPath } from './instructions.js';
 import { isPluginReportPath } from './plugins.js';
 import { git, hashSyncedDirectory, ignoredGitPaths, isGitRepo } from './git.js';
@@ -20,13 +20,6 @@ const SECRET_PATTERNS = [
 
 function secretType(text) {
   return SECRET_PATTERNS.find(([, pattern]) => pattern.test(text))?.[0] || null;
-}
-
-async function pathInfo(filePath) {
-  return lstat(filePath).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
 }
 
 async function detectedSecret(filePath) {
@@ -173,6 +166,13 @@ async function readRequiredJson(vaultPath, relative, errors) {
   return null;
 }
 
+// A completed plain-vault registry update can leave only its empty lease directory.
+async function emptyReferencesDirectory(directory) {
+  const entries = await readdir(directory, { withFileTypes: true });
+  return entries.length === 1 && entries[0].name === 'references' && entries[0].isDirectory()
+    && (await readdir(path.join(directory, 'references'))).length === 0;
+}
+
 async function vaultDirectoryEntries(vaultPath, relative, errors, { required = false } = {}) {
   const directory = path.join(vaultPath, relative);
   const info = await pathInfo(directory);
@@ -211,7 +211,8 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
     untrustedJson: isPluginReportPath,
   });
   const errors = [...inspected.errors];
-  if (gitBacked && localState) {
+  if (gitBacked && localState
+    && (!localState.isDirectory() || !await emptyReferencesDirectory(path.join(root, LOCAL_STATE_ENTRY)))) {
     errors.push(`Reserved local state path in Git-backed vault: ${LOCAL_STATE_ENTRY}`);
   }
   const unsafeTree = inspected.errors.some((error) => (

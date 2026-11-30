@@ -4,7 +4,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { assertSafePathSegment, exists, readJson, writeJson, writePrivateJson } from './fs.js';
+import { assertSafePathSegment, readJson, writeJson, writePrivateJson } from './fs.js';
 import { commandExists, gitPrivatePath, run, withVaultReferences } from './git.js';
 import { acquireDirectoryLease } from './lease.js';
 
@@ -58,37 +58,25 @@ function pluginRoot(vaultPath, agent) {
   return path.join(vaultPath, 'plugins', ...pluginProvider(agent).directory);
 }
 
+function pluginFile(vaultPath, agent, directory, name, label) {
+  return path.join(pluginRoot(vaultPath, agent), directory, `${assertSafePathSegment(name, label)}.json`);
+}
+
 export function pluginProfilePath(vaultPath, profile, agent = 'codex') {
-  return path.join(
-    pluginRoot(vaultPath, agent),
-    'profiles',
-    `${assertSafePathSegment(profile, 'Plugin profile')}.json`,
-  );
+  return pluginFile(vaultPath, agent, 'profiles', profile, 'Plugin profile');
 }
 
 export function pluginAssignmentPath(vaultPath, deviceId, agent = 'codex') {
-  return path.join(
-    pluginRoot(vaultPath, agent),
-    'assignments',
-    `${assertSafePathSegment(deviceId, 'Device ID')}.json`,
-  );
+  return pluginFile(vaultPath, agent, 'assignments', deviceId, 'Device ID');
 }
 
 export function pluginStatePath(vaultPath, deviceId, agent = 'codex') {
-  return path.join(
-    pluginRoot(vaultPath, agent),
-    'state',
-    `${assertSafePathSegment(deviceId, 'Device ID')}.json`,
-  );
+  return pluginFile(vaultPath, agent, 'state', deviceId, 'Device ID');
 }
 
-// Removals live beside profiles rather than in them: 0.14.0 rewrites profiles without unknown fields.
+// 0.14.0 rewrites profiles without unknown fields, so removals live beside them.
 export function removedPluginsPath(vaultPath, profile, agent = 'codex') {
-  return path.join(
-    pluginRoot(vaultPath, agent),
-    'removed',
-    `${assertSafePathSegment(profile, 'Plugin profile')}.json`,
-  );
+  return pluginFile(vaultPath, agent, 'removed', profile, 'Plugin profile');
 }
 
 export function normalizePluginSelector(value) {
@@ -112,7 +100,7 @@ function isMarketplaceSource(source) {
 
 // Sources let a device that lacks a third-party marketplace add it before installing.
 function normalizeMarketplaces(plugins, value = {}) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!isPlainObject(value)) {
     throw new Error('Plugin marketplaces must map marketplace names to sources');
   }
   const used = new Set(plugins.map(selectorMarketplace));
@@ -128,7 +116,7 @@ function normalizeMarketplaces(plugins, value = {}) {
 }
 
 function normalizeProfile(value, profile, agent) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!isPlainObject(value)) {
     throw new Error(`Invalid plugin profile: ${profile}`);
   }
   const expectedName = assertSafePathSegment(profile, 'Plugin profile');
@@ -178,21 +166,23 @@ export async function setPluginProfileAutoAdopt({ vaultPath, name, enabled, agen
 }
 
 export async function loadPluginProfile(vaultPath, name, agent = 'codex') {
-  assertSafePathSegment(name, 'Plugin profile');
   const profile = await readJson(pluginProfilePath(vaultPath, name, agent), null);
   if (!profile) throw new Error(`Plugin profile not found: ${name}`);
   return normalizeProfile(profile, name, agent);
 }
 
-export async function listPluginProfiles(vaultPath, agent = 'codex') {
-  const directory = path.join(pluginRoot(vaultPath, agent), 'profiles');
+async function pluginFileNames(directory) {
   const files = await readdir(directory).catch((error) => {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
+  return files.filter((name) => name.endsWith('.json')).sort().map((file) => file.slice(0, -'.json'.length));
+}
+
+export async function listPluginProfiles(vaultPath, agent = 'codex') {
+  const directory = path.join(pluginRoot(vaultPath, agent), 'profiles');
   const profiles = [];
-  for (const file of files.filter((name) => name.endsWith('.json')).sort()) {
-    const name = file.slice(0, -'.json'.length);
+  for (const name of await pluginFileNames(directory)) {
     profiles.push(await loadPluginProfile(vaultPath, name, agent));
   }
   return profiles;
@@ -246,13 +236,8 @@ export async function loadPluginAssignment(vaultPath, deviceId, agent = 'codex')
 
 export async function listPluginAssignments(vaultPath, agent = 'codex') {
   const directory = path.join(pluginRoot(vaultPath, agent), 'assignments');
-  const files = await readdir(directory).catch((error) => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
-  });
   const assignments = [];
-  for (const file of files.filter((name) => name.endsWith('.json')).sort()) {
-    const deviceId = file.slice(0, -'.json'.length);
+  for (const deviceId of await pluginFileNames(directory)) {
     const assignment = await loadPluginAssignment(vaultPath, deviceId, agent);
     if (assignment) assignments.push(assignment);
   }
@@ -260,7 +245,7 @@ export async function listPluginAssignments(vaultPath, agent = 'codex') {
 }
 
 function pluginSelector(plugin, label) {
-  if (!plugin || typeof plugin !== 'object' || Array.isArray(plugin)) {
+  if (!isPlainObject(plugin)) {
     throw new Error(`Invalid installed ${label} plugin`);
   }
   if (plugin.pluginId) return normalizePluginSelector(plugin.pluginId);
@@ -430,12 +415,9 @@ export function effectivePluginProfile(profile, {
  */
 export async function listPluginStates(vaultPath, agent = 'codex', warnings = []) {
   const directory = path.join(pluginRoot(vaultPath, agent), 'state');
-  if (!await exists(directory)) return [];
-  const files = await readdir(directory);
   const states = [];
-  for (const file of files.filter((name) => name.endsWith('.json')).sort()) {
-    const deviceId = file.slice(0, -'.json'.length);
-    const raw = await readJson(path.join(directory, file)).catch(() => undefined);
+  for (const deviceId of await pluginFileNames(directory)) {
+    const raw = await readJson(path.join(directory, `${deviceId}.json`)).catch(() => undefined);
     const state = parsePluginReport(raw, deviceId, agent, warnings);
     if (state) states.push(state);
   }
@@ -806,13 +788,12 @@ async function readLocalPluginState(filePath) {
 
 function pluginReport({ agent, deviceId, assignment, profile, inspection }) {
   const desired = profile?.plugins || [];
-  const installedBySelector = new Map(
-    inspection.installed.map((plugin) => [plugin.selector, plugin]),
-  );
+  const installed = inspection?.installed ?? [];
+  const installedBySelector = new Map(installed.map((plugin) => [plugin.selector, plugin]));
   const missing = desired.filter((selector) => !installedBySelector.has(selector));
   const disabled = desired.filter((selector) => installedBySelector.get(selector)?.enabled === false);
   const profileHash = profile ? pluginProfileHash(profile) : null;
-  const applied = Boolean(profile && !missing.length && !disabled.length);
+  const applied = Boolean(inspection && profile && !missing.length && !disabled.length);
   return {
     version: 1,
     device_id: assertSafePathSegment(deviceId, 'Device ID'),
@@ -821,25 +802,10 @@ function pluginReport({ agent, deviceId, assignment, profile, inspection }) {
     profile_hash: profileHash,
     applied_profile: applied ? assignment.profile : null,
     applied_profile_hash: applied ? profileHash : null,
-    installed: reportedPluginInventory(inspection.installed, agent),
-    ...(agent === 'claude' && { marketplaces: reportedMarketplaces(inspection.installed, inspection.marketplaces, agent) }),
+    installed: reportedPluginInventory(installed, agent),
+    ...(inspection && agent === 'claude' && { marketplaces: reportedMarketplaces(installed, inspection.marketplaces, agent) }),
     missing,
     disabled,
-  };
-}
-
-function unavailablePluginReport({ agent, deviceId, assignment = null, profile = null }) {
-  return {
-    version: 1,
-    device_id: assertSafePathSegment(deviceId, 'Device ID'),
-    provider: agent,
-    profile: assignment?.profile || null,
-    profile_hash: profile ? pluginProfileHash(profile) : null,
-    applied_profile: null,
-    applied_profile_hash: null,
-    installed: [],
-    missing: profile?.plugins || [],
-    disabled: [],
   };
 }
 
@@ -885,7 +851,7 @@ export async function syncPlugins({
   const assignment = await loadPluginAssignment(vaultPath, deviceId, agent);
   if (!assignment) {
     if (!ownReportUnreadable) return null;
-    await publishPluginReport(vaultPath, unavailablePluginReport({ agent, deviceId }), { repairOnly: true });
+    await publishPluginReport(vaultPath, pluginReport({ agent, deviceId }), { repairOnly: true });
     return { provider: agent, available: false, errors: [rewrote], errorsChanged: true };
   }
   let profile = null;
@@ -949,7 +915,7 @@ export async function syncPlugins({
     ...warnings,
   ])];
   if (!inspection.available) {
-    const unavailable = unavailablePluginReport({ agent, deviceId, assignment, profile });
+    const unavailable = pluginReport({ agent, deviceId, assignment, profile });
     // Keeps the last good report; only an unreadable one is replaced.
     if (ownReportUnreadable) await publishPluginReport(vaultPath, unavailable, { repairOnly: true });
     return {
@@ -961,13 +927,7 @@ export async function syncPlugins({
     };
   }
 
-  const report = pluginReport({
-    agent,
-    deviceId,
-    assignment,
-    profile,
-    inspection,
-  });
+  const report = pluginReport({ agent, deviceId, assignment, profile, inspection });
   await publishPluginReport(vaultPath, report);
   const installed = new Set(inspection.installed.map(({ selector }) => selector));
   return {

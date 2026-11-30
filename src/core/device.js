@@ -4,7 +4,6 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 
 import {
-  GLOBAL_INSTALL_TARGET,
   assignedTargets,
   isGlobalInstallTarget,
   normalizeGlobalInstalled,
@@ -17,6 +16,7 @@ import {
   exists,
   expandHome,
   hashDirectory,
+  pathInfo,
   readJson,
   readSkillName,
   slugifySkillName,
@@ -93,12 +93,30 @@ export async function loadDevice(vaultPath, deviceId = defaultDeviceId(), { ensu
   const desired = await readDeviceState(devicePath(vaultPath, deviceId));
   const reported = await readDeviceState(deviceStatePath(vaultPath, deviceId));
   const instructionSelection = await readDeviceState(globalInstructionsAssignmentPath(vaultPath, deviceId));
-  return composeDevice({
-    desired,
-    reported,
-    instructionSelection,
+  const legacy = isLegacyDeviceManifest(desired) ? desired : null;
+  const reportedState = normalizeReportedState(
+    reported || legacy,
     deviceId,
-  });
+    { legacy: Boolean(legacy && !reported) },
+  );
+  const desiredState = normalizeDesiredState(desired, deviceId);
+  const selectedProfile = instructionSelection
+    && Object.hasOwn(instructionSelection, 'profile')
+    ? normalizeInstructionProfile(instructionSelection.profile)
+    : reportedState.instructions.agents?.applied_profile || null;
+  return normalizeDevice({
+    ...reportedState,
+    desired_generation: desiredState.generation,
+    installed: desiredState.installed,
+    global_installed: desiredState.global_installed,
+    instructions: {
+      version: reportedState.instructions.version,
+      agents: composeInstructionState(
+        { profile: selectedProfile },
+        reportedState.instructions.agents,
+      ),
+    },
+  }, deviceId);
 }
 
 async function localPathStatePath(vaultPath, deviceId) {
@@ -207,30 +225,26 @@ function normalizeLocalPathState(value, deviceId) {
 }
 
 function localPathStateFromDevice(device) {
-  const normalized = normalizeDevice(device, device.device_id);
-  const paths = normalizeInstructionPaths(normalized.instructions.agents);
   return normalizeLocalPathState({
     version: LOCAL_PATH_STATE_VERSION,
-    device_id: normalized.device_id,
-    targets: normalized.targets,
-    detected: normalized.detected,
+    device_id: device.device_id,
+    targets: device.targets,
+    detected: device.detected,
     instructions: {
-      paths,
-      auto_paths: normalizeAutomaticInstructionPaths(normalized.instructions.agents)
-        .filter((targetPath) => paths.includes(targetPath)),
+      paths: normalizeInstructionPaths(device.instructions.agents),
+      auto_paths: normalizeAutomaticInstructionPaths(device.instructions.agents),
     },
-  }, normalized.device_id);
+  }, device.device_id);
 }
 
 async function readLocalPathState(vaultPath, deviceId) {
   const statePath = await localPathStatePath(vaultPath, deviceId);
-  if (!statePath || !await exists(statePath)) return null;
+  if (!await exists(statePath)) return null;
   return normalizeLocalPathState(await readJson(statePath), deviceId);
 }
 
 async function writeLocalPathState(vaultPath, device) {
   const statePath = await localPathStatePath(vaultPath, device.device_id);
-  if (!statePath) return null;
   const localState = localPathStateFromDevice(device);
   await writePrivateJson(statePath, localState);
   return localState;
@@ -240,8 +254,6 @@ export async function initializeLocalPathState({
   vaultPath,
   deviceId = defaultDeviceId(),
 }) {
-  const statePath = await localPathStatePath(vaultPath, deviceId);
-  if (!statePath) return null;
   const existing = await readLocalPathState(vaultPath, deviceId);
   if (existing) return existing;
   return withVaultReferences(vaultPath, async () => {
@@ -323,7 +335,7 @@ async function persistDesiredDevice(vaultPath, device) {
       },
     ]);
   }
-  await writeJson(devicePath(vaultPath, normalized.device_id), desiredStateFromDevice(normalized));
+  await writeJson(devicePath(vaultPath, normalized.device_id), normalizeDesiredState(normalized, normalized.device_id));
   return normalized;
 }
 
@@ -358,50 +370,12 @@ async function persistLocalReportedDevice(vaultPath, device, { saveDesired = fal
   if (saveDesired || !desired || isLegacyDeviceManifest(desired)) {
     updates.push({
       filePath: desiredPath,
-      value: !saveDesired && desired
-        ? normalizeDesiredState(desired, normalized.device_id)
-        : desiredStateFromDevice(normalized),
+      value: normalizeDesiredState(!saveDesired && desired ? desired : normalized, normalized.device_id),
       write: writeJson,
     });
   }
   await writeDeviceState(vaultPath, updates);
   return normalized;
-}
-
-function composeDevice({
-  desired,
-  reported,
-  instructionSelection,
-  deviceId,
-}) {
-  const normalizedDeviceId = assertSafePathSegment(
-    deviceId || desired?.device_id || reported?.device_id || defaultDeviceId(),
-    'Device ID',
-  );
-  const legacy = isLegacyDeviceManifest(desired) ? desired : null;
-  const reportedState = normalizeReportedState(
-    reported || legacy,
-    normalizedDeviceId,
-    { legacy: Boolean(legacy && !reported) },
-  );
-  const desiredState = normalizeDesiredState(desired, normalizedDeviceId);
-  const selectedProfile = instructionSelection
-    && Object.hasOwn(instructionSelection, 'profile')
-    ? normalizeInstructionProfile(instructionSelection.profile)
-    : reportedState.instructions.agents?.applied_profile || null;
-  return normalizeDevice({
-    ...reportedState,
-    desired_generation: desiredState.generation,
-    installed: desiredState.installed,
-    global_installed: desiredState.global_installed,
-    instructions: {
-      version: reportedState.instructions.version,
-      agents: composeInstructionState(
-        { profile: selectedProfile },
-        reportedState.instructions.agents,
-      ),
-    },
-  }, normalizedDeviceId);
 }
 
 function isLegacyDeviceManifest(value) {
@@ -437,26 +411,14 @@ function normalizeReportedState(value, deviceId, { legacy = false } = {}) {
   };
 }
 
-function desiredStateFromDevice(device) {
-  return normalizeDesiredState({
-    generation: device.desired_generation,
-    installed: device.installed,
-    global_installed: device.global_installed,
-  }, device.device_id);
-}
-
 function reportedStateFromDevice(device) {
-  const reported = normalizeReportedState({
+  return {
+    version: 1,
+    device_id: device.device_id,
     display_name: device.display_name,
     applied_generation: device.applied_generation,
-    targets: device.targets,
-    detected: device.detected,
-    instructions: reportedInstructionsFromDevice(device.instructions),
-  }, device.device_id);
-  return {
-    ...reported,
-    targets: serializeReportedTargets(reported.targets),
-    detected: serializeReportedDetected(reported.detected),
+    targets: serializeReportedTargets(device.targets),
+    detected: serializeReportedDetected(device.detected),
     instructions: reportedInstructionsFromDevice(device.instructions),
   };
 }
@@ -487,13 +449,6 @@ function nonNegativeInteger(value) {
 
 function bumpDesiredGeneration(device) {
   device.desired_generation = nonNegativeInteger(device.desired_generation) + 1;
-}
-
-function markGlobalInstalled(device, skillName, installed) {
-  const names = new Set(device.global_installed || []);
-  if (installed) names.add(skillName);
-  else names.delete(skillName);
-  device.global_installed = [...names].sort();
 }
 
 function normalizeTargets(targets, { defaultAutoImport = true } = {}) {
@@ -711,10 +666,7 @@ export async function addTarget({
 async function requireWritableTargetRoot(targetPath) {
   let directory = path.resolve(expandHome(targetPath));
   while (true) {
-    const info = await lstat(directory).catch((error) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
+    const info = await pathInfo(directory);
     if (info) {
       await access(directory, constants.W_OK | constants.X_OK);
       return;
@@ -856,34 +808,19 @@ export function validateRequestedTargets(device, requestedTargets) {
   return { selectedTargets, wantsGlobalInstall };
 }
 
-export async function setSkillTargets({ vaultPath, deviceId = defaultDeviceId(), skillName, targets }) {
-  assertSafePathSegment(skillName, 'Skill name');
-  return withVaultReferences(vaultPath, async () => {
-    const registry = await loadRegistry(vaultPath);
-    if (!Object.hasOwn(registry.skills, skillName) || !await exists(path.join(vaultPath, 'skills', skillName, 'SKILL.md'))) {
-      throw new Error(`Skill not found in vault: ${skillName}`);
-    }
-    const device = await loadDevice(vaultPath, deviceId);
-    const requestedTargets = targets?.length ? targets : Object.keys(device.targets);
-    const { selectedTargets, wantsGlobalInstall } = validateRequestedTargets(device, requestedTargets);
-    const previousTargets = assignedTargets(device, skillName);
-    const previousGlobal = (device.global_installed || []).includes(skillName);
-    const changed = JSON.stringify(previousTargets) !== JSON.stringify(selectedTargets)
-      || previousGlobal !== wantsGlobalInstall;
-    if (selectedTargets.length) device.installed[skillName] = selectedTargets;
-    else delete device.installed[skillName];
-    markGlobalInstalled(device, skillName, wantsGlobalInstall);
-    if (changed) bumpDesiredGeneration(device);
-    await persistDesiredDevice(vaultPath, device);
-    return device;
-  });
+export async function setSkillTargets({ skillName, ...options }) {
+  return assignSkills({ ...options, skillNames: [skillName] }, true);
 }
 
-export async function installSkill({ vaultPath, deviceId = defaultDeviceId(), skillName, targets }) {
-  return installSkills({ vaultPath, deviceId, skillNames: [skillName], targets });
+export async function installSkill({ skillName, ...options }) {
+  return installSkills({ ...options, skillNames: [skillName] });
 }
 
-export async function installSkills({ vaultPath, deviceId = defaultDeviceId(), skillNames, targets }) {
+export async function installSkills(options) {
+  return assignSkills(options, false);
+}
+
+async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNames, targets }, replace) {
   const names = [...new Set(skillNames)];
   for (const name of names) assertSafePathSegment(name, 'Skill name');
   return withVaultReferences(vaultPath, async () => {
@@ -901,12 +838,15 @@ export async function installSkills({ vaultPath, deviceId = defaultDeviceId(), s
     let changed = false;
     for (const name of names) {
       const previousTargets = assignedTargets(device, name);
-      const selectedTargets = [...new Set([...previousTargets, ...requested.selectedTargets])].sort();
-      changed ||= JSON.stringify(previousTargets) !== JSON.stringify(selectedTargets)
-        || (requested.wantsGlobalInstall && !global.has(name));
+      const selectedTargets = replace
+        ? requested.selectedTargets
+        : [...new Set([...previousTargets, ...requested.selectedTargets])].sort();
+      const nextGlobal = requested.wantsGlobalInstall || (!replace && global.has(name));
+      changed ||= JSON.stringify(previousTargets) !== JSON.stringify(selectedTargets) || nextGlobal !== global.has(name);
       if (selectedTargets.length) device.installed[name] = selectedTargets;
       else delete device.installed[name];
-      if (requested.wantsGlobalInstall) global.add(name);
+      if (nextGlobal) global.add(name);
+      else global.delete(name);
     }
     device.global_installed = [...global].sort();
     if (changed) bumpDesiredGeneration(device);
@@ -1065,11 +1005,9 @@ async function groupTargetRoots(targets, desiredByTarget = new Map()) {
     targetGroups.set(canonicalPath, group);
   }
 
-  const canonicalRoots = [...targetGroups.keys()].sort();
-  for (const [index, root] of canonicalRoots.entries()) {
-    if (canonicalRoots.some((candidate, candidateIndex) => (
-      candidateIndex !== index && root.startsWith(candidate + path.sep)
-    ))) {
+  const canonicalRoots = [...targetGroups.keys()];
+  for (const root of canonicalRoots) {
+    if (canonicalRoots.some((candidate) => pathInside(root, candidate))) {
       throw new Error(`Configured skill targets cannot overlap: ${root}`);
     }
   }
@@ -1156,58 +1094,32 @@ export async function planLinks({
         }
         sourceHash = sourceHashes.get(skillName);
       }
-      if (group.mode === 'copy') {
-        if (info.ownedCopy) {
-          const state = await copyState({
-            destination,
-            marker: info.copyMarker,
-            sourceHash,
-          });
-          if (state.drifted && !discardLocalChanges) throw copyDriftError(destination);
-          if (!state.drifted
-            && state.localHash === sourceHash
-            && info.copyMarker?.source_hash === sourceHash) {
-            continue;
-          }
-        }
-        operations.push({
-          type: 'copy',
-          change: info.exists ? 'replace' : 'create',
-          source,
-          destination,
-          skillName,
-          targetNames: group.targetNames,
-          marker: {
-            version: 1,
-            skill: skillName,
-            vault: path.resolve(vaultPath),
-            source_hash: sourceHash,
-          },
-        });
-        continue;
-      }
-
       if (info.ownedCopy) {
-        const state = await copyState({
-          destination,
-          marker: info.copyMarker,
-          sourceHash,
-        });
+        const state = await copyState({ destination, marker: info.copyMarker, sourceHash });
         if (state.drifted && !discardLocalChanges) throw copyDriftError(destination);
+        if (group.mode === 'copy' && !state.drifted
+          && state.localHash === sourceHash && info.copyMarker.source_hash === sourceHash) continue;
       }
-      if (info.ownedSymlink
-        && info.reachable
-        && info.resolved === await realpathOrResolve(source)) {
-        continue;
-      }
-      operations.push({
-        type: 'symlink',
+      if (group.mode === 'symlink' && info.ownedSymlink && info.reachable
+        && info.resolved === await realpathOrResolve(source)) continue;
+
+      const operation = {
+        type: group.mode,
         change: info.exists ? 'replace' : 'create',
         source,
         destination,
         skillName,
         targetNames: group.targetNames,
-      });
+      };
+      if (group.mode === 'copy') {
+        operation.marker = {
+          version: 1,
+          skill: skillName,
+          vault: path.resolve(vaultPath),
+          source_hash: sourceHash,
+        };
+      }
+      operations.push(operation);
     }
   }
 
@@ -1388,9 +1300,8 @@ function detectedSkillKey(skill) {
 }
 
 function pathInside(childPath, parentPath) {
-  const child = path.resolve(childPath);
-  const parent = path.resolve(parentPath);
-  return child !== parent && child.startsWith(parent + path.sep);
+  const relative = path.relative(parentPath, childPath);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 }
 
 export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDeviceId() }) {
@@ -1469,9 +1380,9 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
   return { adopted, conflicts, replaceUnmanagedPaths };
 }
 
-async function hasSymlinkBelowRoot(childPath, rootPath) {
+export async function hasSymlinkBelowRoot(childPath, rootPath) {
   const relative = path.relative(rootPath, childPath);
-  if (!relative || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) {
+  if (!pathInside(childPath, rootPath)) {
     return true;
   }
   let current = rootPath;
@@ -1547,12 +1458,7 @@ async function findLocalSkills(scanPath, vaultPath) {
 
   // `vendor` is inherited from the nearest plugin bundle or Claude sync bucket above `current`.
   async function walk(current, vendor) {
-    let canonical;
-    try {
-      canonical = await realpath(current);
-    } catch {
-      canonical = path.resolve(current);
-    }
+    const canonical = await realpathOrResolve(current);
     if (ancestors.has(canonical)) return;
 
     if (await exists(path.join(current, 'SKILL.md'))) {
@@ -1635,8 +1541,6 @@ async function realpathOrResolve(targetPath) {
 
 async function symlinkInfo(targetPath, vaultPath) {
   try {
-    const info = await lstat(targetPath);
-    if (!info.isSymbolicLink()) return null;
     const linked = await readlink(targetPath);
     const canonical = await realpath(targetPath).catch((error) => {
       if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
@@ -1666,36 +1570,17 @@ async function symlinkInfo(targetPath, vaultPath) {
 }
 
 async function projectionInfo(targetPath, vaultPath) {
-  try {
-    await lstat(targetPath);
-  } catch (error) {
-    if (error.code === 'ENOENT') {
-      return {
-        exists: false,
-        ownedSymlink: false,
-        ownedCopy: false,
-        copyMarker: null,
-        reachable: false,
-        resolved: null,
-      };
-    }
-    throw error;
-  }
-  const link = await symlinkInfo(targetPath, vaultPath);
-  const copyMarker = link ? null : await ownedCopyMarker(targetPath, vaultPath);
+  const info = await pathInfo(targetPath);
+  const link = info?.isSymbolicLink() ? await symlinkInfo(targetPath, vaultPath) : null;
+  const copyMarker = info?.isDirectory() ? await ownedCopyMarker(targetPath, vaultPath) : null;
   return {
-    exists: true,
+    exists: Boolean(info),
     ownedSymlink: Boolean(link?.owned),
     ownedCopy: Boolean(copyMarker),
     copyMarker,
     reachable: Boolean(link?.reachable),
     resolved: link?.resolved || null,
   };
-}
-
-async function isOwnedSymlink(targetPath, vaultPath) {
-  const link = await symlinkInfo(targetPath, vaultPath);
-  return Boolean(link?.owned);
 }
 
 async function ownedCopyMarker(targetPath, vaultPath) {
@@ -1716,15 +1601,14 @@ async function ownedCopyMarker(targetPath, vaultPath) {
 }
 
 export async function listDevices(vaultPath) {
-  await mkdir(path.join(vaultPath, 'devices'), { recursive: true });
-  await mkdir(path.join(vaultPath, 'state'), { recursive: true });
-  await mkdir(path.join(vaultPath, 'globals', 'assignments'), { recursive: true });
-  const desiredFiles = await readdir(path.join(vaultPath, 'devices'));
-  const reportedFiles = await readdir(path.join(vaultPath, 'state'));
-  const instructionFiles = await readdir(path.join(vaultPath, 'globals', 'assignments'));
-  const deviceIds = new Set([...desiredFiles, ...reportedFiles, ...instructionFiles]
-    .filter((file) => file.endsWith('.json'))
-    .map((file) => file.slice(0, -'.json'.length)));
+  const deviceIds = new Set();
+  for (const directory of ['devices', 'state', 'globals/assignments']) {
+    const directoryPath = path.join(vaultPath, directory);
+    await mkdir(directoryPath, { recursive: true });
+    for (const file of await readdir(directoryPath)) {
+      if (file.endsWith('.json')) deviceIds.add(file.slice(0, -'.json'.length));
+    }
+  }
   if (deviceIds.size) await ensureVault(vaultPath);
   const devices = [];
   for (const deviceId of deviceIds) {

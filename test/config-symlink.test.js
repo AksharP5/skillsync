@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -14,11 +14,21 @@ test('saving a symlinked config updates the linked file and keeps the link', asy
   await mkdir(path.dirname(dotfile), { recursive: true });
   await mkdir(path.dirname(configPath), { recursive: true });
   await writeFile(dotfile, JSON.stringify({ version: 1, repoPath: '/old/vault', deviceId: 'laptop' }));
-  await symlink(dotfile, configPath);
+  let previous = dotfile;
+  const links = new Map();
+  for (let depth = 1; depth <= 4; depth++) {
+    const link = `${configPath}-${depth}`;
+    const target = depth % 2 ? previous : path.relative(path.dirname(link), previous);
+    await symlink(target, link);
+    links.set(link, target);
 
-  await saveConfig({ repoPath: '/new/vault', deviceId: 'laptop' }, configPath);
-
-  assert.equal((await lstat(configPath)).isSymbolicLink(), true);
-  assert.equal(JSON.parse(await readFile(dotfile, 'utf8')).repoPath, '/new/vault');
-  assert.equal((await loadConfig(configPath)).repoPath, '/new/vault');
+    const repoPath = path.join(root, `vault-${depth}`);
+    await saveConfig({ repoPath, deviceId: 'laptop' }, link);
+    assert.equal(JSON.parse(await readFile(dotfile, 'utf8')).repoPath, repoPath);
+    for (const [linkPath, target] of links) {
+      assert.equal(await readlink(linkPath), target);
+      assert.equal((await loadConfig(linkPath)).repoPath, repoPath);
+    }
+    previous = link;
+  }
 });

@@ -169,29 +169,28 @@ async function assertDeletionApplied({ remote, local, target, skill, options }, 
   }
 }
 
-for (const ignore of ['none', 'root', 'skill']) {
-  test(`remote deletion removes stale projections and preserves ${ignore} ignored cache privately`, async (t) => {
-    const fixture = await deletionFixture(t, { ignore });
-    await deleteRemotely(fixture);
+for (const timing of ['pull', 'push retry']) {
+  for (const mode of ['copy', 'symlink']) {
+    for (const ignore of ['none', 'root', 'skill']) {
+      test(`remote deletion during ${timing} removes a clean ${mode} projection (cache setting ${ignore})`, async (t) => {
+        const fixture = await deletionFixture(t, { ignore, mode });
+        if (timing === 'pull') await deleteRemotely(fixture);
+        else await raceDeletion(fixture);
 
-    await syncVault(fixture.options);
+        const result = await syncVault(fixture.options);
 
-    await assertDeletionApplied(fixture, ignore);
-  });
-}
-
-for (const ignore of ['root', 'skill']) {
-  test(`push retry reconciles remote deletion with ${ignore} ignored cache`, async (t) => {
-    const fixture = await deletionFixture(t, { ignore });
-    await raceDeletion(fixture);
-
-    const result = await syncVault(fixture.options);
-
-    assert.equal(result.rebasedBeforePush, true);
-    assert.equal(result.pushed, true);
-    assert.equal(await readFile(path.join(fixture.root, 'push-attempts'), 'utf8'), 'push\npush\n');
-    await assertDeletionApplied(fixture, ignore);
-  });
+        assert.equal(result.rebasedBeforePush, timing === 'push retry');
+        if (timing === 'push retry') {
+          assert.equal(result.pushed, true);
+          assert.equal(await readFile(path.join(fixture.root, 'push-attempts'), 'utf8'), 'push\npush\n');
+        }
+        await assertDeletionApplied(fixture, ignore);
+        if (ignore === 'none') {
+          await assert.rejects(lstat(await gitPrivatePath(fixture.local, 'deleted-skills')), { code: 'ENOENT' });
+        }
+      });
+    }
+  }
 }
 
 for (const retry of [false, true]) {
@@ -417,19 +416,7 @@ test('recovery keeps a known creation time when current ctime equals it', async 
 test('pending remnant recovery leaves a recreated canonical skill in place', async (t) => {
   const fixture = await deletionFixture(t, { ignore: 'skill' });
   await deleteRemotely(fixture);
-  const original = fs.rename;
-  const failure = Object.assign(new Error('Temporary remnant backup failure'), { code: 'EIO' });
-  const mock = t.mock.method(fs, 'rename', async (source, destination) => {
-    if (source === fixture.skill) throw failure;
-    return original(source, destination);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(syncVault(fixture.options), (error) => error === failure);
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  await failSync(t, fixture.options, 'rename', source => source === fixture.skill);
   const recreated = path.join(fixture.other, 'skills', 'demo');
   await mkdir(recreated, { recursive: true });
   await writeFile(path.join(recreated, 'SKILL.md'), '# Recreated\n');
@@ -450,19 +437,7 @@ test('failure to save remnant recovery state stops before pulling the deletion',
   await deleteRemotely(fixture);
   const before = (await git(['rev-parse', 'HEAD'], fixture.local)).stdout;
   const recoveryPath = await gitPrivatePath(fixture.local, 'remnant-recovery.json');
-  const original = fs.rename;
-  const failure = Object.assign(new Error('Cannot save remnant recovery state'), { code: 'ENOSPC' });
-  const mock = t.mock.method(fs, 'rename', async (source, destination) => {
-    if (destination === recoveryPath) throw failure;
-    return original(source, destination);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(syncVault(fixture.options), (error) => error === failure);
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  await failSync(t, fixture.options, 'rename', (_, destination) => destination === recoveryPath, 'ENOSPC');
   assert.equal((await git(['rev-parse', 'HEAD'], fixture.local)).stdout, before);
   assert.equal(await readFile(path.join(fixture.skill, 'SKILL.md'), 'utf8'), '# Demo\n');
 
