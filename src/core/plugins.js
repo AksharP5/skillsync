@@ -98,6 +98,12 @@ function isMarketplaceSource(source) {
   return typeof source === 'string' && source.trim() !== '';
 }
 
+// Persisted names use the same locale-independent code-unit order as profile selectors.
+function comparePluginNames(left, right) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
 // Sources let a device that lacks a third-party marketplace add it before installing.
 function normalizeMarketplaces(plugins, value = {}) {
   if (!isPlainObject(value)) {
@@ -112,11 +118,7 @@ function normalizeMarketplaces(plugins, value = {}) {
       }
       return [assertSafePathSegment(name, 'Plugin marketplace'), source];
     })
-    // Profile revisions are shared across devices, so use the same code-unit order as selectors.
-    .sort(([left], [right]) => {
-      if (left === right) return 0;
-      return left < right ? -1 : 1;
-    }));
+    .sort(([left], [right]) => comparePluginNames(left, right)));
 }
 
 function normalizeProfile(value, profile, agent) {
@@ -364,13 +366,15 @@ function reportedPluginInventory(plugins, agent) {
       name,
       marketplace,
       enabled,
-    }));
+    }))
+    .sort((left, right) => comparePluginNames(left.selector, right.selector));
 }
 
-function reportedMarketplaces(plugins, marketplaces, agent) {
-  const used = new Set(plugins.filter((plugin) => isPortable(plugin, agent)).map(({ marketplace }) => marketplace));
+function reportedMarketplaces(inventory, marketplaces) {
+  const used = new Set(inventory.map(({ marketplace }) => marketplace));
   return Object.fromEntries(Object.entries(marketplaces)
-    .filter(([name, source]) => used.has(name) && isMarketplaceSource(source)));
+    .filter(([name, source]) => used.has(name) && isMarketplaceSource(source))
+    .sort(([left], [right]) => comparePluginNames(left, right)));
 }
 
 /**
@@ -798,6 +802,7 @@ function pluginReport({ agent, deviceId, assignment, profile, inspection }) {
   const disabled = desired.filter((selector) => installedBySelector.get(selector)?.enabled === false);
   const profileHash = profile ? pluginProfileHash(profile) : null;
   const applied = Boolean(inspection && profile && !missing.length && !disabled.length);
+  const inventory = reportedPluginInventory(installed, agent);
   return {
     version: 1,
     device_id: assertSafePathSegment(deviceId, 'Device ID'),
@@ -806,8 +811,8 @@ function pluginReport({ agent, deviceId, assignment, profile, inspection }) {
     profile_hash: profileHash,
     applied_profile: applied ? assignment.profile : null,
     applied_profile_hash: applied ? profileHash : null,
-    installed: reportedPluginInventory(installed, agent),
-    ...(inspection && agent === 'claude' && { marketplaces: reportedMarketplaces(installed, inspection.marketplaces, agent) }),
+    installed: inventory,
+    ...(inspection && agent === 'claude' && { marketplaces: reportedMarketplaces(inventory, inspection.marketplaces) }),
     missing,
     disabled,
   };
