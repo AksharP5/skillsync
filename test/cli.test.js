@@ -21,6 +21,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { makeSkill } from '../test-support/skill.js';
 import {
   addTarget,
   applyLinks,
@@ -199,13 +200,6 @@ function cliEnv(home) {
 
 function runCli(home, args, options) {
   return execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], { env: cliEnv(home), ...options });
-}
-
-async function makeSkill(root, name, body = '# Skill\n') {
-  const dir = path.join(root, name);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), body);
-  return dir;
 }
 
 async function writeConfig(home, vault, deviceId = 'test-device') {

@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { makeSkill } from '../test-support/skill.js';
 import {
   addSkillToVault,
   deleteSkillFromVault,
@@ -82,13 +83,6 @@ import { syncVault } from '../src/core/sync.js';
 
 async function tempDir() {
   return mkdtemp(path.join(tmpdir(), 'skillsync-test-'));
-}
-
-async function makeSkill(root, name, body = '# Skill\n') {
-  const dir = path.join(root, name);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), body);
-  return dir;
 }
 
 test('addSkillToVault copies a SKILL.md folder and updates registry', async () => {

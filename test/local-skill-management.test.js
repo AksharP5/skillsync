@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { writeSkill } from '../test-support/skill.js';
 import {
   addTarget,
   applyLinks,
@@ -22,10 +23,7 @@ import { rebuildRegistry } from '../src/core/registry.js';
 const execFileAsync = promisify(execFile);
 const cliPath = path.resolve('src/cli.js');
 
-async function makeSkill(directory, body = '# Standalone demo\n') {
-  await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, 'SKILL.md'), body);
-}
+const standaloneContent = '# Standalone demo\n';
 
 async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = false, targetAlias = false, pendingConflict = false,
   action = 'uninstall', confirmed = true, allowConfirmation = true, replacementOnConfirm } = {}) {
@@ -47,7 +45,7 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
     ['commit.gpgsign', 'false'],
     ['core.hooksPath', '/dev/null'],
   ]) await git(['config', name, value], vaultPath);
-  await makeSkill(path.join(vaultPath, 'skills', 'demo'), '# Vault demo\n');
+  await writeSkill(path.join(vaultPath, 'skills', 'demo'), '# Vault demo\n');
   await rebuildRegistry(vaultPath);
   if (scanAlias) {
     await mkdir(scanRoot, { recursive: true });
@@ -57,7 +55,7 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
     await mkdir(scanRoot, { recursive: true });
     await symlink(scanRoot, targetRoot, 'dir');
   }
-  if (pendingConflict) await makeSkill(path.join(targetPath, 'demo'));
+  if (pendingConflict) await writeSkill(path.join(targetPath, 'demo'), standaloneContent);
   await addTarget({ ...options, name: 'codex', targetPath, scanPath: scanParent || scanAlias || targetAlias ? scanPath : undefined, mode, autoImport: false });
   await installSkill({ ...options, skillName: 'demo', targets: ['codex'] });
   if (pendingConflict) await assert.rejects(applyLinks(options), /Refusing to overwrite unmanaged target path/);
@@ -124,7 +122,7 @@ for (const mode of ['symlink', 'copy']) {
   test(`same-named local folders stay unmanaged beside a ${mode} projection`, async (t) => {
     const { targetPath, scanRoot, vaultPath, options, cli, uninstall } = await fixture(t, { mode, scanParent: mode === 'copy' });
     const duplicate = path.join(targetPath, 'nested', 'demo');
-    await makeSkill(duplicate);
+    await writeSkill(duplicate, standaloneContent);
     await scanTargets(options);
 
     await t.test('scan classifies only the configured projection path as managed', async () => {
@@ -153,9 +151,9 @@ for (const alias of [null, 'scanAlias', 'targetAlias']) {
     const { root, targetPath, scanRoot, options, cli, uninstall } = await fixture(t, { scanParent: true, ...(alias ? { [alias]: true } : {}) });
     const sibling = path.join(scanRoot, 'other', 'demo');
     const external = path.join(root, 'external');
-    await makeSkill(sibling);
+    await writeSkill(sibling, standaloneContent);
     const externalBody = '---\nname: demo\n---\n# External demo\n';
-    await makeSkill(path.join(external, 'demo'), externalBody);
+    await writeSkill(path.join(external, 'demo'), externalBody);
     const leafAlias = path.join(targetPath, 'alias');
     await symlink(path.join(external, 'demo'), leafAlias, 'dir');
     await symlink(external, path.join(targetPath, 'linked'), 'dir');
@@ -178,7 +176,7 @@ for (const alias of [null, 'scanAlias', 'targetAlias']) {
   test(`uninstall never removes the install root itself with ${alias || 'direct paths'}`, async (t) => {
     const { targetPath, options, cli, uninstall } = await fixture(t, alias ? { [alias]: true } : {});
     const body = '---\nname: demo\n---\n# Root skill\n';
-    await makeSkill(targetPath, body);
+    await writeSkill(targetPath, body);
     await scanTargets(options);
 
     const { stdout: scan } = await cli('scan', '--json');
@@ -243,7 +241,7 @@ for (const assigned of [true, false]) {
   test(`uninstall protects an edited owned copy with its assignment ${assigned ? 'present' : 'already removed'}`, async (t) => {
     const { targetPath, options, cli, uninstall } = await fixture(t, { mode: 'copy' });
     const duplicate = path.join(targetPath, 'nested', 'demo');
-    await makeSkill(duplicate);
+    await writeSkill(duplicate, standaloneContent);
     await writeFile(path.join(targetPath, 'demo', 'SKILL.md'), '# Local edit\n');
     if (!assigned) await uninstallSkill({ ...options, skillName: 'demo' });
     await scanTargets(options);
@@ -285,8 +283,8 @@ for (const restriction of ['assets', 'parent']) {
     const { targetPath, vaultPath, options, uninstall } = await fixture(t);
     const writable = path.join(targetPath, 'a-local', 'demo');
     const guarded = path.join(targetPath, 'z-local', 'demo');
-    await makeSkill(writable);
-    await makeSkill(guarded);
+    await writeSkill(writable, standaloneContent);
+    await writeSkill(guarded, standaloneContent);
     await writeFile(path.join(guarded, 'notes.md'), '# Keep these notes\n');
     const assets = path.join(guarded, 'assets');
     await mkdir(assets);
@@ -339,7 +337,7 @@ for (const settings of [
     if (!settings.pendingConflict) {
       await uninstallSkill({ ...options, skillName: 'demo' });
       await applyLinks(options);
-      await makeSkill(local);
+      await writeSkill(local, standaloneContent);
     }
     await scanTargets(options);
     const original = await readFile(path.join(local, 'SKILL.md'), 'utf8');
@@ -408,8 +406,8 @@ for (const mode of ['symlink', 'copy']) {
       await applyLinks(options);
       const outside = path.join(root, 'external', 'demo');
       const sibling = path.join(scanRoot, 'other', 'demo');
-      await makeSkill(outside, '# External demo\n');
-      await makeSkill(sibling);
+      await writeSkill(outside, '# External demo\n');
+      await writeSkill(sibling, standaloneContent);
       const local = path.join(targetPath, 'demo');
       await symlink(outside, local, 'dir');
       await scanTargets(options);
@@ -441,7 +439,7 @@ for (const mode of ['symlink', 'copy']) {
       }
       const original = path.join(targetPath, settings.location);
       const content = '---\nname: demo\n---\n# Standalone instructions\n';
-      await makeSkill(original, content);
+      await writeSkill(original, content);
       await writeFile(path.join(original, 'notes.txt'), 'Keep my notes\n');
       await scanTargets(options);
       await git(['add', '-A'], vaultPath);
@@ -480,7 +478,7 @@ for (const mode of ['symlink', 'copy']) {
       mode, pendingConflict: true, action: 'update',
     });
     const nested = path.join(targetPath, 'nested/demo');
-    await makeSkill(nested, '---\nname: demo\n---\n# Nested instructions\n');
+    await writeSkill(nested, '---\nname: demo\n---\n# Nested instructions\n');
     await scanTargets(options);
 
     const { stdout } = await update();

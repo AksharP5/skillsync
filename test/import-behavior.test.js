@@ -6,6 +6,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { writeNamedSkill } from '../test-support/skill.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
@@ -13,11 +14,8 @@ import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
 const execFileAsync = promisify(execFile);
 const cliPath = path.resolve('src/cli.js');
 
-async function makeSkill(root, name, body) {
-  const dir = path.join(root, name);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${name}\n---\n${body}\n`);
-  return dir;
+function makeSkill(root, name, body) {
+  return writeNamedSkill(path.join(root, name), name, `${body}\n`);
 }
 
 async function commitFixture(repo) {

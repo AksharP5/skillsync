@@ -4,6 +4,7 @@ import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { makeSkill } from '../test-support/skill.js';
 import {
   cloneUrlForSource,
   discoverSkillFolders,
@@ -16,13 +17,6 @@ import {
 
 async function tempDir() {
   return mkdtemp(path.join(tmpdir(), 'skillsync-source-test-'));
-}
-
-async function makeSkill(parent, name, body = '# Skill\n') {
-  const dir = path.join(parent, name);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), body);
-  return dir;
 }
 
 test('resolves supported local agent import sources', () => {

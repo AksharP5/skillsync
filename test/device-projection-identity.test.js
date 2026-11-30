@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { writeNamedSkill } from '../test-support/skill.js';
 import {
   addTarget,
   applyLinks,
@@ -18,11 +19,6 @@ import {
 import { addSkillToVault, loadRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
-async function makeSkill(directory, name) {
-  await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, 'SKILL.md'), `---\nname: ${name}\n---\n# Skill\n`);
-}
-
 for (const mode of ['symlink', 'copy']) {
   test(`renamed ${mode} projections protect the canonical skill until remote removal is reported`, async (t) => {
     const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-identity-'));
@@ -31,7 +27,7 @@ for (const mode of ['symlink', 'copy']) {
     const sourcePath = path.join(root, 'original');
     const targetPath = path.join(root, 'remote');
     const options = { vaultPath, deviceId: 'remote' };
-    await makeSkill(sourcePath, 'original');
+    await writeNamedSkill(sourcePath, 'original');
     await addSkillToVault({ vaultPath, sourcePath, name: 'renamed' });
     await addTarget({ ...options, name: 'codex', targetPath, mode });
     await installSkill({ ...options, skillName: 'renamed', targets: ['codex'] });
@@ -72,7 +68,7 @@ test('scans resolve vault identity through aliased vault and scan roots', async 
   const vaultPath = path.join(root, 'vault-alias');
   const sourcePath = path.join(root, 'original');
   const targetPath = path.join(root, 'target');
-  await makeSkill(sourcePath, 'original');
+  await writeNamedSkill(sourcePath, 'original');
   await addSkillToVault({ vaultPath: canonicalVault, sourcePath, name: 'renamed' });
   await symlink(canonicalVault, vaultPath, 'dir');
   await mkdir(targetPath);
@@ -93,7 +89,7 @@ test('scans keep frontmatter names for unmanaged paths with unrelated markers or
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'original');
   const targetPath = path.join(root, 'target');
-  await makeSkill(sourcePath, 'original');
+  await writeNamedSkill(sourcePath, 'original');
   await addSkillToVault({ vaultPath, sourcePath, name: 'renamed' });
   const options = { vaultPath, deviceId: 'local' };
   await addTarget({ ...options, name: 'codex', targetPath });
@@ -105,13 +101,13 @@ test('scans keep frontmatter names for unmanaged paths with unrelated markers or
   const expected = [];
   for (const [folder, marker] of Object.entries(markers)) {
     const directory = path.join(targetPath, folder);
-    await makeSkill(directory, `${folder}-name`);
+    await writeNamedSkill(directory, `${folder}-name`);
     await writeFile(path.join(directory, '.skillsync-owned.json'), typeof marker === 'string' ? marker : JSON.stringify(marker));
     expected.push({ name: `${folder}-name`, path: folder, in_vault: false });
   }
   const markerSource = path.join(root, 'marker.json');
   await writeFile(markerSource, JSON.stringify({ skill: 'linked-marker', vault: vaultPath }));
-  await makeSkill(path.join(targetPath, 'linked-marker'), 'linked-marker-name');
+  await writeNamedSkill(path.join(targetPath, 'linked-marker'), 'linked-marker-name');
   await symlink(markerSource, path.join(targetPath, 'linked-marker', '.skillsync-owned.json'));
   expected.push({ name: 'linked-marker-name', path: 'linked-marker', in_vault: false });
 
@@ -121,7 +117,7 @@ test('scans keep frontmatter names for unmanaged paths with unrelated markers or
     sibling: path.join(vaultPath, 'skills-extra', 'sibling'),
   };
   for (const [folder, source] of Object.entries(linkedSources)) {
-    await makeSkill(source, `${folder}-name`);
+    await writeNamedSkill(source, `${folder}-name`);
     // A matching marker reached through an unrelated symlink does not establish copy ownership.
     await writeFile(path.join(source, '.skillsync-owned.json'), JSON.stringify({ skill: folder, vault: vaultPath }));
     await symlink(source, path.join(targetPath, folder), 'dir');
