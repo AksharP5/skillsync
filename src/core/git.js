@@ -90,16 +90,24 @@ export async function git(args, cwd, { env, ...options } = {}) {
   return run('git', args, {
     cwd,
     ...options,
-    // A Git hook can carry its own checkout and index into a command for the vault.
-    env: cwd ? {
+    // Git hooks inherit their repository's checkout, object store, and history selectors.
+    env: {
       GIT_DIR: undefined,
       GIT_COMMON_DIR: undefined,
       GIT_WORK_TREE: undefined,
       GIT_IMPLICIT_WORK_TREE: undefined,
       GIT_INDEX_FILE: undefined,
       GIT_PREFIX: undefined,
+      GIT_OBJECT_DIRECTORY: undefined,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+      GIT_QUARANTINE_PATH: undefined,
+      GIT_GRAFT_FILE: undefined,
+      GIT_SHALLOW_FILE: undefined,
+      GIT_NO_REPLACE_OBJECTS: undefined,
+      GIT_REPLACE_REF_BASE: undefined,
+      GIT_NAMESPACE: undefined,
       ...env,
-    } : env,
+    },
   });
 }
 
@@ -184,7 +192,7 @@ export async function withVaultReferences(vaultPath, operation) {
 
 export async function cloneRepo(repo, repoPath) {
   if (await isGitRepo(repoPath)) return;
-  await run('git', ['clone', '--', repo, repoPath], { inherit: true });
+  await git(['clone', '--', repo, repoPath], undefined, { inherit: true });
 }
 
 async function rebaseInProgress(repoPath) {

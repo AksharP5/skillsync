@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { devNull, tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { addTarget, loadLocalDevice, newDevice, saveDevice } from '../src/core/device.js';
 import { git, gitPrivatePath, withGitPrivatePathCache } from '../src/core/git.js';
@@ -162,3 +162,65 @@ for (const linkedVault of [false, true]) {
     assert.equal((await runGit(['status', '--porcelain'], runner)).stdout, '');
   });
 }
+
+test('a receive hook publishes and clones independent vault history', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-receive-hook-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const upstream = path.join(root, 'upstream.git');
+  const vault = path.join(root, 'vault');
+  const receiver = path.join(root, 'receiver.git');
+  const sender = path.join(root, 'sender');
+  const cloned = path.join(root, 'cloned');
+  const home = path.join(root, 'home');
+  const env = {
+    HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), CODEX_HOME: path.join(home, '.codex'),
+    GIT_CONFIG_GLOBAL: devNull, GIT_CONFIG_NOSYSTEM: '1',
+    GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+    GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+    GIT_ALLOW_PROTOCOL: 'file',
+  };
+  const runGit = (args, cwd) => git(args, cwd, { env });
+  await runGit(['init', '--bare', '-b', 'main', upstream], root);
+  await runGit(['init', '--bare', '-b', 'main', receiver], root);
+  await runGit(['clone', upstream, vault], root);
+  await rebuildRegistry(vault);
+  await runGit(['add', '-A'], vault);
+  await runGit(['commit', '-m', 'seed vault'], vault);
+  await runGit(['push', '-u', 'origin', 'main'], vault);
+  await mkdir(path.join(vault, 'skills', 'example'));
+  const skillText = '# Added during receive\n';
+  await writeFile(path.join(vault, 'skills', 'example', 'SKILL.md'), skillText);
+  await runGit(['init', '-b', 'main', sender], root);
+  await runGit(['commit', '--allow-empty', '-m', 'run receive hook'], sender);
+  const config = path.join(home, '.config', 'skillsync');
+  await mkdir(config, { recursive: true });
+  await writeFile(path.join(config, 'config.json'), JSON.stringify({ repoPath: vault, deviceId: 'local' }));
+
+  await writeFile(path.join(receiver, 'hooks', 'pre-receive'), [
+    '#!/bin/sh',
+    'set -eu',
+    'test -d "$GIT_QUARANTINE_PATH"',
+    'test "$GIT_NAMESPACE" = fixture',
+    '"$FIXTURE_NODE" "$FIXTURE_CLI" sync',
+    'exec git -c "$FIXTURE_URL_CONFIG" -c \'alias.clone-fixture=!exec "$FIXTURE_NODE" "$FIXTURE_CLONE_SCRIPT"\' clone-fixture',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const cloneScript = path.join(root, 'clone.mjs');
+  const vaultUrl = pathToFileURL(path.join(root, 'vault-alias')).href;
+  const gitModule = new URL('../src/core/git.js', import.meta.url).href;
+  await writeFile(cloneScript, [
+    `import { cloneRepo } from ${JSON.stringify(gitModule)};`,
+    `await cloneRepo(${JSON.stringify(vaultUrl)}, ${JSON.stringify(cloned)});`,
+  ].join('\n'));
+  const author = 'receive-hook@example.invalid';
+  await git(['push', '--receive-pack=git --namespace=fixture receive-pack', receiver, 'main'], sender, { env: {
+    ...env, GIT_AUTHOR_EMAIL: author,
+    FIXTURE_NODE: process.execPath, FIXTURE_CLI: fileURLToPath(new URL('../src/cli.js', import.meta.url)),
+    FIXTURE_CLONE_SCRIPT: cloneScript, FIXTURE_URL_CONFIG: `url.${pathToFileURL(upstream).href}.insteadOf=${vaultUrl}`,
+  } });
+
+  assert.equal((await runGit(['show', 'main:skills/example/SKILL.md'], upstream)).stdout, skillText);
+  assert.equal((await runGit(['show', '-s', '--format=%ae', 'HEAD'], cloned)).stdout.trim(), author);
+  assert.equal(await readFile(path.join(cloned, 'skills', 'example', 'SKILL.md'), 'utf8'), skillText);
+  await runGit(['fsck', '--full'], vault);
+});
