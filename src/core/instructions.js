@@ -177,6 +177,23 @@ async function canonicalDestination(targetPath) {
   return parent ? path.join(parent, path.basename(destination)) : destination;
 }
 
+// Match directory aliases while keeping each instruction link's own filename.
+async function instructionPathsAt(paths, targetPath) {
+  const destination = resolvedDestination(targetPath);
+  const name = path.basename(destination);
+  const matching = [];
+  let canonical;
+  for (const candidate of paths) {
+    const resolved = resolvedDestination(candidate);
+    if (resolved === destination) matching.push(candidate);
+    else if (path.basename(resolved) === name) {
+      canonical ??= await canonicalDestination(destination);
+      if (await canonicalDestination(resolved) === canonical) matching.push(candidate);
+    }
+  }
+  return matching;
+}
+
 function profileFromVaultPath(vaultPath, source) {
   const resolved = path.resolve(source);
   if (resolved === path.resolve(globalInstructionsVaultPath(vaultPath))) {
@@ -242,10 +259,10 @@ export async function deviceHasClaude({
 }
 
 export async function unlinkableGlobalInstructionsPaths(paths) {
-  const claude = resolvedDestination(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
-  if (!paths.some((targetPath) => resolvedDestination(targetPath) === claude)
-    || !await deviceHasClaude()) return paths;
-  return paths.filter((targetPath) => resolvedDestination(targetPath) !== claude);
+  const claude = await instructionPathsAt(paths, DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
+  if (!claude.length || !await deviceHasClaude()) return paths;
+  const managed = new Set(claude);
+  return paths.filter((targetPath) => !managed.has(targetPath));
 }
 
 export async function discoverGlobalInstructions({
@@ -782,20 +799,25 @@ async function unlinkPath({
 }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const agents = device.instructions.agents;
-  const destination = resolvedDestination(targetPath);
-  if (!agents?.paths?.some((candidate) => resolvedDestination(candidate) === destination)) {
-    throw new Error(`Global instructions path is not linked: ${targetPath}`);
+  const configured = agents?.paths || [];
+  let destination = resolvedDestination(targetPath);
+  if (!configured.some((candidate) => resolvedDestination(candidate) === destination)) {
+    const matching = await instructionPathsAt(configured, destination);
+    if (!matching.length) throw new Error(`Global instructions path is not linked: ${targetPath}`);
+    if (matching.length > 1) {
+      throw new Error(`Several configured global instructions paths reach ${targetPath}. Use one of the configured paths.`);
+    }
+    destination = resolvedDestination(matching[0]);
   }
-  if (agents.profile && !(await unlinkableGlobalInstructionsPaths(agents.paths))
-    .some((candidate) => resolvedDestination(candidate) === destination)) {
+  if (agents.profile && !(await unlinkableGlobalInstructionsPaths([destination])).length) {
     throw new Error('Claude instructions are automatically managed while Claude Code is installed. Use skillsync instructions disable to leave standalone local copies.');
   }
-  const paths = agents.paths.filter((candidate) => resolvedDestination(candidate) !== destination);
+  const paths = configured.filter((candidate) => resolvedDestination(candidate) !== destination);
   if (!paths.length) {
     throw new Error('Cannot unlink the only global instructions path; disable the profile instead');
   }
   const remainingDestinations = new Set(await Promise.all(paths.map(canonicalDestination)));
-  const stillLinked = remainingDestinations.has(await canonicalDestination(targetPath));
+  const stillLinked = remainingDestinations.has(await canonicalDestination(destination));
   const applied = agents?.applied_profile;
   const owned = await ownedProfileAt(destination, vaultPath);
   if (!stillLinked && applied && owned === applied) {

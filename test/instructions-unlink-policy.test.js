@@ -147,6 +147,43 @@ test('other providers and custom instruction paths still unlink with Claude inst
   assert.equal((await lstat(claude)).isSymbolicLink(), true);
 });
 
+test('unlink resolves a unique directory alias and keeps separately configured aliases', async (t) => {
+  const { home, vault, codex, claude, cli } = await fixture(t);
+  const alias = async (target, name) => {
+    const directory = path.join(home, name);
+    await symlink(path.dirname(target), directory, 'dir');
+    return path.join(directory, path.basename(target));
+  };
+  const otherCodex = await alias(codex, 'codex-alias');
+  const unconfiguredAlias = await alias(codex, 'codex-lookup');
+  const otherClaude = await alias(claude, 'claude-alias');
+  const unrelated = path.join(home, 'project', 'AGENTS.md');
+  await mkdir(path.dirname(unrelated));
+  await symlink(await realpath(codex), unrelated);
+  await assert.rejects(() => cli(['instructions', 'unlink', unrelated]), /path is not linked/);
+  assert.equal((await lstat(unrelated)).isSymbolicLink(), true);
+
+  await cli(['instructions', 'link', otherCodex]);
+  await assert.rejects(() => cli(['instructions', 'unlink', unconfiguredAlias]), /Several configured global instructions paths/);
+  await cli(['instructions', 'unlink', otherCodex]);
+  assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, [codex, claude]);
+  assert.equal((await lstat(codex)).isSymbolicLink(), true);
+  await cli(['instructions', 'unlink', unconfiguredAlias]);
+  assert.equal((await lstat(codex)).isSymbolicLink(), false);
+  assert.equal(await readFile(codex, 'utf8'), content);
+
+  await assert.rejects(() => cli(['instructions', 'unlink', otherClaude]), /Claude instructions are automatically managed/);
+  await cli(['instructions', 'link', otherClaude]);
+  await assert.rejects(() => cli(['instructions', 'unlink', otherClaude]), /Claude instructions are automatically managed/);
+  const customClaude = path.join(home, 'project', 'CLAUDE.md');
+  await cli(['instructions', 'link', customClaude]);
+  await cli(['instructions', 'unlink', customClaude]);
+  assert.equal((await lstat(customClaude)).isFile(), true);
+  assert.equal(await readFile(customClaude, 'utf8'), content);
+  assert.equal((await lstat(claude)).isSymbolicLink(), true);
+  assert.equal((await lstat(unrelated)).isSymbolicLink(), true);
+});
+
 for (const claudeOnly of [false, true]) {
   test(`instruction settings offer only supported unlink choices with ${claudeOnly ? 'Claude alone' : 'Codex and Claude'}`, async (t) => {
     const { codex, claude, cli } = await fixture(t, { claudeOnly });
