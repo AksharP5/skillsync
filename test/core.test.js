@@ -888,111 +888,70 @@ test('an unmanaged instruction conflict preserves every destination regardless o
   }
 });
 
-test('remote profile selection stays pending until that device applies it', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const remote = path.join(root, 'remote', 'AGENTS.md');
-  const alternate = path.join(root, 'alternate', 'AGENTS.md');
-  await mkdir(path.dirname(remote), { recursive: true });
-  await mkdir(path.dirname(alternate), { recursive: true });
-  await writeFile(remote, '# Original\n');
-  await writeFile(alternate, '# Alternate\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'remote',
-    profile: 'original',
-    sourcePath: remote,
-  });
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'controller',
-    profile: 'alternate',
-    sourcePath: alternate,
-  });
-  const originalLink = await readlink(remote);
-  const reportedBeforeAssignment = await readFile(path.join(vault, 'state', 'remote.json'), 'utf8');
-  const desiredBeforeAssignment = await readFile(path.join(vault, 'devices', 'remote.json'), 'utf8');
+for (const [rewriteLegacyManifest, title] of [
+  [false, 'remote profile selection stays pending until that device applies it'],
+  [true, 'v0.9 device rewrites cannot erase a profile assignment from another device'],
+]) {
+  test(title, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const vaultPath = path.join(root, 'vault');
+    const remote = path.join(root, 'remote', 'AGENTS.md');
+    const options = { vaultPath, deviceId: 'remote' };
+    for (const [deviceId, profile, directory, content] of [
+      ['remote', 'original', 'remote', '# Original\n'],
+      ['controller', 'alternate', 'alternate', '# Alternate\n'],
+    ]) {
+      const sourcePath = path.join(root, directory, 'AGENTS.md');
+      await mkdir(path.dirname(sourcePath), { recursive: true });
+      await writeFile(sourcePath, content);
+      await importGlobalInstructionsProfile({ vaultPath, deviceId, profile, sourcePath });
+    }
+    const originalLink = await readlink(remote);
+    const desiredPath = path.join(vaultPath, 'devices', 'remote.json');
+    const reportPath = path.join(vaultPath, 'state', 'remote.json');
+    const desiredBefore = await readFile(desiredPath);
+    const reportBefore = await readFile(reportPath);
+    const originalProfile = globalInstructionsVaultPath(vaultPath, 'original');
 
-  await assignGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'remote',
-    profile: 'alternate',
-  });
-  let device = await loadDevice(vault, 'remote');
-  assert.equal(device.instructions.agents.profile, 'alternate');
-  assert.equal(device.instructions.agents.applied_profile, 'original');
-  assert.equal(await readlink(remote), originalLink);
-  assert.equal(await readFile(path.join(vault, 'state', 'remote.json'), 'utf8'), reportedBeforeAssignment);
-  assert.equal(await readFile(path.join(vault, 'devices', 'remote.json'), 'utf8'), desiredBeforeAssignment);
-  assert.equal(
-    JSON.parse(await readFile(globalInstructionsAssignmentPath(vault, 'remote'), 'utf8')).profile,
-    'alternate',
-  );
-  assert.equal(await readFile(globalInstructionsVaultPath(vault, 'original'), 'utf8'), '# Original\n');
+    await assignGlobalInstructionsProfile({ ...options, profile: 'alternate' });
+    if (rewriteLegacyManifest) {
+      await writeFile(desiredPath, `${JSON.stringify({
+        version: 1,
+        device_id: 'remote',
+        display_name: 'remote',
+        desired_generation: 0,
+        applied_generation: 0,
+        targets: {},
+        installed: {},
+        global_installed: [],
+        detected: {},
+      }, null, 2)}\n`);
+    }
 
-  await initializeLocalPathState({ vaultPath: vault, deviceId: 'remote' });
-  await applyGlobalInstructions({ vaultPath: vault, deviceId: 'remote' });
-  await markDeviceApplied({ vaultPath: vault, deviceId: 'remote' });
-  device = await loadDevice(vault, 'remote');
-  assert.equal(device.instructions.agents.applied_profile, 'alternate');
-  assert.equal(device.desired_generation, device.applied_generation);
-  assert.equal(await readFile(remote, 'utf8'), '# Alternate\n');
-  await assert.rejects(
-    () => readFile(globalInstructionsVaultPath(vault, 'original'), 'utf8'),
-    { code: 'ENOENT' },
-  );
-});
+    const pending = await loadDevice(vaultPath, 'remote');
+    assert.equal(pending.instructions.agents.profile, 'alternate');
+    assert.equal(pending.instructions.agents.applied_profile, 'original');
+    const assignment = JSON.parse(await readFile(globalInstructionsAssignmentPath(vaultPath, 'remote'), 'utf8'));
+    assert.equal(assignment.profile, 'alternate');
+    const desiredAfter = await readFile(desiredPath);
+    if (rewriteLegacyManifest) assert.equal(Object.hasOwn(JSON.parse(desiredAfter.toString('utf8')), 'instructions'), false);
+    else assert.deepEqual(desiredAfter, desiredBefore);
+    assert.deepEqual(await readFile(reportPath), reportBefore);
+    assert.equal(await readlink(remote), originalLink);
+    assert.equal(await readFile(originalProfile, 'utf8'), '# Original\n');
+    if (rewriteLegacyManifest) return;
 
-test('v0.9 device rewrites cannot erase a profile assignment from another device', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const remote = path.join(root, 'remote', 'AGENTS.md');
-  const alternate = path.join(root, 'alternate', 'AGENTS.md');
-  await mkdir(path.dirname(remote), { recursive: true });
-  await mkdir(path.dirname(alternate), { recursive: true });
-  await writeFile(remote, '# Original\n');
-  await writeFile(alternate, '# Alternate\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'remote',
-    profile: 'original',
-    sourcePath: remote,
+    await initializeLocalPathState(options);
+    await applyGlobalInstructions(options);
+    await markDeviceApplied(options);
+    const applied = await loadDevice(vaultPath, 'remote');
+    assert.equal(applied.instructions.agents.applied_profile, 'alternate');
+    assert.equal(applied.desired_generation, applied.applied_generation);
+    assert.equal(await readFile(remote, 'utf8'), '# Alternate\n');
+    await assert.rejects(readFile(originalProfile), { code: 'ENOENT' });
   });
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'controller',
-    profile: 'alternate',
-    sourcePath: alternate,
-  });
-  await assignGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'remote',
-    profile: 'alternate',
-  });
-
-  const desiredPath = path.join(vault, 'devices', 'remote.json');
-  await writeFile(desiredPath, `${JSON.stringify({
-    version: 1,
-    device_id: 'remote',
-    display_name: 'remote',
-    desired_generation: 0,
-    applied_generation: 0,
-    targets: {},
-    installed: {},
-    global_installed: [],
-    detected: {},
-  }, null, 2)}\n`);
-
-  const desired = JSON.parse(await readFile(desiredPath, 'utf8'));
-  const assignment = JSON.parse(
-    await readFile(globalInstructionsAssignmentPath(vault, 'remote'), 'utf8'),
-  );
-  const device = await loadDevice(vault, 'remote');
-  assert.equal(Object.hasOwn(desired, 'instructions'), false);
-  assert.equal(assignment.profile, 'alternate');
-  assert.equal(device.instructions.agents.profile, 'alternate');
-  assert.equal(device.instructions.agents.applied_profile, 'original');
-});
+}
 
 test('one device profile can safely project to both Codex and OpenCode global paths', async () => {
   const root = await tempDir();
@@ -1101,43 +1060,47 @@ test('Cursor rule repair recognizes a missing generated file through aliased par
   assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Shared\n$/);
 });
 
+async function seedCursorInstructions(t) {
+  const root = await tempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { vaultPath: path.join(root, 'vault'), deviceId: 'macbook' };
+  const sourcePath = path.join(root, 'AGENTS.md');
+  const codex = path.join(root, '.codex', 'AGENTS.md');
+  const cursor = path.join(root, '.cursor', 'rules', 'skillsync.mdc');
+  await writeFile(sourcePath, '# Original\n');
+  await importGlobalInstructionsProfile({ ...options, profile: 'shared', sourcePath, targetPaths: [codex, cursor] });
+  return { options, codex, cursor };
+}
+
+async function assertStandaloneCursorRule(cursor, content) {
+  assert.equal((await lstat(cursor)).isFile(), true);
+  assert.equal(await readFile(cursor, 'utf8'), `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`);
+}
+
 for (const action of ['unlink', 'remote disable']) {
-  test(`Cursor ${action} preserves standalone instructions when the generated rule is missing`, async () => {
-    const root = await tempDir();
-    const vault = path.join(root, 'vault');
-    const source = path.join(root, 'AGENTS.md');
-    const codex = path.join(root, '.codex', 'AGENTS.md');
-    const cursor = path.join(root, '.cursor', 'rules', 'skillsync.mdc');
-    await writeFile(source, '# Original\n');
-    await importGlobalInstructionsProfile({
-      vaultPath: vault,
-      deviceId: 'macbook',
-      profile: 'shared',
-      sourcePath: source,
-      targetPaths: [codex, cursor],
-    });
-    const profile = globalInstructionsVaultPath(vault);
+  test(`Cursor ${action} preserves standalone instructions when the generated rule is missing`, async (t) => {
+    const { options, codex, cursor } = await seedCursorInstructions(t);
+    const profile = globalInstructionsVaultPath(options.vaultPath);
     await writeFile(profile, '# Latest instructions\n');
     await unlink(await realpath(cursor));
 
     if (action === 'unlink') {
-      await removeGlobalInstructionsPath({ vaultPath: vault, deviceId: 'macbook', targetPath: cursor });
+      await removeGlobalInstructionsPath({ ...options, targetPath: cursor });
       assert.equal((await lstat(codex)).isSymbolicLink(), true);
       assert.equal(await readFile(codex, 'utf8'), '# Latest instructions\n');
     }
     if (action === 'remote disable') {
       await unlink(codex);
       await writeFile(codex, '# Unmanaged local instructions\n');
-      await setGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'macbook', profile: null });
-      const applied = await applyGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
+      await setGlobalInstructionsProfile({ ...options, profile: null });
+      const applied = await applyGlobalInstructions(options);
       assert.equal(applied.enabled, false);
       assert.deepEqual(applied.prunedProfiles, ['shared']);
       assert.equal(await readFile(codex, 'utf8'), '# Unmanaged local instructions\n');
     }
 
-    assert.equal((await lstat(cursor)).isFile(), true);
-    assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Latest instructions\n$/);
-    const device = await loadLocalDevice(vault, 'macbook');
+    await assertStandaloneCursorRule(cursor, '# Latest instructions\n');
+    const device = await loadLocalDevice(options.vaultPath, options.deviceId);
     assert.equal(device.instructions.agents.applied_profile, action === 'unlink' ? 'shared' : null);
   });
 }
@@ -1181,45 +1144,30 @@ for (const localRule of [null, 'matching', 'different']) {
   });
 }
 
-test('Cursor rules preserve their format and latest profile content when switching, unlinking, and disabling', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const source = path.join(root, 'AGENTS.md');
-  const codex = path.join(root, '.codex', 'AGENTS.md');
-  const cursor = path.join(root, '.cursor', 'rules', 'skillsync.mdc');
-  await writeFile(source, '# Original\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    profile: 'shared',
-    sourcePath: source,
-    targetPaths: [codex, cursor],
-  });
+test('Cursor rules preserve their format and latest profile content when switching, unlinking, and disabling', async (t) => {
+  const { options, codex, cursor } = await seedCursorInstructions(t);
   const originalRule = await realpath(cursor);
-  const alternate = globalInstructionsVaultPath(vault, 'alternate');
+  const alternate = globalInstructionsVaultPath(options.vaultPath, 'alternate');
   await mkdir(path.dirname(alternate), { recursive: true });
   await writeFile(alternate, '# Alternate\n');
-  await selectGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'macbook', profile: 'alternate' });
+  await selectGlobalInstructionsProfile({ ...options, profile: 'alternate' });
   assert.equal(await readFile(codex, 'utf8'), '# Alternate\n');
   assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Alternate\n$/);
   await assert.rejects(() => lstat(originalRule), { code: 'ENOENT' });
 
   await writeFile(alternate, '# Updated before unlink\n');
-  await removeGlobalInstructionsPath({ vaultPath: vault, deviceId: 'macbook', targetPath: cursor });
-  assert.equal((await lstat(cursor)).isFile(), true);
-  assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Updated before unlink\n$/);
+  await removeGlobalInstructionsPath({ ...options, targetPath: cursor });
+  await assertStandaloneCursorRule(cursor, '# Updated before unlink\n');
 
   await selectGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
+    ...options,
     profile: 'alternate',
     targetPaths: [codex, cursor],
   });
   const generatedRule = await realpath(cursor);
   await writeFile(alternate, '# Updated before disable\n');
-  await disableGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
-  assert.equal((await lstat(cursor)).isFile(), true);
-  assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Updated before disable\n$/);
+  await disableGlobalInstructions(options);
+  await assertStandaloneCursorRule(cursor, '# Updated before disable\n');
   assert.equal(await readFile(codex, 'utf8'), '# Updated before disable\n');
   await assert.rejects(() => lstat(generatedRule), { code: 'ENOENT' });
 });
