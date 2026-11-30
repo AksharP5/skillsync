@@ -1178,9 +1178,10 @@ async function pluginsCommand(rest = []) {
   for (const device of devices) {
     const assignment = assignmentByDevice.get(device.device_id);
     const profile = assignment ? profileByName.get(assignment.profile) : null;
-    const profileHash = profile ? pluginProfileHash(profile) : null;
+    let profileHash;
     let state = stateByDevice.get(device.device_id);
     if (device.device_id === config.deviceId) {
+      profileHash = profile ? pluginProfileHash(profile) : null;
       const installedBySelector = new Map(
         localInspection.installed.map((plugin) => [plugin.selector, plugin]),
       );
@@ -1221,7 +1222,7 @@ async function pluginsCommand(rest = []) {
       assignment
       && profile
       && state?.applied_profile === assignment.profile
-      && state?.applied_profile_hash === profileHash
+      && state?.applied_profile_hash === (profileHash ?? pluginProfileHash(profile))
       && !missing
       && !disabled,
     );
