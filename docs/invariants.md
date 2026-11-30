@@ -10,6 +10,14 @@ The representation splits the set into a list of local targets and one global me
 
 [The persisted-state test](../test/assignment-properties.test.js) runs all 192 combinations of prior state, request and operation for two local targets and the global assignment. It also checks the generation, the unrelated skill and the matrix diff after reading the manifest back.
 
+## Cleanup eligibility
+
+For a single inventory revision, let `N` be the registered names, `T` the keys of all devices’ target assignment maps, `G` the names in their global assignments, and `D` the names in their reported scans. For distinct ASCII names, `listUnusedSkills` returns `N ∖ (T ∪ G ∪ D)`. Assume all manifests were read successfully, and use the current scan only when its revision matches.
+
+To see this, start with an empty set. For each device, `presentSkillNames` inserts every key of the target assignment map, every global assignment, and each nonempty reported name. Set insertion preserves existing members. By induction over devices, the final set is exactly `T ∪ G ∪ D`. Filtering registered names by nonmembership gives the result. This proves eligibility for a fixed revision. A later assignment changes the input, and a rejected push may require restoring an already swept folder.
+
+In two Git clones, a device can gain any subset of the three references after the sweeping device enumerates unused skills. The [eight-case regression](../test/cleanup-assignment-race.test.js) checks the final registry and file contents after reconciliation, including the empty subset. It exercises one ordering of the two pushes.
+
 ## Registry publication
 
 Before serialization, two imports of different skills could both read the same registry, create both folders and each write a snapshot containing only its own addition. Both returned success. Now the references lease covers comparison, import, registry publication and rollback. Assuming cooperating importers, the next successful import reads the preceding winner's registry. Induction over those successful imports therefore preserves the union of their skill names. Contending callers can retry a busy result. A caller which supplies its own full registry snapshot still owns its freshness.
