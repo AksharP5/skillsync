@@ -10,6 +10,14 @@ The representation splits the set into a list of local targets and one global me
 
 [The persisted-state test](../test/assignment-properties.test.js) runs all 192 combinations of prior state, request and operation for two local targets and the global assignment. It also checks the generation, the unrelated skill and the matrix diff after reading the manifest back.
 
+### Legacy device paths
+
+Assume cooperating writers, valid manifests, and a successful edit under the references lease. The filename determines the device ID. An effective assignment change, including removal during skill deletion, advances the desired generation once per affected device and preserves the applied generation.
+
+If a separate report exists, the edit leaves its bytes and the private state unchanged. If only a merged legacy manifest holds the report, the edit writes the previously tracked target, scan, and instruction paths to a separate report before replacing the desired manifest. The report records the effective auto-adopt setting so the format change preserves its default. The owner can use this report to initialize its private state. Its next successful report omits the paths.
+
+[Legacy path preservation](../test/vault-delete-assignments.test.js) · [Split reports](../test/core.test.js) · [Applied generation](../test/applied-generation.test.js)
+
 ## Registry publication
 
 Before serialization, two imports of different skills could both read the same registry, create both folders and each write a snapshot containing only its own addition. Both returned success. Now the references lease covers comparison, import, registry publication and rollback. Assuming cooperating importers, the next successful import reads the preceding winner's registry. Induction over those successful imports therefore preserves the union of their skill names. Contending callers can retry a busy result. A caller which supplies its own full registry snapshot still owns its freshness.
