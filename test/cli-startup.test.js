@@ -1,20 +1,19 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { git } from '../src/core/git.js';
 
 const execFileAsync = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
 async function fixture(t, loader) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-startup-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-startup-');
   await writeFile(path.join(root, 'loader.mjs'), loader);
   const preload = path.join(root, 'preload.mjs');
   await writeFile(preload, `import { register } from 'node:module';

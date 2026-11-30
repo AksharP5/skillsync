@@ -1,18 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
+
+import { tempDir } from '../test-support/temp-dir.js';
 
 const execFileAsync = promisify(execFile);
 const gitModule = new URL('../src/core/git.js', import.meta.url).href;
 const pluginsModule = new URL('../src/core/plugins.js', import.meta.url).href;
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-command-path-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-command-path-');
   const bin = path.join(root, 'inherited-bin');
   const loginBin = path.join(root, 'login-bin');
   await mkdir(bin);

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
   addGlobalInstructionsPath,
@@ -20,8 +20,7 @@ import {
 const rulePrefix = '---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n';
 
 async function cursorFixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-cursor-alias-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-cursor-alias-');
   const physicalCursor = path.join(root, 'dotfiles', 'cursor');
   await mkdir(path.join(physicalCursor, 'rules'), { recursive: true });
   await symlink(physicalCursor, path.join(root, '.cursor'), 'dir');

@@ -1,17 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstat, mkdtemp, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, readFile, readdir, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { writeJson } from '../src/core/fs.js';
 import { generateGroups } from '../src/core/groups.js';
 import { saveRegistry } from '../src/core/registry.js';
 
 async function createVault(t, packs) {
-  const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-groups-test-'));
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  const vaultPath = await tempDir(t, 'skillsync-groups-test-');
   await saveRegistry(vaultPath, { skills: { example: {} } });
   await writeJson(path.join(vaultPath, 'groups.json'), { packs });
   await generateGroups({ vaultPath });

@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { acquireDirectoryLease } from '../src/core/lease.js';
 
 test('lease ownership follows the recorded process incarnation for both owner formats', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-lease-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-lease-');
   const lock = path.join(root, 'lock');
   const release = await acquireDirectoryLease(root);
   const [name] = await readdir(lock);

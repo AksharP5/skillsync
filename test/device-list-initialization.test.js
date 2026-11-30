@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { listDevices } from '../src/core/device.js';
 
 for (const populated of [false, true]) {
   test(`listing ${populated ? 'reported-only devices initializes an incomplete vault' : 'an empty vault preserves its minimal layout'}`, async (t) => {
-    const vault = await mkdtemp(path.join(tmpdir(), 'skillsync-list-init-'));
-    t.after(() => rm(vault, { recursive: true, force: true }));
+    const vault = await tempDir(t, 'skillsync-list-init-');
     if (populated) {
       await mkdir(path.join(vault, 'state'));
       for (const deviceId of ['second', 'first']) {

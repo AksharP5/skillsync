@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { loadConfig, saveConfig } from '../src/core/config.js';
 
 test('saving a symlinked config updates the linked file and keeps the link', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-config-link-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-config-link-');
   const dotfile = path.join(root, 'dotfiles', 'skillsync.json');
   const configPath = path.join(root, '.config', 'skillsync', 'config.json');
   await mkdir(path.dirname(dotfile), { recursive: true });

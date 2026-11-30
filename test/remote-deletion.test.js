@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, installSkill, loadLocalDevice } from '../src/core/device.js';
 import { commitAllIfChanged, git, gitPrivatePath } from '../src/core/git.js';
 import { deleteSkillFromVault, ensureVault, rebuildRegistry } from '../src/core/registry.js';
@@ -13,8 +14,7 @@ import { syncVault } from '../src/core/sync.js';
 const cache = Buffer.from([0, 255, 10, 123, 34, 108, 111, 99, 97, 108, 34, 58, 116, 114, 117, 101, 125]);
 
 async function deletionFixture(t, { ignore = 'root', mode = 'symlink', gitDir, extraSkills = [] } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-remote-deletion-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-remote-deletion-');
   const remote = path.join(root, 'remote.git');
   const local = path.join(root, 'local');
   const other = path.join(root, 'other');

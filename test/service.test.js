@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   bootstrapLaunchAgent,
   daemonInvocation,
@@ -36,8 +36,7 @@ test('launchd retries only busy failures and stops after at most twenty attempts
 });
 
 test('daemonInvocation selects the first executable file on PATH, including symlinks', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-service-path-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-service-path-');
   const executable = path.join(root, 'installed', 'skillsync');
   const entries = ['missing', 'directory', 'plain', 'installed', 'linked'];
   for (const entry of entries) await mkdir(path.join(root, entry));

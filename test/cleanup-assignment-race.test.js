@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, initializeLocalPathState, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { ensureVault, loadRegistry, rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
@@ -16,8 +16,7 @@ async function clone(remote, vaultPath) {
 }
 
 test('a skill removed by cleanup comes back if another device assigns it before the removal is pushed', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-cleanup-race-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-cleanup-race-');
   const remote = path.join(root, 'remote.git');
   const cleaner = path.join(root, 'cleaner');
   const assigner = path.join(root, 'assigner');

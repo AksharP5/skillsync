@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, managedProjections } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
 async function createCopies(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-multiple-copies-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-multiple-copies-');
   const vaultPath = path.join(root, 'vault');
   const source = path.join(vaultPath, 'skills', 'example');
   await mkdir(source, { recursive: true });

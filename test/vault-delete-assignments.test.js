@@ -1,16 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { loadDevice } from '../src/core/device.js';
 import { deleteSkillFromVault, ensureVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 
 for (const targetAssigned of [false, true]) {
   test(`vault deletion preserves unrelated legacy global assignments ${targetAssigned ? 'with' : 'without'} a target assignment`, async (t) => {
-    const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-vault-delete-'));
-    t.after(() => rm(vaultPath, { recursive: true, force: true }));
+    const vaultPath = await tempDir(t, 'skillsync-vault-delete-');
     await ensureVault(vaultPath);
     for (const name of ['deleted', 'retained']) {
       await mkdir(path.join(vaultPath, 'skills', name));

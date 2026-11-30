@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
+import fs, { chmod, lstat, mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   initializeLocalPathState,
@@ -20,8 +20,7 @@ import { syncVault } from '../src/core/sync.js';
 const permissionFailure = { skip: process.platform === 'win32' || !process.getuid || process.getuid() === 0 };
 
 async function fixture(t, mode = 'symlink', gitBacked = false) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-target-state-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-target-state-');
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'old');
   const nextTarget = path.join(root, 'new');
