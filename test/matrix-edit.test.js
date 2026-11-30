@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { addTarget, newDevice, saveDevice, setSkillTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
@@ -54,7 +55,7 @@ async function fixture(t, { initialTargets = [], staged = { demo: ['codex'] }, u
   const configDir = path.join(root, '.config', 'skillsync');
   await mkdir(configDir, { recursive: true });
   await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId: 'controller' }));
-  await writeFile(path.join(root, 'prompts.mjs'), `import assert from 'node:assert/strict';
+  const preload = await writePromptPreload(root, `import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { setSkillTargets } from ${JSON.stringify(pathToFileURL(path.resolve('src/core/device.js')).href)};
 import { git } from ${JSON.stringify(pathToFileURL(path.resolve('src/core/git.js')).href)};
@@ -87,13 +88,6 @@ export async function confirm({ message }) {
 }
 export async function input() { throw Error('Unexpected input'); }
 `);
-  await writeFile(path.join(root, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return { url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true };
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(root, 'preload.mjs');
-  await writeFile(preload, `import { register } from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
 
   const edit = () => execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), 'matrix', '--edit'], { env, timeout: 15000 });
   const manifests = async () => ({

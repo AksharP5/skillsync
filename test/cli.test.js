@@ -21,6 +21,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import {
   addTarget,
   applyLinks,
@@ -214,17 +215,6 @@ exit 1
   };
 }
 
-async function interactivePreload(home, prompts) {
-  await writeFile(path.join(home, 'prompts.mjs'), prompts);
-  await writeFile(path.join(home, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url:new URL('./prompts.mjs',import.meta.url).href,shortCircuit:true};
-  return nextResolve(specifier,context);
-}`);
-  await writeFile(path.join(home, 'preload.mjs'), `import {register} from 'node:module';
-register('./loader.mjs',import.meta.url); process.stdin.isTTY=true;`);
-  return path.join(home, 'preload.mjs');
-}
-
 for (const mode of ['existing', 'owned', 'cancel']) {
   test(`interactive setup respects the ${mode} vault choice`, async (t) => {
     const home = await tempDir(t);
@@ -233,7 +223,7 @@ for (const mode of ['existing', 'owned', 'cancel']) {
     await git(['init', '--bare', '-b', 'main', repo]);
     const url = `file://${repo}`;
     const env = await setupEnv(home, url);
-    const preload = await interactivePreload(home, `import assert from 'node:assert/strict';
+    const preload = await writePromptPreload(home, `import assert from 'node:assert/strict';
 const mode = process.env.SKILLSYNC_TEST_SETUP_MODE;
 export async function select({choices}) {
   if (mode === 'cancel') return null;
@@ -1385,7 +1375,7 @@ if [ "$2" = 'command -v agent' ]; then [ "$SKILLSYNC_TEST_CURSOR" = true ]; exit
 exec /bin/sh "$@"
 `);
     await chmod(path.join(bin, 'sh'), 0o755);
-    const preload = await interactivePreload(home, `export async function select({message}) {
+    const preload = await writePromptPreload(home, `export async function select({message}) {
   const actions = {'SkillSync':'settings','Settings':'toggle-instructions','Global AGENTS.md profiles':'link'};
   if (!actions[message]) throw Error('Unexpected prompt: ' + message);
   return actions[message];

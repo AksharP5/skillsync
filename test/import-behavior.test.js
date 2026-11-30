@@ -6,6 +6,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
@@ -141,7 +142,7 @@ test('interactive import omits renamed owned copies through a target directory a
   const { home, vault, target, managed, cli } = await managedImportFixture(t, { alias: true });
   const marker = await readFile(path.join(managed, '.skillsync-owned.json'), 'utf8');
   await makeSkill(target, 'z-new', '# New standalone skill');
-  await writeFile(path.join(home, 'prompts.mjs'), `import assert from 'node:assert/strict';
+  const preload = await writePromptPreload(home, `import assert from 'node:assert/strict';
 export async function checkbox({choices}) {
   assert.deepEqual(choices.map(({value}) => value.name), ['z-new']);
   return choices.map(({value}) => value);
@@ -150,13 +151,6 @@ export async function confirm() { throw Error('Unexpected confirm'); }
 export async function input() { throw Error('Unexpected input'); }
 export async function select() { throw Error('Unexpected select'); }
 `);
-  await writeFile(path.join(home, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true};
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(home, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
 
   await cli(['import', 'codex'], { NODE_OPTIONS: `--import=${preload}` });
 

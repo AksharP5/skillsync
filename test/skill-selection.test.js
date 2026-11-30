@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { addTarget, loadLocalDevice, scanTargets } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -48,7 +49,7 @@ async function fixture(t, confirmed) {
   const configDir = path.join(home, '.config', 'skillsync');
   await mkdir(configDir, { recursive: true });
   await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId: 'local' }));
-  await writeFile(path.join(root, 'prompts.mjs'), `import assert from 'node:assert/strict';
+  const preload = await writePromptPreload(root, `import assert from 'node:assert/strict';
 let menus = 0;
 export async function select({message}) {
   if (message === 'SkillSync') return menus++ === 0 ? 'skills' : 'quit';
@@ -69,13 +70,6 @@ export async function confirm({message, default: defaultValue}) {
 }
 export async function input() { throw Error('Unexpected input'); }
 `);
-  await writeFile(path.join(root, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true};
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(root, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
   const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') };
   const browse = () => execFileAsync(process.execPath, ['--import', preload, cliPath], { env, timeout: 15000 });
   const sync = () => execFileAsync(process.execPath, [cliPath, 'sync'], { env, timeout: 15000 });

@@ -6,6 +6,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symli
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 
@@ -46,7 +47,7 @@ async function fixture(t, { installed = true, manual = false, claudeOnly = false
   await symlink(gitExecutable.trim(), path.join(bin, 'git'));
   await symlink('/bin/sh', path.join(bin, 'sh'));
   if (installed) await writeFile(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-  await writeFile(path.join(home, 'prompts.mjs'), `
+  const preload = await writePromptPreload(home, `
 export async function select({message, choices}) {
   if (!process.env.SKILLSYNC_CAPTURE_CHOICES) throw Error('Unexpected prompt: ' + message);
   if (message === 'SkillSync') return 'settings';
@@ -58,17 +59,7 @@ export async function select({message, choices}) {
 export async function input() { throw Error('Unexpected input'); }
 export async function confirm() { throw Error('Unexpected confirmation'); }
 export async function checkbox() { throw Error('Unexpected checkbox'); }
-`);
-  await writeFile(path.join(home, 'loader.mjs'), `
-export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true};
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(home, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url);
-if (process.env.SKILLSYNC_CAPTURE_CHOICES) process.stdin.isTTY = true;
-`);
+`, { setupStdin: 'if (process.env.SKILLSYNC_CAPTURE_CHOICES) process.stdin.isTTY = true;' });
   const cli = (args, options = {}) => execFileAsync(process.execPath, [
     '--import', preload, path.resolve('src/cli.js'), ...args,
   ], {

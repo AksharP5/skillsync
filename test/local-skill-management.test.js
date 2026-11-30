@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import {
   addTarget,
   applyLinks,
@@ -73,7 +74,7 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   const confirmationMessage = action === 'update'
     ? 'Replace 1 local detected skill folder with vault-managed links/copies?'
     : 'Uninstall demo from this device?';
-  await writeFile(path.join(root, 'prompts.mjs'), `import { writeFile } from 'node:fs/promises';
+  const preload = await writePromptPreload(root, `import { writeFile } from 'node:fs/promises';
 let menus = 0;
 export async function select({message}) {
   if (message === 'SkillSync') return menus++ === 0 ? 'installed' : 'quit';
@@ -93,13 +94,6 @@ export async function confirm({message, default: defaultValue}) {
 
 export async function input() { throw Error('Unexpected input'); }
 `);
-  await writeFile(path.join(root, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true};
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(root, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
   const env = { ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), XDG_CONFIG_HOME: path.join(home, '.config') };
   const cli = (...args) => execFileAsync(process.execPath, [cliPath, ...args], { env, timeout: 15000 });
   const uninstall = () => execFileAsync(process.execPath, ['--import', preload, cliPath], { env, timeout: 15000 });
