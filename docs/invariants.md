@@ -24,6 +24,12 @@ Before serialization, two imports of different skills could both read the same r
 
 On first use, publishing a complete temporary file with an exclusive hard link gives initialization a single decision point. A successful link publishes the default. An existing valid destination wins. Filesystems without hard links use a lease and recheck the destination before writing. This prevents an earlier missing-file observation from overwriting a later import or policy update. The tests force that interleaving and start independent processes against an empty vault. [Registry publication and first reads](../test/registry-concurrency.test.js)
 
+## Instruction import
+
+Let `B` be the bytes returned by the initial read of the source. Assume existing vault profiles stay unchanged while the importer holds the instructions lease. If the requested profile exists, the import proceeds exactly when its bytes equal `B`. If the requested profile is new and deduplication is enabled, the importer reuses a candidate only after comparing both its hash and its bytes to `B`. In every remaining successful case it writes `B` to a new profile. These cases exhaust profile selection, so the selected canonical Markdown has contents `B` regardless of any later edit to the input file. This argument begins at the completed read and ends at profile selection.
+
+Previously, changing the source from different to equal bytes after the first read could make the importer accept a conflicting existing profile. Changing it back the other way could reject a legitimate match. The regression checks both edits for an explicitly requested existing profile and for duplicate discovery, then reads the deployed Markdown. [Concurrent source edits](../test/instructions-mutation-recovery.test.js)
+
 ## Backup retention
 
 For supported fixed-width UTC timestamps, the next backup timestamp is the maximum of the current time and one millisecond beyond every recognized previous timestamp. It therefore sorts after every recognized previous timestamp, even when the clock moves backward. Exhausting the supported year range fails before creating a backup.

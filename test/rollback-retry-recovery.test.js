@@ -66,29 +66,50 @@ for (const deferRecovery of [false, true]) {
   });
 }
 
-test('rollback reports a corrupt latest backup before changing the live projection', async (t) => {
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-latest-backup-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const vaultPath = path.join(root, 'vault');
-  const target = path.join(root, 'target');
-  const destination = path.join(target, 'demo');
-  const source = path.join(root, 'source');
-  await fs.mkdir(source);
-  await fs.mkdir(destination, { recursive: true });
-  await fs.writeFile(path.join(destination, 'SKILL.md'), 'Original\n');
-  const sourceFile = path.join(source, 'SKILL.md');
-  const options = { vaultPath, deviceId: 'local', roots: [target] };
-  const operations = [{ type: 'copy', destination, source }];
-  await fs.writeFile(sourceFile, 'First update\n');
-  await applyFilesystemPlan({ ...options, operations });
-  await fs.writeFile(sourceFile, 'Second update\n');
-  const { backupId } = await applyFilesystemPlan({ ...options, operations });
-  const manifest = path.join(vaultPath, '.skillsync-local', 'transactions', 'backups', 'local', backupId, 'manifest.json');
-  await fs.writeFile(manifest, '{');
-
-  await assert.rejects(rollbackLatestFilesystemBackup(options), new RegExp(`Could not read projection backup ${backupId}`));
-  assert.equal(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8'), 'Second update\n');
-});
+for (const damage of ['invalid JSON', 'unknown state', 'unreadable link']) {
+  test(`rollback stops at a backup with ${damage} and skips unfinished backups after repair`, async (t) => {
+    const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-latest-backup-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const vaultPath = path.join(root, 'vault');
+    const target = path.join(root, 'target');
+    const destination = path.join(target, 'demo');
+    const source = path.join(root, 'source');
+    await fs.mkdir(source);
+    await fs.mkdir(destination, { recursive: true });
+    await fs.writeFile(path.join(destination, 'SKILL.md'), 'Original\n');
+    const sourceFile = path.join(source, 'SKILL.md');
+    const options = { vaultPath, deviceId: 'local', roots: [target] };
+    const operations = [{ type: 'copy', destination, source }];
+    await fs.writeFile(sourceFile, 'First update\n');
+    const first = await applyFilesystemPlan({ ...options, operations });
+    await fs.writeFile(sourceFile, 'Second update\n');
+    const { backupId } = await applyFilesystemPlan({ ...options, operations });
+    const backups = path.join(vaultPath, '.skillsync-local', 'transactions', 'backups', 'local');
+    const manifest = path.join(backups, backupId, 'manifest.json');
+    const saved = await fs.readFile(manifest);
+    await fs.unlink(manifest);
+    if (damage === 'unreadable link') await fs.symlink('manifest.json', manifest);
+    else await fs.writeFile(manifest, damage === 'invalid JSON' ? '{' : JSON.stringify({ ...JSON.parse(saved), state: 'unknown' }));
+    await assert.rejects(rollbackLatestFilesystemBackup(options), (error) => {
+      const message = damage === 'unknown state' ? 'Invalid projection backup manifest' : 'Could not read projection backup';
+      assert.ok(error.message.includes(message) && error.message.includes(backupId));
+      if (damage === 'unreadable link') assert.equal(error.cause.code, 'ELOOP');
+      return true;
+    });
+    assert.equal(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8'), 'Second update\n');
+    await fs.unlink(manifest);
+    await fs.writeFile(manifest, saved);
+    for (const state of ['missing', 'in-progress']) {
+      const interrupted = path.join(backups, `29990101000000000-${state}`);
+      await fs.mkdir(interrupted);
+      if (state !== 'missing') await fs.writeFile(path.join(interrupted, 'manifest.json'), JSON.stringify({ state }));
+    }
+    for (const [id, bytes] of [[backupId, 'First update\n'], [first.backupId, 'Original\n']]) {
+      assert.equal((await rollbackLatestFilesystemBackup(options)).backupId, id);
+      assert.equal(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8'), bytes);
+    }
+  });
+}
 
 test('a failed capture preserves live files and earlier rollback even when its cleanup fails', async (t) => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-capture-cleanup-'));

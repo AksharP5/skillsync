@@ -79,6 +79,47 @@ async function managedImportFixture(t, { mode = 'copy', alias = false } = {}) {
   return { ...context, target, managed: path.join(target, 'a-managed') };
 }
 
+test('adding the canonical skill back to its vault preserves every file and the registry', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const skill = await makeSkill(home, 'shared', '# Original');
+  await writeFile(path.join(skill, 'notes.txt'), 'Keep these notes');
+  await cli(['add', skill]);
+  const vaultSkills = path.join(vault, 'skills');
+  const alias = path.join(home, 'skills-link');
+  await symlink(vaultSkills, alias, 'dir');
+  const registry = await readFile(path.join(vault, 'registry.json'), 'utf8');
+
+  for (const directory of [vaultSkills, alias]) {
+    const { stdout } = await cli(['add', path.join(directory, 'shared')]);
+    assert.match(stdout, /shared: already identical in vault/);
+    assert.equal(await readFile(path.join(vaultSkills, 'shared', 'SKILL.md'), 'utf8'), '---\nname: shared\n---\n# Original\n');
+    assert.equal(await readFile(path.join(vaultSkills, 'shared', 'notes.txt'), 'utf8'), 'Keep these notes');
+    assert.equal(await readFile(path.join(vault, 'registry.json'), 'utf8'), registry);
+  }
+});
+
+test('Hermes import uses each declared skill name and falls back to the folder name', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const skills = [
+    ['alternate-folder', 'declared', '---\nname: declared\n---\n# First\n'],
+    ['category/matching', 'matching', '---\nname: matching\n---\n# Second\n'],
+    ['category/unnamed', 'unnamed', '# Third\n'],
+  ];
+  for (const [relative, , contents] of skills) {
+    const folder = path.join(home, '.hermes', 'skills', relative);
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'SKILL.md'), contents);
+  }
+
+  await cli(['import', 'hermes']);
+
+  const registry = JSON.parse(await readFile(path.join(vault, 'registry.json'), 'utf8'));
+  assert.deepEqual(Object.keys(registry.skills).sort(), ['declared', 'matching', 'unnamed']);
+  for (const [, name, contents] of skills) {
+    assert.equal(await readFile(path.join(vault, 'skills', name, 'SKILL.md'), 'utf8'), contents);
+  }
+});
+
 for (const blocked of ['a-restricted', 'z-container/restricted']) {
   test(`agent import stops before copying any skills when ${blocked} is unreadable`, {
     skip: !process.getuid || process.getuid() === 0,

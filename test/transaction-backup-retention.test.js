@@ -18,6 +18,30 @@ test('failed backup attempts leave the last successful snapshot available', asyn
   await fs.writeFile(destination, 'original');
   const first = await applyFilesystemPlan(options);
   await fs.writeFile(destination, 'edited');
+  const backups = path.join(vaultPath, '.skillsync-local', 'transactions', 'backups', 'local');
+  for (const method of ['rename', 'chmod']) {
+    await t.test(`failed initial manifest ${method} discards the captured payload`, async (t) => {
+      const previousBackups = (await fs.readdir(backups)).sort();
+      const ioError = Object.assign(new Error('Cannot publish the backup manifest'), { code: 'EIO' });
+      const operation = fs[method];
+      const mock = t.mock.method(fs, method, async (from, to, ...rest) => {
+        const manifest = method === 'rename' ? to : from;
+        if (path.basename(manifest) === 'manifest.json' && JSON.parse(await fs.readFile(from)).state === 'in-progress') {
+          throw ioError;
+        }
+        return operation(from, to, ...rest);
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(applyFilesystemPlan(options), (error) => error === ioError);
+      } finally {
+        mock.mock.restore();
+        syncBuiltinESMExports();
+      }
+      assert.equal(await fs.readFile(destination, 'utf8'), 'edited');
+      assert.deepEqual((await fs.readdir(backups)).sort(), previousBackups);
+    });
+  }
   const copyFile = fs.copyFile;
   const error = Object.assign(new Error('Backup volume full'), { code: 'ENOSPC' });
   const mock = t.mock.method(fs, 'copyFile', (from, ...args) => {
@@ -34,7 +58,6 @@ test('failed backup attempts leave the last successful snapshot available', asyn
     mock.mock.restore();
     syncBuiltinESMExports();
   }
-  const backups = path.join(vaultPath, '.skillsync-local', 'transactions', 'backups', 'local');
   assert.deepEqual(await fs.readdir(backups), [first.backupId]);
   // Simulate old crashes before the manifest or recovery marker could be published.
   for (let attempt = 0; attempt < 10; attempt++) {

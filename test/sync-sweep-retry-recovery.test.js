@@ -25,6 +25,7 @@ async function fixture(t) {
     await git(['config', 'user.email', 'test@example.invalid'], repo);
     await git(['config', 'commit.gpgsign', 'false'], repo);
     await git(['config', 'core.hooksPath', '/dev/null'], repo);
+    await git(['config', 'core.autocrlf', 'false'], repo);
   };
   await configure(vaultPath);
   for (const name of skills) {
@@ -41,27 +42,41 @@ async function fixture(t) {
   return { root, vaultPath, observer };
 }
 
-for (const [position, blocked] of skills.entries()) {
-  test(`after deletion of ${blocked} fails, retry preserves newly assigned and detected skills`, async (t) => {
+for (const [blocked, recreated] of [
+  ['first'], ['second'], ['third'], [null, 'first'], [null, 'second'],
+]) {
+  const scenario = blocked ? `deletion of ${blocked} fails` : `${recreated} is recreated locally`;
+  test(`retry preserves newly assigned and detected skills when ${scenario}`, async (t) => {
     const { vaultPath, observer } = await fixture(t);
-    const blockedPath = path.join(vaultPath, 'skills', blocked);
-    const rename = fs.rename;
-    const failure = t.mock.method(fs, 'rename', (from, to) => {
-      if (from === blockedPath) throw new Error('Deletion interrupted');
-      return rename(from, to);
-    });
-    syncBuiltinESMExports();
+    const swept = blocked ? skills.slice(0, skills.indexOf(blocked)) : skills;
     const options = { vaultPath, deviceId: 'local' };
-    try {
-      await assert.rejects(syncVault(options), /Deletion interrupted/);
-    } finally {
-      failure.mock.restore();
+    if (blocked) {
+      const blockedPath = path.join(vaultPath, 'skills', blocked);
+      const rename = fs.rename;
+      const failure = t.mock.method(fs, 'rename', (from, to) => {
+        if (from === blockedPath) throw new Error('Deletion interrupted');
+        return rename(from, to);
+      });
       syncBuiltinESMExports();
+      try {
+        await assert.rejects(syncVault(options), /Deletion interrupted/);
+      } finally {
+        failure.mock.restore();
+        syncBuiltinESMExports();
+      }
+    } else {
+      assert.deepEqual((await syncVault({ ...options, pushChanges: false })).prunedSkills, skills);
     }
-    for (const [index, name] of skills.entries()) {
+    for (const name of skills) {
       const file = path.join(vaultPath, 'skills', name, 'SKILL.md');
-      if (index < position) await assert.rejects(fs.lstat(file), { code: 'ENOENT' });
+      if (swept.includes(name)) await assert.rejects(fs.lstat(file), { code: 'ENOENT' });
       else assert.equal(await fs.readFile(file, 'utf8'), `# ${name}\n`);
+    }
+    const localContents = Buffer.from('# Local copy\r\nCafé\r\n');
+    if (recreated) {
+      const directory = path.join(vaultPath, 'skills', recreated);
+      await fs.mkdir(directory);
+      await fs.writeFile(path.join(directory, 'SKILL.md'), localContents);
     }
     await saveDevice(observer, {
       ...newDevice('observer'),
@@ -72,15 +87,16 @@ for (const [position, blocked] of skills.entries()) {
     await git(['push'], observer);
     const result = await syncVault(options);
 
-    assert.deepEqual(result.restoredSkills, skills.slice(0, position));
-    assert.deepEqual(result.prunedSkills, ['third']);
     await git(['pull', '--ff-only'], observer);
     for (const checkout of [vaultPath, observer]) {
       assert.deepEqual((await fs.readdir(path.join(checkout, 'skills'))).sort(), ['first', 'second']);
       for (const name of ['first', 'second']) {
-        assert.equal(await fs.readFile(path.join(checkout, 'skills', name, 'SKILL.md'), 'utf8'), `# ${name}\n`);
+        const expected = name === recreated ? localContents : Buffer.from(`# ${name}\n`);
+        assert.deepEqual(await fs.readFile(path.join(checkout, 'skills', name, 'SKILL.md')), expected);
       }
     }
+    assert.deepEqual(result.restoredSkills, swept.filter((name) => name !== recreated && name !== 'third'));
+    assert.deepEqual(result.prunedSkills, swept.includes('third') ? [] : ['third']);
     const again = await syncVault(options);
     assert.deepEqual(again.restoredSkills, []);
     assert.deepEqual(again.prunedSkills, []);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -17,10 +17,23 @@ async function fixture(t) {
   return directory;
 }
 
-test('a vault on an unborn branch has no pending commits', async (t) => {
+test('pending history starts at the first commit on each branch, including an orphan', async (t) => {
   const vault = await fixture(t);
-  await git(['init'], vault);
-  assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
+  await git(['init', '-b', 'main'], vault);
+  await git(['config', 'user.name', 'SkillSync Test'], vault);
+  await git(['config', 'user.email', 'test@example.invalid'], vault);
+  for (const branch of ['main', 'orphan']) {
+    if (branch === 'orphan') await git(['switch', '--orphan', branch], vault);
+    assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
+    const filename = `${branch}.txt`;
+    await writeFile(path.join(vault, filename), `${branch} notes\n`);
+    assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
+    await git(['add', '--', filename], vault);
+    assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
+    await git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-m', branch], vault);
+    assert.equal((await git(['show', `HEAD:${filename}`], vault)).stdout, `${branch} notes\n`);
+    assert.deepEqual(await checkPendingGitHistory(vault), { commits: 1 });
+  }
 });
 
 test('vault validation reports metadata with the wrong file type', async (t) => {
@@ -148,25 +161,40 @@ test('import rejects names inherited from Object.prototype', () => {
   }
 });
 
-test('source discovery skips a SKILL.md directory and finds regular skill files', async (t) => {
+test('source discovery skips marker directories and links while finding neighboring skills', async (t) => {
   const source = await fixture(t);
-  await mkdir(path.join(source, 'invalid', 'SKILL.md'), { recursive: true });
-  await mkdir(path.join(source, 'valid'));
-  await writeFile(path.join(source, 'valid', 'SKILL.md'), '# Real skill\n');
-  assert.deepEqual((await discoverSkillFolders(source)).map(({ name }) => name), ['valid']);
+  for (const folder of ['invalid/SKILL.md/decoy', 'invalid/child', 'valid', 'valid/nested']) {
+    await mkdir(path.join(source, folder), { recursive: true });
+    await writeFile(path.join(source, folder, 'SKILL.md'), '# Real skill\n');
+  }
+  await mkdir(path.join(source, 'linked-marker'));
+  await symlink(path.join('..', 'valid', 'SKILL.md'), path.join(source, 'linked-marker', 'SKILL.md'));
+  await symlink('valid', path.join(source, 'linked-folder'), 'dir');
+  for (const fullDepth of [false, true]) {
+    const skills = await discoverSkillFolders(source, { fullDepth });
+    const expected = fullDepth ? ['invalid/child', 'valid', 'valid/nested'] : ['invalid/child', 'valid'];
+    assert.deepEqual(skills.map(({ relative }) => relative).sort(), expected);
+  }
 });
 
 test('daemon invocation keeps PATH directory whitespace and resolves relative installations', async (t) => {
   const directory = await fixture(t);
-  const bin = path.join(directory, 'bin ');
-  await mkdir(bin);
-  const command = path.join(bin, 'skillsync');
-  await writeFile(command, '#!/bin/sh\n', { mode: 0o755 });
-  const pathValue = path.relative(process.cwd(), bin);
-  assert.deepEqual(await daemonInvocation({ pathValue, cliPath: '/checkout/cli.js' }), {
-    command,
-    args: ['daemon'],
-  });
+  const plain = path.join(directory, 'bin');
+  const spaced = path.join(directory, 'bin ');
+  for (const bin of [plain, spaced]) {
+    await mkdir(bin);
+    await writeFile(path.join(bin, 'skillsync'), '#!/bin/sh\n', { mode: 0o755 });
+  }
+  for (const directories of [[plain, spaced], [spaced, plain]]) {
+    for (const relative of [false, true]) {
+      const entries = relative ? directories.map((bin) => path.relative(process.cwd(), bin)) : directories;
+      const pathValue = entries.join(path.delimiter);
+      assert.deepEqual(await daemonInvocation({ pathValue, cliPath: '/checkout/cli.js' }), {
+        command: path.join(directories[0], 'skillsync'),
+        args: ['daemon'],
+      });
+    }
+  }
 });
 
 test('systemd keeps control characters inside their quoted values', () => {
