@@ -2,7 +2,7 @@
 
 This index covers the 136 first-parent commits with subjects starting with `fix` through [`ef899df`](https://github.com/AksharP5/skillsync/commit/ef899df). The original diff records what went wrong. The tests exercise the behavior that callers still rely on. A commit that bundled several fixes can have different coverage for each one.
 
-The last column gives the domain actually checked. **Varied** means the test changes a bug-relevant input or order of events. **Exact** compares a declared value or output with a fixed contract. **Mixed** identifies commits where some scenarios still have only a fixed example. These checks do not exhaust operating system behavior or every concurrent schedule. [Proofs and counterexamples](invariants.md)
+The last column gives the domain actually checked. **Varied** means the test changes a bug-relevant input or order of events. **Exact** compares a declared value or output with a fixed contract. These checks do not exhaust operating system behavior or every concurrent schedule. [Proofs and counterexamples](invariants.md)
 
 | Original fix | Invariant | Tests | Cases checked |
 | --- | --- | --- | --- |
