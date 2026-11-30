@@ -4,6 +4,7 @@ import {
   lstat,
   mkdtemp,
   mkdir,
+  readdir,
   readFile,
   readlink,
   realpath,
@@ -1396,44 +1397,80 @@ test('remote instruction assignment waits for the target to report profile suppo
   assert.equal((await loadDevice(vault, 'remote')).instructions.agents.profile, 'shared');
 });
 
-for (const first of ['physical', 'alias']) {
-  test(`instruction paths sharing a file preserve one backup and stay linked until the last unlink (${first} first)`, async (t) => {
+for (const { name, targets, afterUnlink, otherContents } of [
+  { name: 'physical first', targets: ['physical', 'alias', 'other'], afterUnlink: ['alias', 'other'] },
+  { name: 'alias first', targets: ['alias', 'physical', 'other'], afterUnlink: ['physical', 'other'] },
+  {
+    name: 'repeated aliases interleaved across two existing files',
+    targets: ['alias', 'otherAlias', 'alias', 'physical', 'other', 'otherAlias'],
+    afterUnlink: ['otherAlias', 'physical', 'other'],
+    otherContents: '# Other local file\n',
+  },
+]) {
+  test(`instruction paths preserve one backup per file and stay linked until the last unlink (${name})`, async (t) => {
     const root = await tempDir();
     t.after(() => rm(root, { recursive: true, force: true }));
     const vaultPath = path.join(root, 'vault');
     const options = { vaultPath, deviceId: 'macbook' };
     const profile = globalInstructionsVaultPath(vaultPath);
-    const directory = path.join(root, 'physical');
-    const alias = path.join(root, 'alias');
-    const localFile = path.join(directory, 'AGENTS.md');
-    const aliasedFile = path.join(alias, 'AGENTS.md');
-    const otherFile = path.join(root, 'other', 'AGENTS.md');
+    const files = {
+      physical: path.join(root, 'physical', 'AGENTS.md'),
+      alias: path.join(root, 'alias', 'AGENTS.md'),
+      other: path.join(root, 'other', 'AGENTS.md'),
+      otherAlias: path.join(root, 'other-alias', 'AGENTS.md'),
+    };
     await mkdir(path.dirname(profile), { recursive: true });
-    await mkdir(directory);
-    await symlink(directory, alias, 'dir');
-    await writeFile(profile, '# Shared\n');
-    await writeFile(localFile, '# Local\n');
-    const [removed, remaining] = first === 'alias' ? [aliasedFile, localFile] : [localFile, aliasedFile];
+    await mkdir(path.dirname(files.physical));
+    await symlink(path.dirname(files.physical), path.dirname(files.alias), 'dir');
+    if (otherContents) {
+      await mkdir(path.dirname(files.other));
+      await writeFile(files.other, otherContents);
+      await symlink(path.dirname(files.other), path.dirname(files.otherAlias), 'dir');
+    }
+    const localContents = '# Local\n';
+    const sharedContents = '# Shared\n';
+    await writeFile(profile, sharedContents);
+    await writeFile(files.physical, localContents);
     const selected = await selectGlobalInstructionsProfile({
-      ...options, profile: 'shared', targetPaths: [removed, remaining, otherFile],
+      ...options, profile: 'shared', targetPaths: targets.map((target) => files[target]),
     });
-    assert.equal(selected.backups.length, 1);
-    assert.equal(await readFile(selected.backups[0].backup, 'utf8'), '# Local\n');
-    assert.equal(await realpath(removed), await realpath(profile));
+    const profilePath = await realpath(profile);
+    const [removed, remaining] = targets[0] === 'alias'
+      ? [files.alias, files.physical]
+      : [files.physical, files.alias];
+    const deployed = [removed, ...afterUnlink.map((target) => files[target])];
+    for (const file of deployed) {
+      assert.equal(await realpath(file), profilePath);
+      assert.equal(await readFile(file, 'utf8'), sharedContents);
+    }
+
+    const backupPaths = [];
+    for (const [file, previous] of [[files.physical, localContents], [files.other, otherContents]]) {
+      const directory = await realpath(path.dirname(file));
+      const backups = (await readdir(directory))
+        .filter((name) => name.startsWith('AGENTS.md.skillsync-backup-'))
+        .map((name) => path.join(directory, name));
+      assert.deepEqual(await Promise.all(backups.map((backup) => readFile(backup, 'utf8'))), previous ? [previous] : []);
+      backupPaths.push(...backups);
+    }
+    assert.deepEqual(
+      (await Promise.all(selected.backups.map(({ backup }) => realpath(backup)))).sort(),
+      backupPaths.sort(),
+    );
 
     const result = await removeGlobalInstructionsPath({ ...options, targetPath: removed });
-    assert.deepEqual(result.paths, [remaining, otherFile]);
-    assert.equal(await realpath(remaining), await realpath(profile));
+    assert.deepEqual(result.paths, deployed.slice(1));
+    assert.equal(await realpath(remaining), profilePath);
     await writeFile(profile, '# Updated\n');
     await applyGlobalInstructions(options);
-    for (const file of [removed, remaining, otherFile]) {
-      assert.equal(await realpath(file), await realpath(profile));
+    for (const file of deployed) {
+      assert.equal(await realpath(file), profilePath);
       assert.equal(await readFile(file, 'utf8'), '# Updated\n');
     }
     await removeGlobalInstructionsPath({ ...options, targetPath: remaining });
-    assert.equal((await lstat(localFile)).isFile(), true);
-    assert.equal(await readFile(localFile, 'utf8'), '# Updated\n');
-    assert.equal(await realpath(otherFile), await realpath(profile));
+    assert.equal((await lstat(files.physical)).isFile(), true);
+    assert.equal(await readFile(files.physical, 'utf8'), '# Updated\n');
+    assert.equal(await realpath(files.other), profilePath);
   });
 }
 
