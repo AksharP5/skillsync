@@ -1,10 +1,10 @@
-import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { newDevice, saveDevice, setGlobalInstructionsProfile } from '../src/core/device.js';
 import { commitAllIfChanged, git, gitPrivatePath } from '../src/core/git.js';
 import {
@@ -26,8 +26,7 @@ for (const [selected, applied] of [['shared', 'team'], ['team', 'shared']]) {
     const body = bodies[applied];
     const cursorBody = '---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n' + body;
     const cursorPath = path.join('globals', 'cursor', `${applied}.mdc`);
-    await git(['init', '--bare', '-b', 'main', remote]);
-    await git(['clone', remote, vaultPath]);
+    await initGitVault(vaultPath, remote);
     await ensureVault(vaultPath);
     const source = globalInstructionsVaultPath(vaultPath, 'team');
     await mkdir(path.dirname(source), { recursive: true });
@@ -37,8 +36,7 @@ for (const [selected, applied] of [['shared', 'team'], ['team', 'shared']]) {
     await mkdir(path.join(vaultPath, path.dirname(cursorPath)), { recursive: true });
     await writeFile(path.join(vaultPath, cursorPath), cursorBody);
     await saveDevice(vaultPath, newDevice('sweeper'));
-    await commitAllIfChanged(vaultPath, 'seed instruction profiles');
-    await git(['push', '-u', 'origin', 'main'], vaultPath);
+    await publishGitVault(vaultPath, remote, 'seed instruction profiles');
     await git(['clone', remote, other]);
 
     const destination = path.join(root, 'other-config', 'AGENTS.md');
@@ -83,15 +81,13 @@ test('sync cannot publish a new assignment whose instructions profile was alread
   const remote = path.join(root, 'remote.git');
   const cleaner = path.join(root, 'cleaner');
   const controller = path.join(root, 'controller');
-  await git(['init', '--bare', '-b', 'main', remote]);
-  await git(['clone', remote, cleaner]);
+  await initGitVault(cleaner, remote);
   await ensureVault(cleaner);
   await saveDevice(cleaner, { ...newDevice('reader'), instructions: { version: 1 } });
   const source = globalInstructionsVaultPath(cleaner, 'team');
   await mkdir(path.dirname(source), { recursive: true });
   await writeFile(source, '# Team instructions\n');
-  await commitAllIfChanged(cleaner, 'seed unused team instructions');
-  await git(['push', '-u', 'origin', 'main'], cleaner);
+  await publishGitVault(cleaner, remote, 'seed unused team instructions');
   await git(['clone', remote, controller]);
 
   await assignGlobalInstructionsProfile({ vaultPath: controller, deviceId: 'reader', profile: 'team' });

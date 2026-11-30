@@ -1,4 +1,3 @@
-import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -6,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { newDevice, saveDevice } from '../src/core/device.js';
 import { commitAllIfChanged, git } from '../src/core/git.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
@@ -16,9 +16,7 @@ async function fixture(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const remote = path.join(root, 'remote');
   const vaultPath = path.join(root, 'vault');
-  const observer = path.join(root, 'observer');
-  await git(['init', '--bare', '-b', 'main', remote]);
-  await git(['clone', '--quiet', remote, vaultPath]);
+  await initGitVault(vaultPath, remote);
   const first = path.join(vaultPath, 'skills', 'first');
   const second = path.join(vaultPath, 'skills', 'second');
   for (const skill of [first, second]) {
@@ -28,14 +26,14 @@ async function fixture(t) {
   await rebuildRegistry(vaultPath);
   await setVaultPolicy({ vaultPath, name: 'delete_unassigned_skills', enabled: true });
   await saveDevice(vaultPath, newDevice('local'));
-  await commitAllIfChanged(vaultPath, 'seed vault');
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
-  await git(['clone', '--quiet', remote, observer]);
-  return { root, vaultPath, observer, first, second };
+  await publishGitVault(vaultPath, remote, 'seed vault');
+  return { root, vaultPath, remote, first, second };
 }
 
 test('sync restores a newly referenced skill after a later automatic deletion fails', async (t) => {
-  const { vaultPath, observer, first, second } = await fixture(t);
+  const { root, vaultPath, remote, first, second } = await fixture(t);
+  const observer = path.join(root, 'observer');
+  await git(['clone', '--quiet', remote, observer]);
   const rename = fs.rename;
   const failure = t.mock.method(fs, 'rename', async (from, to) => {
     if (from === second) throw new Error('Second deletion failed');
@@ -102,7 +100,7 @@ test('overlapping syncs cannot replace their checkpoint and linked worktrees rem
 });
 
 test('a failed pull cannot create a recovery checkpoint that blocks a repaired vault', async (t) => {
-  const { root, vaultPath } = await fixture(t);
+  const { root, vaultPath, remote } = await fixture(t);
   const options = { vaultPath, pushChanges: false };
   const unsupported = path.join(vaultPath, 'skills', 'constructor');
   await fs.mkdir(unsupported);
@@ -112,7 +110,7 @@ test('a failed pull cannot create a recovery checkpoint that blocks a repaired v
   assert.equal(await fs.readFile(path.join(unsupported, 'notes.md'), 'utf8'), 'Local notes\n');
 
   await fs.rename(unsupported, path.join(root, 'notes'));
-  await git(['remote', 'set-url', 'origin', path.join(root, 'remote')], vaultPath);
+  await git(['remote', 'set-url', 'origin', remote], vaultPath);
   await syncVault(options);
   assert.equal(await fs.readFile(path.join(root, 'notes', 'notes.md'), 'utf8'), 'Local notes\n');
 });
