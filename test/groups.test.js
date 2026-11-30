@@ -18,6 +18,76 @@ async function createVault(t, packs) {
   return vaultPath;
 }
 
+for (const [description, names] of [
+  ['case', ['Tools', 'tools']],
+  ['normalization', ['résumé', 're\u0301sume\u0301']],
+  ['Unicode encoding', ['mark\uD800', 'mark\uFFFD']],
+]) {
+  test(`pack output names that differ in ${description} follow the destination filesystem`, async (t) => {
+    const directory = await createVault(t, { retained: ['example'] });
+    const vaultPath = path.relative(process.cwd(), directory);
+    const [first, second] = names;
+    const file = (name) => path.join(vaultPath, name);
+    const pack = (name) => file(`packs/${name}.json`);
+    const page = (name) => file(`groups/${name}.md`);
+    const generate = (write = true) => generateGroups({ vaultPath, write });
+    await saveRegistry(vaultPath, { skills: { example: {}, first: {}, second: {} } });
+    const setPacks = (left, right) => writeJson(file('groups.json'), {
+      packs: { retained: ['example'], [first]: [left], [second]: [right] },
+    });
+    // Query the actual destination using native lookup, independently of generation.
+    await writeFile(pack(first), '', { flag: 'wx' });
+    const aliased = await lstat(pack(second)).then(() => true, (error) => {
+      if (error.code === 'ENOENT') return false;
+      throw error;
+    });
+    await unlink(pack(first));
+
+    const outputs = async () => {
+      const names = ['README.md', 'GROUPS.md'];
+      for (const folder of ['packs', 'groups']) {
+        const entries = await readdir(file(folder));
+        names.push(...entries.sort().map((entry) => path.join(folder, entry)));
+      }
+      return Promise.all(names.map(async (name) => [name, await readFile(file(name))]));
+    };
+    const checkPack = async (name, skill) => {
+      const manifest = JSON.parse(await readFile(pack(name)));
+      assert.equal(manifest.name, name);
+      assert.deepEqual(manifest.skills, [skill]);
+      assert.ok((await readFile(page(name), 'utf8')).includes(`[${skill}](../skills/${skill}/SKILL.md)`));
+    };
+
+    await setPacks('first', 'second');
+    const before = await outputs();
+    assert.equal((await generate(false)).packCount, 3);
+    assert.deepEqual(await outputs(), before);
+    if (!aliased) {
+      await generate();
+      await checkPack(first, 'first');
+      await checkPack(second, 'second');
+      return;
+    }
+
+    await assert.rejects(generate(), /Pack output.*alias/);
+    assert.deepEqual(await outputs(), before);
+    await setPacks('first', 'unregistered');
+    assert.equal((await generate()).packCount, 2);
+    await checkPack(first, 'first');
+    await writeFile(page(first), '# Edited group page\n');
+    const withFirst = await outputs();
+    await setPacks('first', 'second');
+    await assert.rejects(generate(), /Pack output.*alias/);
+    assert.deepEqual(await outputs(), withFirst);
+
+    if (description === 'case') {
+      await setPacks('unregistered', 'second');
+      await assert.rejects(generate(), /aliases an existing filename/);
+      assert.deepEqual(await outputs(), withFirst);
+    }
+  });
+}
+
 test('generated packs and their links match the intersection of configured and available skills', async (t) => {
   const vaultPath = await createVault(t, { obsolete: ['example'] });
   const names = ['first', 'second', 'third'];
