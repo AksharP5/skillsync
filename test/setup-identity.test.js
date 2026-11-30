@@ -123,6 +123,33 @@ test('setup republishes a clean checkout after the initial push fails', async (t
   }
 });
 
+test('initial setup checks intermediate commits before publishing to an empty or seeded remote', async (t) => {
+  for (const emptyRemote of [true, false]) for (const rejectedDraft of [false, true]) {
+    const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote });
+    if (!emptyRemote) await git(['branch', '--unset-upstream'], vaultPath);
+    await git(['config', 'push.default', 'current'], vaultPath);
+    const refs = () => git(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], remote);
+    const before = (await refs()).stdout;
+    const draft = rejectedDraft ? 'sk-proj-1234567890abcdefghijklmnop' : 'draft notes';
+    for (const [message, text] of [['write draft', draft], ['finish draft', 'reviewed notes']]) {
+      await writeFile(path.join(vaultPath, 'notes.txt'), text + '\n');
+      await git(['add', 'notes.txt'], vaultPath);
+      await git(['commit', '-m', message], vaultPath);
+    }
+
+    const setup = cli(['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'], { GIT_ALLOW_PROTOCOL: 'file' });
+    if (rejectedDraft) {
+      await assert.rejects(setup, /Pending Git history check failed/);
+      assert.equal((await refs()).stdout, before);
+    } else {
+      await setup;
+      const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+      assert.equal((await git(['rev-parse', 'main'], remote)).stdout, localHead);
+      assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, 'reviewed notes\n');
+    }
+  }
+});
+
 for (const command of ['setup', 'connect']) {
   for (const selection of ['configured', 'alias', 'different']) {
     const sameCheckout = selection !== 'different';
