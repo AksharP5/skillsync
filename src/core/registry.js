@@ -6,7 +6,7 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { withDirectoryLease } from './lease.js';
 import { checkSkillFolder } from './check.js';
-import { normalizeGlobalInstalled, normalizeInstalled, readDeviceState, writeDeviceState } from './device-assignments.js';
+import { legacyReportedStateFromManifest, normalizeDesiredState, readDeviceState, writeDeviceState } from './device-assignments.js';
 import { git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, withVaultReferences } from './git.js';
 import {
   assertSafePathSegment,
@@ -445,61 +445,21 @@ async function skillAssignmentRemovals(vaultPath, skillName) {
     if (!file.endsWith('.json')) continue;
     const filePath = path.join(devicesDir, file);
     const device = await readDeviceState(filePath);
-    const installed = normalizeInstalled(device?.installed);
-    const globalInstalled = normalizeGlobalInstalled(device);
-    const changed = Object.hasOwn(installed, skillName) || globalInstalled.includes(skillName);
+    const deviceId = file.slice(0, -'.json'.length);
+    const desired = normalizeDesiredState(device, deviceId);
+    const changed = Object.hasOwn(desired.installed, skillName) || desired.global_installed.includes(skillName);
     if (!changed) continue;
-    delete installed[skillName];
-    const deviceId = assertSafePathSegment(file.slice(0, -'.json'.length), 'Device ID');
+    assertSafePathSegment(deviceId, 'Device ID');
+    delete desired.installed[skillName];
+    desired.global_installed = desired.global_installed.filter((name) => name !== skillName);
+    desired.generation++;
     const statePath = path.join(vaultPath, 'state', file);
-    if (!await exists(statePath) && device && [
-      'display_name',
-      'last_seen',
-      'applied_generation',
-      'targets',
-      'detected',
-      'instructions',
-    ].some((key) => Object.hasOwn(device, key))) {
-      const targets = Object.fromEntries(Object.entries(device.targets || {}).map(([name, target]) => [
-        name,
-        {
-          path: target.path,
-          mode: target.mode || 'symlink',
-          ...(target.scan_path ? { scan_path: target.scan_path } : {}),
-          auto_adopt: Boolean(target.auto_adopt ?? target.auto_import),
-        },
-      ]));
+    const legacy = await exists(statePath) ? null : legacyReportedStateFromManifest(device, deviceId);
+    if (legacy) {
       publishesInventory = true;
-      updates.push({
-        filePath: statePath,
-        write: writeJson,
-        value: {
-          version: 1,
-          device_id: deviceId,
-          display_name: device.display_name || deviceId,
-          applied_generation: Number.isInteger(Number(device.applied_generation))
-            ? Math.max(0, Number(device.applied_generation))
-            : 0,
-          targets,
-          detected: device.detected && typeof device.detected === 'object' ? device.detected : {},
-          instructions: device.instructions || {},
-        },
-      });
+      updates.push({ filePath: statePath, value: legacy, write: writeJson });
     }
-    const desiredGeneration = Number(device.generation ?? device.desired_generation);
-    updates.push({
-      filePath,
-      write: writeJson,
-      value: {
-        version: 1,
-        device_id: deviceId,
-        generation: Number.isInteger(desiredGeneration) && desiredGeneration >= 0
-          ? desiredGeneration + 1
-          : 1,
-        installed,
-        global_installed: globalInstalled.filter((name) => name !== skillName),
-      },
-    });
+    updates.push({ filePath, value: desired, write: writeJson });
   }
   return { updates, publishesInventory };
 }

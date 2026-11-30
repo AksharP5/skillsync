@@ -5,9 +5,14 @@ import path from 'node:path';
 
 import {
   assignedTargets,
+  hasLegacyDeviceReport,
   isGlobalInstallTarget,
+  legacyReportedStateFromManifest,
+  nonNegativeInteger,
+  normalizeDesiredState,
   normalizeGlobalInstalled,
   normalizeInstalled,
+  normalizeTargets,
   readDeviceState,
   writeDeviceState,
 } from './device-assignments.js';
@@ -325,17 +330,20 @@ export async function saveDevice(vaultPath, device) {
 async function persistDesiredDevice(vaultPath, device) {
   await ensureVault(vaultPath);
   const normalized = normalizeDevice(device, device.device_id);
-  if (!await exists(deviceStatePath(vaultPath, normalized.device_id))) {
+  const desiredPath = devicePath(vaultPath, normalized.device_id);
+  const reportedPath = deviceStatePath(vaultPath, normalized.device_id);
+  if (!await exists(reportedPath)) {
+    const previous = await readDeviceState(desiredPath);
     await readInventoryRevision(vaultPath);
     await writeDeviceState(vaultPath, [
       {
-        filePath: deviceStatePath(vaultPath, normalized.device_id),
-        value: reportedStateFromDevice(normalized),
+        filePath: reportedPath,
+        value: legacyReportedStateFromManifest(previous, normalized.device_id) ?? reportedStateFromDevice(normalized),
         write: writeJson,
       },
     ]);
   }
-  await writeJson(devicePath(vaultPath, normalized.device_id), normalizeDesiredState(normalized, normalized.device_id));
+  await writeJson(desiredPath, normalizeDesiredState(normalized, normalized.device_id));
   return normalized;
 }
 
@@ -379,24 +387,7 @@ async function persistLocalReportedDevice(vaultPath, device, { saveDesired = fal
 }
 
 function isLegacyDeviceManifest(value) {
-  return Boolean(value && typeof value === 'object' && [
-    'display_name',
-    'last_seen',
-    'desired_generation',
-    'applied_generation',
-    'targets',
-    'detected',
-  ].some((key) => Object.hasOwn(value, key)));
-}
-
-function normalizeDesiredState(value, deviceId) {
-  return {
-    version: 1,
-    device_id: deviceId,
-    generation: nonNegativeInteger(value?.generation ?? value?.desired_generation),
-    installed: normalizeInstalled(value?.installed),
-    global_installed: normalizeGlobalInstalled(value),
-  };
+  return hasLegacyDeviceReport(value) || Boolean(value && Object.hasOwn(value, 'desired_generation'));
 }
 
 function normalizeReportedState(value, deviceId, { legacy = false } = {}) {
@@ -442,30 +433,8 @@ function normalizeDevice(device, deviceId) {
   };
 }
 
-function nonNegativeInteger(value) {
-  const number = Number(value);
-  return Number.isInteger(number) && number >= 0 ? number : 0;
-}
-
 function bumpDesiredGeneration(device) {
   device.desired_generation = nonNegativeInteger(device.desired_generation) + 1;
-}
-
-function normalizeTargets(targets, { defaultAutoImport = true } = {}) {
-  if (!targets || typeof targets !== 'object') return {};
-  return Object.fromEntries(Object.entries(targets).map(([name, target]) => [
-    name,
-    {
-      path: target.path,
-      mode: target.mode || 'symlink',
-      ...(target.scan_path ? { scan_path: target.scan_path } : {}),
-      auto_import: typeof target.auto_adopt === 'boolean'
-        ? target.auto_adopt
-        : typeof target.auto_import === 'boolean'
-          ? target.auto_import
-          : defaultAutoImport,
-    },
-  ]));
 }
 
 function serializeReportedTargets(targets) {
