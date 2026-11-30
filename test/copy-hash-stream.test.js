@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { hashDirectory } from '../src/core/fs.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 test('large executable-aware hashes retain both persisted hash formats', {
   skip: process.platform === 'win32',
@@ -18,7 +19,11 @@ test('large executable-aware hashes retain both persisted hash formats', {
     [false, 'sha256-exec-v2:16eeda64e294624c9b2105be3f4c3f17bbd8656eac1fd0999b1c4979d74fde1d'],
     [true, 'sha256-exec:f1438d48f0ca2deb0258d048d2199fc90bd026b8c9264cb0b8f9be8f314401af'],
   ]) {
-    assert.equal(await hashDirectory(directory, { includeExecutableBits: true, legacy }), expected);
+    const hash = await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+      assert.notEqual(file, filePath, 'a large copy asset should not be read into one buffer');
+      return readFile(file, ...args);
+    }, () => hashDirectory(directory, { includeExecutableBits: true, legacy }));
+    assert.equal(hash, expected);
   }
 });
 
