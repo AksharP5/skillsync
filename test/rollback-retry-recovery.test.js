@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 for (const deferRecovery of [false, true]) {
   const recovery = deferRecovery ? 'during the next apply' : 'immediately';
@@ -31,21 +32,13 @@ for (const deferRecovery of [false, true]) {
     const notes = path.join(destinations[0], 'notes.md');
     await fs.writeFile(notes, 'First local edit\n');
 
-    const cp = fs.cp;
-    const copy = t.mock.method(fs, 'cp', async (source, ...args) => {
+    await scopedMock(t, 'cp', async (cp, source, ...args) => {
       if (source === path.join(backupPath, 'entries', '1')) throw new Error('Restore interrupted');
       if (deferRecovery && source.startsWith(path.join(backupPath, 'replaced-'))) {
         throw new Error('Recovery interrupted');
       }
       return cp(source, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(rollbackLatestFilesystemBackup(options), /Restore interrupted/);
-    } finally {
-      copy.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(rollbackLatestFilesystemBackup(options), /Restore interrupted/));
 
     if (deferRecovery) {
       await assert.rejects(fs.lstat(notes), { code: 'ENOENT' });

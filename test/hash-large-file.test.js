@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { hashDirectory } from '../src/core/fs.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 for (const layout of ['regular', 'symlinked']) for (const change of ['grow', 'shrink']) {
   test(`a ${layout} registry asset cannot ${change} during hashing and can be retried once stable`, async (t) => {
@@ -18,22 +18,14 @@ for (const layout of ['regular', 'symlinked']) for (const change of ['grow', 'sh
     if (layout === 'symlinked') await fs.symlink('../payload.bin', file);
     await fs.writeFile(file, bytes);
     const method = layout === 'regular' ? 'lstat' : 'stat';
-    const inspect = fs[method];
-    const size = t.mock.method(fs, method, async (...args) => {
+    await scopedMock(t, method, async (inspect, ...args) => {
       const result = await inspect(...args);
       if (args[0] === file) {
         if (change === 'grow') await fs.appendFile(file, 'x');
         else await fs.truncate(file, bytes.length - 1);
       }
       return result;
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(hashDirectory(directory), /File changed while hashing/);
-    } finally {
-      size.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(hashDirectory(directory), /File changed while hashing/));
     assert.equal((await fs.stat(file)).size, bytes.length + (change === 'grow' ? 1 : -1));
     await fs.writeFile(file, bytes);
     assert.equal(await hashDirectory(directory),

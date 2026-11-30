@@ -9,6 +9,7 @@ import { newDevice, saveDevice } from '../src/core/device.js';
 import { commitAllIfChanged, git } from '../src/core/git.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 const skills = ['first', 'second', 'third'];
 
@@ -52,18 +53,10 @@ for (const [blocked, recreated] of [
     const options = { vaultPath, deviceId: 'local' };
     if (blocked) {
       const blockedPath = path.join(vaultPath, 'skills', blocked);
-      const rename = fs.rename;
-      const failure = t.mock.method(fs, 'rename', (from, to) => {
+      await scopedMock(t, 'rename', (rename, from, to) => {
         if (from === blockedPath) throw new Error('Deletion interrupted');
         return rename(from, to);
-      });
-      syncBuiltinESMExports();
-      try {
-        await assert.rejects(syncVault(options), /Deletion interrupted/);
-      } finally {
-        failure.mock.restore();
-        syncBuiltinESMExports();
-      }
+      }, () => assert.rejects(syncVault(options), /Deletion interrupted/));
     } else {
       assert.deepEqual((await syncVault({ ...options, pushChanges: false })).prunedSkills, skills);
     }

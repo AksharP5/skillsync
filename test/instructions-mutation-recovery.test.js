@@ -12,6 +12,7 @@ import {
   selectGlobalInstructionsProfile,
   sweepUnusedGlobalInstructionProfiles,
 } from '../src/core/instructions.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 async function fixture(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-instruction-mutation-'));
@@ -36,20 +37,14 @@ test('a failed managed link replacement keeps existing instruction content reada
     const nextLink = file === 'AGENTS.md' ? next : path.join(options.vaultPath, 'globals', 'cursor', 'next.mdc');
     const source = path.join(await realpath(path.dirname(nextLink)), path.basename(nextLink));
     const selectNext = () => selectGlobalInstructionsProfile({ ...options, profile: 'next' });
-    const operation = fs[failure];
-    const mock = t.mock.method(fs, failure, async (from, to, ...args) => {
+    await scopedMock(t, failure, async (operation, from, to, ...args) => {
       const replacing = failure === 'rename' ? to === destination : path.resolve(path.dirname(to), from) === source;
       if (replacing) throw Object.assign(new Error('Simulated link replacement failure'), { code: 'EIO' });
       return operation(from, to, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
+    }, async () => {
       await assert.rejects(selectNext, { code: 'EIO' });
       assert.deepEqual(await readFile(destination), originalBytes);
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    });
 
     await selectNext();
     assert.equal(await realpath(destination), source);
@@ -172,21 +167,15 @@ test('unused profiles remain discoverable and sweep converges after either remov
     await mkdir(path.dirname(rule), { recursive: true });
     await writeFile(unused, '# Unused\n');
     await writeFile(rule, '# Stale generated rule\n');
-    const originalRemove = fs.rm;
-    const mock = t.mock.method(fs, 'rm', async (target, ...args) => {
+    await scopedMock(t, 'rm', async (originalRemove, target, ...args) => {
       if (target === (failure === 'rule' ? rule : unused)) {
         throw Object.assign(new Error('Simulated profile cleanup failure'), { code: 'EIO' });
       }
       return originalRemove(target, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
+    }, async () => {
       await assert.rejects(sweepUnusedGlobalInstructionProfiles(options.vaultPath), { code: 'EIO' });
       assert.equal(await readFile(unused, 'utf8'), '# Unused\n');
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    });
 
     assert.deepEqual(await sweepUnusedGlobalInstructionProfiles(options.vaultPath), ['unused']);
     await assert.rejects(lstat(unused), { code: 'ENOENT' });

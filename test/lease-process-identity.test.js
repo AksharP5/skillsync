@@ -3,12 +3,12 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import fs, { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 
 import { acquireDirectoryLease } from '../src/core/lease.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 async function temporaryRoot(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-lease-identity-'));
@@ -69,19 +69,11 @@ for (const layout of ['current', 'legacy']) {
     const older = new Date(Date.now() - 120_000);
     await fs.utimes(lock, older, older);
 
-    const readFile = fs.readFile;
     const failure = Object.assign(new Error('Cannot read lease owner'), { code: 'EIO' });
-    const read = t.mock.method(fs, 'readFile', (...args) => {
+    await scopedMock(t, 'readFile', (readFile, ...args) => {
       if (args[0] === ownerFile) return Promise.reject(failure);
       return readFile(...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(acquireDirectoryLease(root), (error) => error === failure);
-    } finally {
-      read.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(acquireDirectoryLease(root), (error) => error === failure));
     assert.deepEqual(await fs.readFile(ownerFile), original);
     await assert.rejects(acquireDirectoryLease(root), /already running/);
     await writeFile(ownerFile, '{');

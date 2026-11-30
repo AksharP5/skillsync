@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { lstat, mkdtemp, readFile, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { lstat, mkdtemp, readFile, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -10,6 +9,7 @@ import {
   globalInstructionsVaultPath,
   importGlobalInstructionsProfile,
 } from '../src/core/instructions.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 test('a failed Cursor refresh preserves the complete rule until retry succeeds', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-cursor-write-'));
@@ -32,25 +32,17 @@ test('a failed Cursor refresh preserves the complete rule until retry succeeds',
   const content = '# Complete updated instructions\nDo not omit the final instruction.\n';
   await writeFile(canonical, content);
 
-  const originalWrite = fs.writeFile;
   const expected = `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`;
   for (const writeLimit of [0, 7, Buffer.byteLength(expected) - 1]) {
     let injected = false;
-    const mock = t.mock.method(fs, 'writeFile', async (file, data, ...args) => {
+    await scopedMock(t, 'writeFile', async (originalWrite, file, data, ...args) => {
       if (!injected && await realpath(path.dirname(file)) === generatedDirectory) {
         injected = true;
         await originalWrite(file, Buffer.from(data).subarray(0, writeLimit), ...args);
         throw Object.assign(new Error('Simulated full Cursor filesystem'), { code: 'ENOSPC' });
       }
       return originalWrite(file, data, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(() => applyGlobalInstructions(options), { code: 'ENOSPC' });
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(() => applyGlobalInstructions(options), { code: 'ENOSPC' }));
     assert.equal(injected, true);
     assert.equal((await lstat(cursor)).isSymbolicLink(), true);
     assert.equal(await readlink(cursor), link);

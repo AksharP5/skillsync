@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { addTarget, loadDevice, loadLocalDevice, planLinks, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 test('invalid detected names preserve the last valid inventory and remain recoverable', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-names-'));
@@ -61,18 +61,10 @@ for (const throughSymlink of [false, true]) {
     if (throughSymlink) await symlink(source, pending, 'dir');
 
     const error = Object.assign(new Error('Cannot resolve the skill directory'), { code: 'EIO' });
-    const realpath = fs.realpath;
-    const mock = t.mock.method(fs, 'realpath', (file, ...args) => {
+    await scopedMock(t, 'realpath', (realpath, file, ...args) => {
       if (file === pending) throw error;
       return realpath(file, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(scanTargets(options), (failure) => failure === error);
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(scanTargets(options), (failure) => failure === error));
     assert.deepEqual(await readFile(report), before);
     const retry = await scanTargets(options);
     assert.deepEqual(retry.detected.codex.map((skill) => skill.name), ['pending', 'seen']);

@@ -14,6 +14,7 @@ import {
 import { rebuildRegistry, loadRegistry, deleteSkillFromVault, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 import { inventoryRevisionPath, readInventoryRevision } from '../src/core/git.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 const exec = promisify(execFile);
 const deviceModule = new URL('../src/core/device.js', import.meta.url).href;
@@ -76,14 +77,6 @@ async function child(f, action, targets = ['global'], skillName = 'victim', repo
   `;
   const { stdout } = await exec(process.execPath, ['--input-type=module', '-e', code], { timeout: 15_000 });
   return JSON.parse(stdout);
-}
-
-async function scopedMock(t, method, replacement, operation) {
-  const original = fs[method];
-  const mock = t.mock.method(fs, method, (...args) => replacement(original, ...args));
-  syncBuiltinESMExports();
-  try { return await operation(); }
-  finally { mock.mock.restore(); syncBuiltinESMExports(); }
 }
 
 function sweep(f, mode) {

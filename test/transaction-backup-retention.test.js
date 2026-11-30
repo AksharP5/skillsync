@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 test('failed backup attempts leave the last successful snapshot available', async (t) => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-incomplete-backup-'));
@@ -23,41 +23,27 @@ test('failed backup attempts leave the last successful snapshot available', asyn
     await t.test(`failed initial manifest ${method} discards the captured payload`, async (t) => {
       const previousBackups = (await fs.readdir(backups)).sort();
       const ioError = Object.assign(new Error('Cannot publish the backup manifest'), { code: 'EIO' });
-      const operation = fs[method];
-      const mock = t.mock.method(fs, method, async (from, to, ...rest) => {
+      await scopedMock(t, method, async (operation, from, to, ...rest) => {
         const manifest = method === 'rename' ? to : from;
         if (path.basename(manifest) === 'manifest.json' && JSON.parse(await fs.readFile(from)).state === 'in-progress') {
           throw ioError;
         }
         return operation(from, to, ...rest);
-      });
-      syncBuiltinESMExports();
-      try {
-        await assert.rejects(applyFilesystemPlan(options), (error) => error === ioError);
-      } finally {
-        mock.mock.restore();
-        syncBuiltinESMExports();
-      }
+      }, () => assert.rejects(applyFilesystemPlan(options), (error) => error === ioError));
       assert.equal(await fs.readFile(destination, 'utf8'), 'edited');
       assert.deepEqual((await fs.readdir(backups)).sort(), previousBackups);
     });
   }
-  const copyFile = fs.copyFile;
   const error = Object.assign(new Error('Backup volume full'), { code: 'ENOSPC' });
-  const mock = t.mock.method(fs, 'copyFile', (from, ...args) => {
+  await scopedMock(t, 'copyFile', (copyFile, from, ...args) => {
     if (from === destination) throw error;
     return copyFile(from, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     for (let attempt = 0; attempt <= 10; attempt++) {
       await assert.rejects(applyFilesystemPlan(options), failure => failure === error);
       assert.equal(await fs.readFile(destination, 'utf8'), 'edited');
     }
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
   assert.deepEqual(await fs.readdir(backups), [first.backupId]);
   // Simulate old crashes before the manifest or recovery marker could be published.
   for (let attempt = 0; attempt < 10; attempt++) {
