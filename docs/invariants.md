@@ -2,6 +2,14 @@
 
 The checks below call the production implementation. The proofs assume ordinary successful filesystem operations except at the explicitly injected failure points. They cover cooperating SkillSync processes on one checkout. External edits, abrupt power loss and differences between filesystems require separate evidence.
 
+## Staged matrix saves
+
+The editor syncs before staging, so that preflight may already publish earlier work. It holds the vault references lease from the fresh assignment comparison through the last write. Any other cooperating assignment writer finishes before the comparison or runs after this batch. Each changed cell advances its device's desired generation once, and only affected manifests and any missing reports are written.
+
+The editor records the original bytes and mode or absence, the prospective file contents and mode, the physical vault root and the current Git HEAD in a private recovery record before the first write. While the record exists, SkillSync recovers under references before another assignment operation, pull, or Git commit. For each recorded file, the original version requires no work and the staged version qualifies for restoration. If HEAD or the vault path changes, or the bytes differ from both versions, recovery preserves the files and leaves the record for review. Recovery checks HEAD, physical containment, the file type and the recorded version again immediately before each restore. Projection planning reads its desired snapshot under references and then releases that lease before deployment.
+
+These claims assume cooperating writers and stable paths. Restoration can wait for storage repair. A process stopped before clearing the record leaves its batch for recovery. Clearing the record is the local save point. A later Git failure leaves the complete batch for ordinary sync to publish. Git staging holds references. A separate gate serializes local matrix saves with Git staging and commit, and user hooks run outside the references lease. Concurrent manual edits, external Git commands and power loss fall outside the lease. [Matrix save recovery](../test/matrix-edit.test.js)
+
 ## Assignment changes
 
 For a single skill, let `B` be its current set of destinations. Local targets and the global assignment are distinct elements. For an explicit, nonempty request `R`, installation yields `B ∪ R`, replacement yields `R`, and removal yields `B ∖ R`. With an empty request, installation and replacement select all configured local targets. Removal clears every destination.
