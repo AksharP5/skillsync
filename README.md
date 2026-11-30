@@ -532,7 +532,7 @@ skillsync delete --yes -- --demo
 
 After confirmation, deletion pulls the vault before removing the skill and its assignments, including assignments pushed by other devices since this checkout last synced. If the pull fails, deletion stops before removing the skill or changing assignments. If the vault has no folder, registry entry, or device assignment for the name, deletion fails with `Skill not found in vault` and commits and pushes nothing. A skill whose folder is already gone still deletes, clearing its assignments on every device. Deleting one skill preserves other skills' target and global assignments, including assignments in legacy device manifests.
 
-Vault deletion validates every desired device document before rewriting assignments. If a document is malformed, repair the reported file and retry.
+Vault deletion validates every desired device document before rewriting assignments. If a document is malformed, repair the reported file and retry. Assignment edits and deletions stop if an affected device cannot advance to a safe integer generation.
 
 Explicit deletion and automatic cleanup support imported read-only directories, including the skill root. They retain the complete skill with its original permissions under Git's private `skillsync/deleted-skills/` directory, or `.skillsync-local/deleted-skills/` in a plain vault. These backups stay on this device, are not indexed as skills, and are not automatically pruned. With Git metadata on another filesystem, deletion stages beside the skill and copies the backup into Git metadata before updating assignments and the registry.
 
