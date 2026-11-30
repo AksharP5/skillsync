@@ -45,6 +45,43 @@ test('generated packs and their links match the intersection of configured and a
   }
 });
 
+test('catalog order is independent of locale and breaks equal title ties by pack name', async (t) => {
+  const vaultPath = await createVault(t, {});
+  const entries = [
+    ['second', { title: 'Älg', skills: ['example'] }],
+    ['third', { title: 'Zeta', skills: ['example'] }],
+    ['first', { title: 'Älg', skills: ['example'] }],
+    ['fourth', { title: 'alpha', skills: ['example'] }],
+  ];
+  const categories = [['Zeta', []], ['Ä', []], ['alpha', []], ['A\u0308', []]];
+  async function configure(packs, groups) {
+    await writeJson(path.join(vaultPath, 'groups.json'), {
+      packs: Object.fromEntries(packs),
+      categories: Object.fromEntries(groups),
+    });
+  }
+  await configure(entries, categories);
+  const moduleUrl = new URL('../src/core/groups.js', import.meta.url).href;
+  const generate = [
+    `import { generateGroups } from ${JSON.stringify(moduleUrl)};`,
+    'await generateGroups({ vaultPath: process.argv[1] });',
+  ].join('\n');
+  let previous;
+  for (const [locale, reversed] of [['en_US.UTF-8', false], ['sv_SE.UTF-8', false], ['en_US.UTF-8', true]]) {
+    if (reversed) await configure(entries.toReversed(), categories.toReversed());
+    execFileSync(process.execPath, ['--input-type=module', '--eval', generate, vaultPath], {
+      env: { ...process.env, LANG: locale, LC_ALL: locale },
+    });
+    const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+    assert.deepEqual([...index.matchAll(/^### \[.*\]\(groups\/([^/]+)\.md\)/gm)].map(([, name]) => name),
+      ['first', 'second', 'fourth', 'third'], locale);
+    assert.deepEqual([...index.matchAll(/^<details><summary>(.*) \(\d+\)<\/summary>$/gm)].map(([, title]) => title),
+      ['A\u0308', 'Ä', 'Alpha', 'First', 'Fourth', 'Second', 'Third', 'Zeta'], locale);
+    if (previous !== undefined) assert.equal(index, previous, locale);
+    previous = index;
+  }
+});
+
 test('repeat generation keeps unchanged timestamps and only refreshes changed output', async (t) => {
   const vaultPath = await createVault(t, { kept: ['example'], changed: ['example'], obsolete: ['example'] });
   const files = ['README.md', 'GROUPS.md', 'packs/kept.json', 'groups/kept.md', 'packs/changed.json', 'groups/changed.md'];
