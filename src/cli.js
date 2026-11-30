@@ -440,7 +440,9 @@ function flagList(rest, flags) {
   return [...new Set(values)];
 }
 
-async function promptWithEscape(promptPromise, escapeValue = null) {
+async function promptMenu(kind, options, escapeValue = null) {
+  const prompts = await import('@inquirer/prompts');
+  const promptPromise = prompts[kind]({ loop: false, ...options });
   if (!process.stdin.isTTY) return promptPromise;
   const onKeypress = (_value, key) => {
     if (key?.name === 'escape' && typeof promptPromise.cancel === 'function') {
@@ -579,16 +581,15 @@ async function setup(rest) {
     if (nameArg || yes || !process.stdin.isTTY) {
       repo = await ensureOwnedVaultRepo(owner, nameArg || 'skills');
     } else {
-      const { input, select } = await import('@inquirer/prompts');
-      const setupMode = await promptWithEscape(select({
+      const { input } = await import('@inquirer/prompts');
+      const setupMode = await promptMenu('select', {
         message: 'Which skills vault do you want to use?',
-        loop: false,
         pageSize: 2,
         choices: [
           { name: 'Use an existing GitHub repo', value: 'existing' },
           { name: `Create or use ${owner}/<name>`, value: 'owned' },
         ],
-      }));
+      });
       if (!setupMode) return;
       if (setupMode === 'existing') {
         const existingRepo = await input({ message: 'Existing vault repo (owner/repo or URL):', default: `${owner}/skills` });
@@ -1039,11 +1040,11 @@ async function pluginsCommand(rest = []) {
     let selected = requested;
     if (!selected.length && rest.includes('--auto-adopt')) selected = importable;
     if (!selected.length) {
-      const { checkbox } = await import('@inquirer/prompts');
-      selected = await promptWithEscape(checkbox({
+      selected = await promptMenu('checkbox', {
         message: `Which ${label} plugins should this profile manage?`,
+        loop: true,
         choices: importable.map((selector) => ({ name: selector, value: selector })),
-      }), []);
+      }, []);
     }
     if (!selected.length) return;
     const unknown = selected.filter((selector) => !importable.includes(selector));
@@ -1458,13 +1459,11 @@ async function instructionsCommand(rest = []) {
       && !inspected.destinationOwned
       && !inspected.sameContents
       && process.stdin.isTTY) {
-      const { select } = await import('@inquirer/prompts');
       const cursorRule = isCursorRulePath(targetPath);
-      strategy = await promptWithEscape(select({
+      strategy = await promptMenu('select', {
         message: cursorRule
           ? 'Your local Cursor rule differs from the selected profile. Use the profile?'
           : 'Your local and vault AGENTS.md files differ. Which should become canonical?',
-        loop: false,
         choices: [
           ...(cursorRule ? [] : [{ name: 'Use this device’s local AGENTS.md', value: 'from-local' }]),
           {
@@ -1473,7 +1472,7 @@ async function instructionsCommand(rest = []) {
           },
           { name: 'Cancel', value: 'cancel' },
         ],
-      }), 'cancel');
+      }, 'cancel');
       if (strategy === 'cancel') return;
       if (strategy === 'from-local' && !rest.includes('--profile')) {
         profile = config.deviceId;
@@ -1588,10 +1587,8 @@ async function chooseConflictAction({ rest, skillName, canUseVault }) {
   const explicit = flagValue(rest, '--conflict');
   if (explicit) return explicit;
   if (!process.stdin.isTTY) return 'skip';
-  const { select } = await import('@inquirer/prompts');
-  return promptWithEscape(select({
+  return promptMenu('select', {
     message: `${skillName} already exists in the vault with different content. What should SkillSync do?`,
-    loop: false,
     pageSize: 4,
     choices: [
       { name: canUseVault ? 'Keep vault version and replace local with vault-managed projection' : 'Keep vault version and skip this local copy', value: 'use-vault' },
@@ -1599,7 +1596,7 @@ async function chooseConflictAction({ rest, skillName, canUseVault }) {
       { name: 'Save this local/source version under a different name', value: 'rename' },
       { name: 'Skip for now', value: 'skip' },
     ],
-  }), 'skip');
+  }, 'skip');
 }
 
 async function renamedSkillName({ rest, currentName }) {
@@ -1802,17 +1799,15 @@ async function importSkills(rest) {
 }
 
 async function chooseImportSource() {
-  const { select } = await import('@inquirer/prompts');
   const names = supportedImportSources();
-  return promptWithEscape(select({
+  return promptMenu('select', {
     message: 'Import skills from which local agent?',
-    loop: false,
     pageSize: names.length,
     choices: names.map((name) => {
       const source = importSourceForAgent(name);
       return { name: `${source.label} (${source.root})`, value: source.name };
     }),
-  }));
+  });
 }
 
 async function install(rest) {
@@ -1898,16 +1893,15 @@ async function chooseInstallTargets(config, rest) {
     return explicit;
   }
   if (rest.includes('--no-install') || rest.includes('--yes') || rest.includes('-y') || !process.stdin.isTTY || !available.length) return [];
-  const { checkbox, confirm } = await import('@inquirer/prompts');
+  const { confirm } = await import('@inquirer/prompts');
   const shouldInstall = await confirm({ message: 'Install on this device now?', default: true });
   if (!shouldInstall) return [];
-  return promptWithEscape(checkbox({
+  return promptMenu('checkbox', {
     message: 'Choose local targets',
-    loop: false,
     pageSize: promptPageSize(available.length, { min: 6, max: 18 }),
     choices: available.map((target) => ({ name: target, value: target, checked: true })),
     instructions: 'Space toggles targets. Enter confirms. Esc cancels.',
-  }), []);
+  }, []);
 }
 
 async function deviceCommand(rest) {
@@ -2205,7 +2199,7 @@ function promptPath(value) {
 
 async function runUi() {
   if (!process.stdin.isTTY) return listSkills();
-  const { confirm, input, select } = await import('@inquirer/prompts');
+  const { confirm, input } = await import('@inquirer/prompts');
   let config = await loadConfig();
   try {
     config = await configured({ config });
@@ -2231,12 +2225,11 @@ async function runUi() {
       { name: 'Sync now', value: 'sync', description: 'Pull, link, scan, commit, and push vault changes.' },
       { name: 'Quit', value: 'quit' },
     ];
-    const choice = await promptWithEscape(select({
+    const choice = await promptMenu('select', {
       message: 'SkillSync',
-      loop: false,
       pageSize: promptPageSize(menuChoices.length, { min: 8, max: 12 }),
       choices: menuChoices,
-    }));
+    });
     if (!choice || choice === 'quit') return;
     if (choice === 'skills') await skillsScreen(config);
     if (choice === 'installed') await installedScreen(config);
@@ -2258,7 +2251,7 @@ async function runUi() {
 }
 
 async function skillsScreen(config) {
-  const { checkbox, confirm } = await import('@inquirer/prompts');
+  const { confirm } = await import('@inquirer/prompts');
   const registry = await loadRegistry(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const names = Object.keys(registry.skills).sort();
@@ -2273,9 +2266,8 @@ async function skillsScreen(config) {
     selected: selectedNames,
     installed: localVaultNames,
   });
-  const selected = await promptWithEscape(checkbox({
+  const selected = await promptMenu('checkbox', {
     message: `Install skills on ${device.display_name}`,
-    loop: false,
     pageSize: promptPageSize(names.length, { min: 10, max: 32, reservedRows: 5 }),
     instructions: 'Space toggles skills. Enter applies changes. Esc goes back.',
     choices: names.map((name) => {
@@ -2297,7 +2289,7 @@ async function skillsScreen(config) {
         ),
       },
     },
-  }));
+  });
   if (!selected) return;
 
   const { toInstall, toUninstall } = selectionChanges(selected);
@@ -2336,27 +2328,25 @@ async function skillsScreen(config) {
 }
 
 async function installedScreen(config) {
-  const { checkbox, confirm, select } = await import('@inquirer/prompts');
+  const { confirm } = await import('@inquirer/prompts');
   await refreshChangedRegistryEntries(config.repoPath);
   const registry = await loadRegistry(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const localSkills = await localSkillEntries(device, registry, config.repoPath);
   if (!localSkills.length) {
-    await promptWithEscape(select({
+    await promptMenu('select', {
       message: `Local skills on ${device.display_name}`,
-      loop: false,
       pageSize: 1,
       choices: [
         { name: 'No recorded local skills. Run Sync now to refresh device state.', value: 'back' },
       ],
-    }));
+    });
     return;
   }
   const localByName = new Map(localSkills.map((skill) => [skill.name, skill]));
 
-  const selected = await promptWithEscape(checkbox({
+  const selected = await promptMenu('checkbox', {
     message: `Local skills on ${device.display_name}`,
-    loop: false,
     pageSize: promptPageSize(localSkills.length, { min: 8, max: 28, reservedRows: 5 }),
     instructions: 'Space selects skills. Enter chooses an action. Esc goes back.',
     choices: localSkills.map((skill) => ({
@@ -2365,19 +2355,18 @@ async function installedScreen(config) {
       value: skill.name,
       checked: false,
     })),
-  }), []);
+  }, []);
   if (!selected.length) return;
 
-  const action = await promptWithEscape(select({
+  const action = await promptMenu('select', {
     message: `Manage ${selected.length} selected skill${selected.length === 1 ? '' : 's'}`,
-    loop: false,
     pageSize: 3,
     choices: [
       { name: 'Sync selected from vault', value: 'update', description: 'Update skills at their configured install paths.' },
       { name: 'Uninstall from this device', value: 'uninstall', description: 'Remove selected skills from this device only.' },
       { name: 'Back', value: 'back' },
     ],
-  }));
+  });
   if (!action || action === 'back') return;
 
   const selectedSkills = selected.map((name) => localByName.get(name)).filter(Boolean);
@@ -2581,25 +2570,22 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
 }
 
 async function chooseTargets(config) {
-  const { checkbox } = await import('@inquirer/prompts');
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const targetNames = Object.keys(device.targets);
   const choices = [
     { name: 'global: mark installed on this device (no agent projection)', value: 'global', checked: !targetNames.length },
     ...targetNames.map((name) => ({ name, value: name, checked: true })),
   ];
-  return promptWithEscape(checkbox({
+  return promptMenu('checkbox', {
     message: 'Install where?',
-    loop: false,
     pageSize: promptPageSize(choices.length, { min: 6, max: 18 }),
     choices,
     required: true,
     instructions: 'Space toggles destinations. Enter confirms. Esc cancels.',
-  }), []);
+  }, []);
 }
 
 async function devicesScreen(config) {
-  const { select } = await import('@inquirer/prompts');
   await syncVault({
     vaultPath: config.repoPath,
     deviceId: config.deviceId,
@@ -2617,28 +2603,25 @@ async function devicesScreen(config) {
       description: `${targets} — ${deviceApplyState(device)}`,
     };
   }).concat([{ name: 'Back', value: back }]);
-  const deviceId = await promptWithEscape(select({
+  const deviceId = await promptMenu('select', {
     message: 'Devices',
     choices,
-    loop: false,
     pageSize: promptPageSize(choices.length, { min: 6, max: 18 }),
-  }));
+  });
   if (!deviceId || deviceId === back) return;
   await deviceDetailScreen(config, deviceId);
 }
 
 async function matrixScreen(config) {
-  const { select } = await import('@inquirer/prompts');
   console.log(`\n${await currentSkillMatrix(config)}\n`);
-  const action = await promptWithEscape(select({
+  const action = await promptMenu('select', {
     message: 'Skill matrix',
-    loop: false,
     choices: [
       { name: 'Edit by skill', value: 'edit-matrix', description: 'Check or uncheck this skill across every device, then apply once.' },
       { name: 'Edit a device', value: 'edit', description: 'Toggle skills or edit their destinations.' },
       { name: 'Back', value: 'back' },
     ],
-  }));
+  });
   if (action === 'edit-matrix') await matrixEditorScreen(config, { syncFirst: false });
   if (action === 'edit') await devicesScreen(config);
 }
@@ -2663,21 +2646,19 @@ function deviceTargetChoices(device, selected = []) {
 }
 
 async function chooseTargetsForDevice(device, selected = null) {
-  const { checkbox } = await import('@inquirer/prompts');
   const targetNames = Object.keys(device.targets || {});
   const defaultTargets = targetNames.length ? targetNames : ['global'];
   const choices = deviceTargetChoices(
     device,
     selected ?? defaultTargets,
   );
-  return promptWithEscape(checkbox({
+  return promptMenu('checkbox', {
     message: `Install where on ${device.display_name}?`,
-    loop: false,
     pageSize: promptPageSize(choices.length, { min: 6, max: 18 }),
     choices,
     required: true,
     instructions: 'Space toggles destinations. Enter confirms. Esc cancels.',
-  }), []);
+  }, []);
 }
 
 function matrixDeviceChoice(device, skillName) {
@@ -2697,15 +2678,13 @@ function matrixDeviceChoice(device, skillName) {
 }
 
 async function editMatrixSkillDraft({ skillName, draftDevices }) {
-  const { checkbox } = await import('@inquirer/prompts');
   const sortedDevices = [...draftDevices].sort((a, b) => a.device_id.localeCompare(b.device_id));
-  const selected = await promptWithEscape(checkbox({
+  const selected = await promptMenu('checkbox', {
     message: `${skillName}: assigned devices`,
-    loop: false,
     pageSize: promptPageSize(sortedDevices.length, { min: 6, max: 18 }),
     choices: sortedDevices.map((device) => matrixDeviceChoice(device, skillName)),
     instructions: 'Space toggles devices. Enter stages this row. Esc cancels.',
-  }), null);
+  }, null);
   if (selected === null) return false;
 
   const selectedIds = new Set(selected);
@@ -2786,7 +2765,7 @@ async function matrixEditorScreen(config, { syncFirst = true } = {}) {
   if (!process.stdin.isTTY) {
     throw new Error('The matrix editor needs an interactive terminal. Run: skillsync matrix --edit');
   }
-  const { confirm, select } = await import('@inquirer/prompts');
+  const { confirm } = await import('@inquirer/prompts');
   if (syncFirst) {
     await syncVault({
       vaultPath: config.repoPath,
@@ -2830,12 +2809,11 @@ async function matrixEditorScreen(config, { syncFirst = true } = {}) {
         value: 'back',
       },
     ];
-    const action = await promptWithEscape(select({
+    const action = await promptMenu('select', {
       message: 'Editable skill matrix',
-      loop: false,
       pageSize: promptPageSize(choices.length, { min: 10, max: 32 }),
       choices,
-    }));
+    });
     if (!action || action === 'back') {
       if (!changes.length || await confirm({ message: 'Discard all staged matrix changes?', default: false })) return;
       continue;
@@ -2898,32 +2876,29 @@ async function applyDeviceAssignmentChanges({ config, deviceId, toInstall, toUni
 }
 
 async function deviceDetailScreen(config, deviceId) {
-  const { select } = await import('@inquirer/prompts');
   const device = await requireKnownDevice(config.repoPath, deviceId);
-  const action = await promptWithEscape(select({
+  const action = await promptMenu('select', {
     message: `${device.display_name} — ${deviceApplyState(device)}`,
-    loop: false,
     pageSize: 3,
     choices: [
       { name: 'Toggle installed skills', value: 'skills', description: 'Add or remove vault skills on this device.' },
       { name: 'Edit one skill’s destinations', value: 'destinations', description: 'Choose exact agent targets for one skill.' },
       { name: 'Back', value: 'back' },
     ],
-  }));
+  });
   if (!action || action === 'back') return;
   if (action === 'skills') await deviceSkillsScreen(config, deviceId);
   if (action === 'destinations') await deviceSkillDestinationsScreen(config, deviceId);
 }
 
 async function deviceSkillsScreen(config, deviceId) {
-  const { checkbox, confirm } = await import('@inquirer/prompts');
+  const { confirm } = await import('@inquirer/prompts');
   const registry = await loadRegistry(config.repoPath);
   const device = await requireKnownDevice(config.repoPath, deviceId);
   const names = Object.keys(registry.skills).sort();
   const assigned = assignedSkillNames(device);
-  const selected = await promptWithEscape(checkbox({
+  const selected = await promptMenu('checkbox', {
     message: `Skills assigned to ${device.display_name}`,
-    loop: false,
     pageSize: promptPageSize(names.length, { min: 10, max: 32, reservedRows: 5 }),
     instructions: 'Space toggles skills. Enter stages changes. Esc goes back.',
     choices: names.map((name) => {
@@ -2935,7 +2910,7 @@ async function deviceSkillsScreen(config, deviceId) {
         checked: assigned.has(name),
       };
     }),
-  }));
+  });
   if (!selected) return;
   const { toInstall, toUninstall } = skillSelectionChanges({ skills: names, selected, installed: assigned });
   if (!toInstall.length && !toUninstall.length) {
@@ -2960,13 +2935,11 @@ async function deviceSkillsScreen(config, deviceId) {
 }
 
 async function deviceSkillDestinationsScreen(config, deviceId) {
-  const { checkbox, select } = await import('@inquirer/prompts');
   const registry = await loadRegistry(config.repoPath);
   const device = await requireKnownDevice(config.repoPath, deviceId);
   const names = Object.keys(registry.skills).sort();
-  const skillName = await promptWithEscape(select({
+  const skillName = await promptMenu('select', {
     message: `Choose a skill for ${device.display_name}`,
-    loop: false,
     pageSize: promptPageSize(names.length, { min: 10, max: 32 }),
     choices: names.map((name) => {
       const targets = skillAssignmentTargets(device, name);
@@ -2975,16 +2948,15 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
         value: name,
       };
     }),
-  }));
+  });
   if (!skillName) return;
   const currentTargets = skillAssignmentTargets(device, skillName);
-  const targets = await promptWithEscape(checkbox({
+  const targets = await promptMenu('checkbox', {
     message: `${skillName} destinations on ${device.display_name}`,
-    loop: false,
     pageSize: promptPageSize(Object.keys(device.targets || {}).length + 1, { min: 6, max: 18 }),
     choices: deviceTargetChoices(device, currentTargets),
     instructions: 'Space toggles destinations. Enter applies. Clear all to uninstall.',
-  }), null);
+  }, null);
   if (targets === null) return;
   if (targets.length) {
     await setSkillTargets({
@@ -3005,7 +2977,7 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
 }
 
 async function targetsScreen(config) {
-  const { confirm, input, select } = await import('@inquirer/prompts');
+  const { confirm, input } = await import('@inquirer/prompts');
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const choices = Object.entries(device.targets).map(([name, targetConfig]) => ({
     name: `${name}: ${targetConfig.path} (${targetConfig.mode})${targetConfig.scan_path ? ` scan ${targetConfig.scan_path}` : ''} [auto-adopt ${targetConfig.auto_import ? 'on' : 'off'}]`,
@@ -3014,12 +2986,11 @@ async function targetsScreen(config) {
     { name: 'Add target', value: 'add' },
     { name: 'Back', value: 'back' },
   ]);
-  const choice = await promptWithEscape(select({
+  const choice = await promptMenu('select', {
     message: 'Targets on this device',
     choices,
-    loop: false,
     pageSize: promptPageSize(choices.length, { min: 6, max: 18 }),
-  }));
+  });
   if (!choice || choice === 'back') return;
   if (choice === 'add') {
     const name = await input({ message: 'Target name (codex, claude, opencode, hermes, grok, custom):' });
@@ -3040,9 +3011,8 @@ async function targetsScreen(config) {
   } else if (choice.startsWith('target:')) {
     const name = choice.slice('target:'.length);
     const targetConfig = device.targets[name];
-    const action = await promptWithEscape(select({
+    const action = await promptMenu('select', {
       message: `Manage ${name}`,
-      loop: false,
       choices: [
         {
           name: `${targetConfig.auto_import ? 'Disable' : 'Enable'} automatic adoption of newly created local skills`,
@@ -3051,7 +3021,7 @@ async function targetsScreen(config) {
         { name: 'Remove target', value: 'remove' },
         { name: 'Back', value: 'back' },
       ],
-    }));
+    });
     if (action === 'auto-adopt') {
       await runCommand(['target', 'auto-adopt', name, targetConfig.auto_import ? 'off' : 'on']);
     }
@@ -3063,14 +3033,13 @@ async function targetsScreen(config) {
 }
 
 async function settingsScreen(config) {
-  const { confirm, select } = await import('@inquirer/prompts');
+  const { confirm } = await import('@inquirer/prompts');
   const vaultConfig = await loadVaultConfig(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const enabled = vaultConfig.policies.delete_unassigned_skills;
   const autoAdopt = deviceAutoAdoptState(device);
-  const choice = await promptWithEscape(select({
+  const choice = await promptMenu('select', {
     message: 'Settings',
-    loop: false,
     choices: [
       {
         name: `Automatically adopt new local skills on this device: ${autoAdopt}`,
@@ -3091,7 +3060,7 @@ async function settingsScreen(config) {
       },
       { name: 'Back', value: 'back' },
     ],
-  }));
+  });
   if (choice === 'toggle-auto-adopt') {
     const next = autoAdopt !== 'on';
     const confirmed = await confirm({
@@ -3155,11 +3124,10 @@ async function instructionProfileSettingsScreen(config, device) {
     choices.push({ name: 'Disable and leave standalone local copies', value: 'disable' });
   }
   choices.push({ name: 'Back', value: 'back' });
-  const choice = await promptWithEscape(select({
+  const choice = await promptMenu('select', {
     message: 'Global AGENTS.md profiles',
-    loop: false,
     choices,
-  }), 'back');
+  }, 'back');
   if (!choice || choice === 'back') return;
   if (choice.startsWith('use:')) {
     await runCommand(['instructions', 'use', choice.slice('use:'.length)]);
