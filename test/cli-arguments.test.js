@@ -165,6 +165,8 @@ test('plugin import validates its two required choices before initializing a vau
         [[], /Usage: skillsync plugins import/],
         [['--auto-adopt'], /Usage: skillsync plugins import/],
         [['--name', 'shared'], /Non-interactive plugin import requires --plugin/],
+        [['shared', '--plugin', 'demo@test,missing-marketplace'], /Plugin selector must use plugin@marketplace/],
+        [['shared', '--plugins', 'demo@..'], /Plugin marketplace must be one non-empty path segment/],
       ]) {
         await assert.rejects(runCli(home, [alias, 'import', '--agent', agent, ...args]), expected);
         assert.deepEqual(await readdir(vault), ['.git']);
