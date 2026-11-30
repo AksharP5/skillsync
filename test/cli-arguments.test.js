@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -377,8 +377,9 @@ register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
       await readFile(path.join(home, name, 'SKILL.md'), 'utf8'));
   }
   const device = await loadLocalDevice(vault, 'local');
-  assert.equal(device.targets.extra.path, path.join(home, '--global'));
-  assert.equal(device.targets.extra.scan_path, path.join(home, '-t'));
+  const cwd = await realpath(home);
+  assert.equal(device.targets.extra.path, path.join(cwd, '--global'));
+  assert.equal(device.targets.extra.scan_path, path.join(cwd, '-t'));
   assert.equal(device.instructions.agents.profile, 'menu-profile');
   assert.equal(await readFile(path.join(home, '--link'), 'utf8'), '# Alternate instructions\n');
   assert.doesNotMatch(stdout, /Usage:/);
