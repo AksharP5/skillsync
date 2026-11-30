@@ -1829,74 +1829,44 @@ test('replacement approvals for either target alias or the physical path cover t
   }
 });
 
-test('copy projections refuse local edits unless discarding them is explicit', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Vault\n');
-  await rebuildRegistry(vault);
-  await addTarget({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    targetPath: target,
-    mode: 'copy',
-  });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex'],
-  });
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
+for (const vaultChanged of [false, true]) {
+  for (const copyChanged of [false, true]) {
+    const scenario = `vault changed: ${vaultChanged}, copy changed: ${copyChanged}`;
+    test(`managed copy updates and rollback preserve edits (${scenario})`, async (t) => {
+      const root = await tempDir();
+      t.after(() => rm(root, { recursive: true, force: true }));
+      const options = { vaultPath: path.join(root, 'vault'), deviceId: 'macbook' };
+      const target = path.join(root, 'codex-skills');
+      const source = await makeSkill(path.join(options.vaultPath, 'skills'), 'shared-skill', '# Original\n');
+      const copy = path.join(target, 'shared-skill', 'SKILL.md');
+      await rebuildRegistry(options.vaultPath);
+      await addTarget({ ...options, name: 'codex', targetPath: target, mode: 'copy' });
+      await installSkill({ ...options, skillName: 'shared-skill', targets: ['codex'] });
+      await applyLinks(options);
 
-  const localSkill = path.join(target, 'shared-skill', 'SKILL.md');
-  await writeFile(localSkill, '# Local edit\n');
+      const vaultContent = vaultChanged ? '# Vault edit\n' : '# Original\n';
+      const priorCopy = copyChanged ? '# Local edit\n' : '# Original\n';
+      if (vaultChanged) {
+        await writeFile(path.join(source, 'SKILL.md'), vaultContent);
+        await rebuildRegistry(options.vaultPath);
+      }
+      if (copyChanged) {
+        await writeFile(copy, priorCopy);
+        await assert.rejects(applyLinks(options), /Managed copy has local changes/);
+        assert.equal(await readFile(copy, 'utf8'), priorCopy);
+      }
 
-  await assert.rejects(
-    () => applyLinks({ vaultPath: vault, deviceId: 'macbook' }),
-    /Managed copy has local changes/,
-  );
-  assert.equal(await readFile(localSkill, 'utf8'), '# Local edit\n');
-
-  await applyLinks({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    discardLocalChanges: true,
-  });
-  assert.equal(await readFile(localSkill, 'utf8'), '# Vault\n');
-});
-
-test('copy projections update when the vault changes without local drift', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  const vaultSkill = await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# First\n');
-  await rebuildRegistry(vault);
-  await addTarget({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    targetPath: target,
-    mode: 'copy',
-  });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex'],
-  });
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-
-  await writeFile(path.join(vaultSkill, 'SKILL.md'), '# Second\n');
-  await rebuildRegistry(vault);
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-
-  assert.equal(
-    await readFile(path.join(target, 'shared-skill', 'SKILL.md'), 'utf8'),
-    '# Second\n',
-  );
-});
+      const result = await applyLinks({ ...options, discardLocalChanges: copyChanged });
+      assert.equal(await readFile(copy, 'utf8'), vaultContent);
+      assert.equal(result.operations.length, vaultChanged || copyChanged ? 1 : 0);
+      if (result.operations.length) {
+        assert.equal((await rollbackLinks(options)).restored, 1);
+        assert.equal(await readFile(copy, 'utf8'), priorCopy);
+        assert.equal(await readFile(path.join(source, 'SKILL.md'), 'utf8'), vaultContent);
+      }
+    });
+  }
+}
 
 test('projection apply restores every destination after a write failure', async () => {
   const root = await tempDir();
@@ -1985,39 +1955,6 @@ test('projection planning runs after interrupted apply recovery', async () => {
   assert.notEqual(second.backupId, first.backupId);
   assert.equal((await lstat(path.join(target, 'alpha'))).isSymbolicLink(), true);
   assert.equal(JSON.parse(await readFile(manifestPath, 'utf8')).state, 'recovered');
-});
-
-test('rollback restores the previous copy projection', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  const vaultSkill = await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# First\n');
-  await rebuildRegistry(vault);
-  await addTarget({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    targetPath: target,
-    mode: 'copy',
-  });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex'],
-  });
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-  await writeFile(path.join(vaultSkill, 'SKILL.md'), '# Second\n');
-  await rebuildRegistry(vault);
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-
-  const result = await rollbackLinks({ vaultPath: vault, deviceId: 'macbook' });
-
-  assert.equal(result.restored, 1);
-  assert.equal(
-    await readFile(path.join(target, 'shared-skill', 'SKILL.md'), 'utf8'),
-    '# First\n',
-  );
 });
 
 test('rollback restores the captured projection after its target is removed', async (t) => {
