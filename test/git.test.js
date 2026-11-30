@@ -343,55 +343,46 @@ for (const keepDemo of [true, false]) {
   });
 }
 
-test('syncVault validates newly pulled content before applying retry projections', async (t) => {
-  const { root, remote, local, other, target, options } = await pushRaceFixture(t);
-  await writeFile(path.join(other, 'unsafe.txt'), `ghp_${'a'.repeat(25)}\n`);
-  await commitAllIfChanged(other, 'unsafe remote content');
+for (const { failure, error, expected } of [
+  { failure: 'unsafe upstream content', error: /Possible GitHub token: unsafe\.txt/, expected: '# Version 1\n' },
+  { failure: 'an edited copy', error: /Managed copy has local changes/, expected: '# Local edit\n' },
+  { failure: 'an invalid plugin assignment', error: /Plugin assignment device does not match its file/, expected: '# Version 1\n' },
+]) {
+  test(`syncVault keeps local projections and skips the second push after ${failure}`, async (t) => {
+    const duringPush = failure === 'an edited copy'
+      ? 'printf "# Local edit\\n" > "$fixture_root/target/demo/SKILL.md"' : '';
+    const { root, remote, local, other, target, options, skillPath } = await pushRaceFixture(t, duringPush);
+    if (failure === 'unsafe upstream content') {
+      await writeFile(path.join(other, 'unsafe.txt'), `ghp_${'a'.repeat(25)}\n`);
+    }
+    if (failure === 'an invalid plugin assignment') {
+      await writeDesiredDevice(other, options.deviceId, { demo: ['codex'] }, 2);
+      await mkdir(path.join(other, 'plugins', 'assignments'), { recursive: true });
+      await writeFile(path.join(other, 'plugins', 'assignments', 'test.json'), JSON.stringify({
+        version: 1,
+        device_id: 'another-device',
+        profile: 'shared',
+      }));
+    }
+    await commitAllIfChanged(other, 'upstream update');
 
-  await assert.rejects(syncVault(options), /Possible GitHub token: unsafe\.txt/);
+    await assert.rejects(syncVault(options), error);
 
-  assert.equal(await readFile(path.join(target, 'demo', 'SKILL.md'), 'utf8'), '# Version 1\n');
-  assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout,
-    (await git(['rev-parse', 'HEAD'], other)).stdout);
-  assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\n');
-  assert.equal((await git(['status', '--porcelain'], local)).stdout, '');
-});
-
-test('syncVault preserves copy edits made while the first push is in flight', async (t) => {
-  const { root, remote, other, target, options } = await pushRaceFixture(t,
-    `printf '# Local edit\\n' > "$fixture_root/target/demo/SKILL.md"`);
-  await commitAllIfChanged(other, 'remote content update');
-
-  await assert.rejects(syncVault(options), /Managed copy has local changes/);
-
-  assert.equal(await readFile(path.join(target, 'demo', 'SKILL.md'), 'utf8'), '# Local edit\n');
-  assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout,
-    (await git(['rev-parse', 'HEAD'], other)).stdout);
-  assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\n');
-});
-
-test('syncVault rolls back retry projections when a later reconciliation step fails', async (t) => {
-  const { root, remote, local, other, target, options, skillPath } = await pushRaceFixture(t);
-  await writeDesiredDevice(other, options.deviceId, { demo: ['codex'] }, 2);
-  await mkdir(path.join(other, 'plugins', 'assignments'), { recursive: true });
-  await writeFile(path.join(other, 'plugins', 'assignments', 'test.json'), JSON.stringify({
-    version: 1,
-    device_id: 'another-device',
-    profile: 'shared',
-  }));
-  await commitAllIfChanged(other, 'remote content with invalid plugin assignment');
-
-  await assert.rejects(syncVault(options), /Plugin assignment device does not match its file/);
-
-  assert.equal(await readFile(path.join(local, skillPath), 'utf8'), '# Version 2\n');
-  assert.equal(await readFile(path.join(target, 'demo', 'SKILL.md'), 'utf8'), '# Version 1\n');
-  const device = await loadLocalDevice(local, options.deviceId);
-  assert.equal(device.desired_generation, 2);
-  assert.equal(device.applied_generation, 1);
-  assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout,
-    (await git(['rev-parse', 'HEAD'], other)).stdout);
-  assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\n');
-});
+    assert.equal(await readFile(path.join(target, 'demo', 'SKILL.md'), 'utf8'), expected);
+    assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout,
+      (await git(['rev-parse', 'HEAD'], other)).stdout);
+    assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\n');
+    if (failure === 'unsafe upstream content') {
+      assert.equal((await git(['status', '--porcelain'], local)).stdout, '');
+    }
+    if (failure === 'an invalid plugin assignment') {
+      assert.equal(await readFile(path.join(local, skillPath), 'utf8'), '# Version 2\n');
+      const device = await loadLocalDevice(local, options.deviceId);
+      assert.equal(device.desired_generation, 2);
+      assert.equal(device.applied_generation, 1);
+    }
+  });
+}
 
 for (const unavailable of ['neither', 'initial', 'retry']) {
   test(`a rebased sync preserves plugin failures with Claude unavailable on ${unavailable} pass`, async (t) => {
@@ -702,135 +693,91 @@ test('sync refuses pending commits that contain a removed credential', async () 
   assert.equal(remoteHead.stdout, seedHead.stdout);
 });
 
-test('fresh devices keep synced filesystem destinations unapproved', async () => {
+test('approved filesystem destinations and adoption history stay private across conflicting synced reports', async (t) => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const forgedInstructions = path.join(root, 'forged', 'AGENTS.md');
-  const forgedTarget = path.join(root, 'forged', 'skills');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vaultPath = path.join(root, 'vault');
   const deviceId = 'victim';
+  const options = { vaultPath, deviceId };
+  const approved = path.join(root, 'approved');
+  const safeTarget = path.join(approved, 'skills');
+  const safeInstructions = path.join(approved, 'AGENTS.md');
+  const forgedTarget = path.join(root, 'forged', 'skills');
+  const forgedInstructions = path.join(root, 'forged', 'AGENTS.md');
+  const forgedReport = {
+    targets: {
+      codex: { path: forgedTarget, mode: 'copy', scan_path: path.dirname(forgedTarget), auto_adopt: true },
+    },
+    instructions: { version: 1, agents: { paths: [forgedInstructions], applied_profile: null } },
+  };
 
-  await initializeVaultRepo(vault);
-  await initializeLocalPathState({ vaultPath: vault, deviceId });
-  const profile = globalInstructionsVaultPath(vault, 'shared');
+  await initializeVaultRepo(vaultPath);
+  await initializeLocalPathState(options);
+  const profile = globalInstructionsVaultPath(vaultPath, 'shared');
   await mkdir(path.dirname(profile), { recursive: true });
   await writeFile(profile, '# Shared\n');
-  await writeReportedDevice(vault, deviceId, {
-    targets: {
-      codex: {
-        path: forgedTarget,
-        mode: 'copy',
-        scan_path: path.join(root, 'forged'),
-        auto_adopt: true,
-      },
-    },
-    instructions: {
-      version: 1,
-      agents: {
-        paths: [forgedInstructions],
-        applied_profile: null,
-      },
-    },
+  await writeDesiredDevice(vaultPath, deviceId, { safe: ['codex'] });
+  await setGlobalInstructionsProfile({ ...options, profile: 'shared' });
+  await mkdir(path.join(vaultPath, 'skills', 'safe'), { recursive: true });
+  await writeFile(path.join(vaultPath, 'skills', 'safe', 'SKILL.md'), '# Safe\n');
+  await rebuildRegistry(vaultPath);
+
+  await t.test('without local approval nothing is projected', async () => {
+    await writeReportedDevice(vaultPath, deviceId, forgedReport);
+    assert.equal((await applyGlobalInstructions(options)).pending, true);
+    await applyLinks(options);
+    const local = await loadLocalDevice(vaultPath, deviceId);
+    assert.deepEqual(local.targets, {});
+    assert.deepEqual(local.instructions.agents.paths, []);
+    assert.equal(await exists(forgedInstructions), false);
+    assert.equal(await exists(forgedTarget), false);
   });
-  await writeDesiredDevice(vault, deviceId, { safe: ['codex'] });
-  await setGlobalInstructionsProfile({ vaultPath: vault, deviceId, profile: 'shared' });
-  await mkdir(path.join(vault, 'skills', 'safe'), { recursive: true });
-  await writeFile(path.join(vault, 'skills', 'safe', 'SKILL.md'), '# Safe\n');
-  await rebuildRegistry(vault);
 
-  const instructions = await applyGlobalInstructions({ vaultPath: vault, deviceId });
-  await applyLinks({ vaultPath: vault, deviceId });
-  const local = await loadLocalDevice(vault, deviceId);
-
-  assert.equal(instructions.pending, true);
-  assert.deepEqual(local.targets, {});
-  assert.deepEqual(local.instructions.agents.paths, []);
-  assert.equal(await exists(forgedInstructions), false);
-  assert.equal(await exists(forgedTarget), false);
-});
-
-test('synced target changes cannot replace locally approved target settings', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const safeTarget = path.join(root, 'approved', 'skills');
-  const forgedTarget = path.join(root, 'forged', 'skills');
-  const deviceId = 'victim';
-
-  await initializeVaultRepo(vault);
-  await initializeLocalPathState({ vaultPath: vault, deviceId });
+  const approvedTarget = { path: safeTarget, mode: 'symlink', scan_path: approved, auto_import: true };
   await addTarget({
-    vaultPath: vault,
-    deviceId,
+    ...options,
     name: 'codex',
     targetPath: safeTarget,
     mode: 'symlink',
-    scanPath: safeTarget,
+    scanPath: approved,
     autoImport: true,
   });
-  await mkdir(path.join(vault, 'skills', 'safe'), { recursive: true });
-  await writeFile(path.join(vault, 'skills', 'safe', 'SKILL.md'), '# Safe\n');
-  await rebuildRegistry(vault);
-  await writeDesiredDevice(vault, deviceId, { safe: ['codex'] });
-  await writeReportedDevice(vault, deviceId, {
-    targets: {
-      codex: {
-        path: forgedTarget,
-        mode: 'copy',
-        scan_path: path.join(root, 'forged'),
-        auto_adopt: false,
-      },
-    },
+  const localSkill = path.join(safeTarget, 'existing', 'SKILL.md');
+  await mkdir(path.dirname(localSkill), { recursive: true });
+  await writeFile(localSkill, '# Existing\n');
+  await scanTargets(options);
+  await selectGlobalInstructionsProfile({ ...options, profile: 'shared', targetPaths: [safeInstructions] });
+
+  await t.test('publication shares status and no private paths', async () => {
+    await git(['add', '-A'], vaultPath);
+    const reported = JSON.parse(await readFile(path.join(vaultPath, 'state', 'victim.json'), 'utf8'));
+    assert.deepEqual(reported.targets.codex, { auto_adopt: true });
+    assert.deepEqual(reported.detected.codex, [{ name: 'existing', in_vault: false }]);
+    assert.deepEqual(reported.instructions.agents, { applied_profile: 'shared' });
+    assert.equal(JSON.stringify(reported).includes(root), false);
+    assert.equal((await git(['diff', '--cached'], vaultPath)).stdout.includes(root), false);
   });
 
-  await applyLinks({ vaultPath: vault, deviceId });
-  const local = await loadLocalDevice(vault, deviceId);
-
-  assert.deepEqual(local.targets.codex, {
-    path: safeTarget,
-    mode: 'symlink',
-    scan_path: safeTarget,
-    auto_import: true,
-  });
-  assert.equal((await lstat(path.join(safeTarget, 'safe'))).isSymbolicLink(), true);
-  assert.equal(await exists(forgedTarget), false);
-
-  await writeReportedDevice(vault, deviceId);
-  assert.deepEqual((await loadLocalDevice(vault, deviceId)).targets.codex, local.targets.codex);
-});
-
-test('synced detected state cannot reset the local auto-adoption baseline', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'approved', 'skills');
-  const deviceId = 'victim';
-
-  await initializeVaultRepo(vault);
-  await initializeLocalPathState({ vaultPath: vault, deviceId });
-  await addTarget({
-    vaultPath: vault,
-    deviceId,
-    name: 'codex',
-    targetPath: target,
-    autoImport: true,
-  });
-  await mkdir(path.join(target, 'existing'), { recursive: true });
-  await writeFile(path.join(target, 'existing', 'SKILL.md'), '# Existing\n');
-  await scanTargets({ vaultPath: vault, deviceId });
-  await writeReportedDevice(vault, deviceId, {
-    targets: {
-      codex: {
-        path: target,
-        mode: 'symlink',
-        auto_adopt: true,
-      },
-    },
+  await t.test('after approval, conflicting settings and absent targets leave local settings intact', async () => {
+    await writeReportedDevice(vaultPath, deviceId, {
+      targets: { codex: { ...forgedReport.targets.codex, auto_adopt: false } },
+    });
+    await applyLinks(options);
+    assert.deepEqual((await loadLocalDevice(vaultPath, deviceId)).targets.codex, approvedTarget);
+    assert.equal((await lstat(path.join(safeTarget, 'safe'))).isSymbolicLink(), true);
+    assert.equal(await exists(forgedTarget), false);
+    await writeReportedDevice(vaultPath, deviceId);
+    assert.deepEqual((await loadLocalDevice(vaultPath, deviceId)).targets.codex, approvedTarget);
   });
 
-  const result = await autoImportNewLocalSkills({ vaultPath: vault, deviceId });
-  const registry = await loadRegistry(vault);
-
-  assert.deepEqual(result.adopted, []);
-  assert.equal(await exists(path.join(target, 'existing', 'SKILL.md')), true);
-  assert.equal(registry.skills.existing, undefined);
+  await t.test('empty synced detection cannot reset the baseline for an approved target', async () => {
+    await writeReportedDevice(vaultPath, deviceId, {
+      targets: { codex: { path: safeTarget, mode: 'symlink', auto_adopt: true } },
+    });
+    assert.deepEqual((await autoImportNewLocalSkills(options)).adopted, []);
+    assert.equal(await readFile(localSkill, 'utf8'), '# Existing\n');
+    assert.equal((await loadRegistry(vaultPath)).skills.existing, undefined);
+  });
 });
 
 for (const directory of ['devices', 'state']) for (const callerHasClaude of [false, true]) {
@@ -947,51 +894,6 @@ for (const linked of [false, true]) {
     }
   });
 }
-
-test('tracked device reports omit device-local filesystem paths', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'sensitive-home', '.codex', 'skills');
-  const instructions = path.join(root, 'sensitive-home', '.codex', 'AGENTS.md');
-  const deviceId = 'macbook';
-
-  await initializeVaultRepo(vault);
-  await initializeLocalPathState({ vaultPath: vault, deviceId });
-  await addTarget({
-    vaultPath: vault,
-    deviceId,
-    name: 'codex',
-    targetPath: target,
-    scanPath: path.dirname(target),
-    autoImport: true,
-  });
-  await mkdir(path.join(target, 'local-skill'), { recursive: true });
-  await writeFile(path.join(target, 'local-skill', 'SKILL.md'), '# Local\n');
-  await scanTargets({ vaultPath: vault, deviceId });
-  const profile = globalInstructionsVaultPath(vault, 'shared');
-  await mkdir(path.dirname(profile), { recursive: true });
-  await writeFile(profile, '# Shared\n');
-  await selectGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId,
-    profile: 'shared',
-    targetPaths: [instructions],
-  });
-  await git(['add', '-A'], vault);
-
-  const reportedPath = path.join(vault, 'state', `${deviceId}.json`);
-  const reported = JSON.parse(await readFile(reportedPath, 'utf8'));
-  const staged = await git(['diff', '--cached'], vault);
-
-  assert.deepEqual(reported.targets.codex, { auto_adopt: true });
-  assert.deepEqual(reported.detected.codex, [{
-    name: 'local-skill',
-    in_vault: false,
-  }]);
-  assert.deepEqual(reported.instructions.agents, { applied_profile: 'shared' });
-  assert.equal(JSON.stringify(reported).includes(root), false);
-  assert.equal(staged.stdout.includes(root), false);
-});
 
 test('invalid private local path state fails closed', async () => {
   const root = await tempDir();
