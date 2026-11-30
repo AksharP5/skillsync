@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -148,6 +148,115 @@ test('a later registry save failure restores assignments and canonical contents'
   await assertDeleted();
 });
 
+
+for (const outcome of ['approve', 'veto', 'sweep', 'rollback']) {
+  test(`deletion preserves checkout edits from its callback (${outcome})`, async (t) => {
+    const { root, vaultPath, invalidPath, repaired } = await fixture(t);
+    const registryPath = path.join(vaultPath, 'registry.json');
+    const skillPath = path.join(vaultPath, 'skills', 'deleted');
+    const originalPath = path.join(root, 'before-callback');
+    const backups = path.join(vaultPath, '.skillsync-local', 'deleted-skills');
+    const current = {
+      version: 1, device_id: 'z-remote', generation: 41,
+      installed: { deleted: ['codex'], retained: ['grok'] },
+      global_installed: ['retained'],
+    };
+    if (outcome === 'sweep') {
+      // Retain just the other skill until the public beforeDelete hook edits the manifest.
+      const retained = JSON.stringify({ global_installed: ['retained'] });
+      await writeFile(path.join(vaultPath, 'devices', 'a-valid.json'), retained);
+      await writeFile(invalidPath, retained);
+    } else if (outcome !== 'veto') {
+      await writeFile(invalidPath, JSON.stringify(repaired));
+    }
+
+    const registry = await loadRegistry(vaultPath);
+    registry.skills.retained.updated_at = '2000-01-01T00:00:00.000Z';
+    const registryBytes = JSON.stringify(registry);
+    const desiredBytes = `${JSON.stringify(current, null, 2)}\n`;
+    const replacement = '# New bytes from the callback\n';
+    let calls = 0;
+    async function editCheckout(...args) {
+      assert.deepEqual(args, outcome === 'sweep' ? ['deleted'] : []);
+      calls++;
+      await writeFile(registryPath, registryBytes);
+      await writeFile(invalidPath, desiredBytes);
+      await rename(skillPath, originalPath);
+      await writeFile(skillPath, replacement, { mode: 0o640 });
+      return outcome !== 'veto';
+    }
+    const remove = () => deleteSkillFromVault({ vaultPath, skillName: 'deleted', eligible: editCheckout });
+    if (outcome === 'rollback') {
+      const nativeRename = fs.rename;
+      const mocked = t.mock.method(fs, 'rename', (from, to) => {
+        if (to === registryPath) throw new Error('Injected registry write failure after callback');
+        return nativeRename(from, to);
+      });
+      syncBuiltinESMExports();
+      try {
+        await assert.rejects(remove, /Injected registry write failure after callback/);
+      } finally {
+        mocked.mock.restore();
+        syncBuiltinESMExports();
+      }
+    } else if (outcome === 'sweep') {
+      assert.deepEqual(await sweepUnusedSkills({
+        vaultPath, requirePolicy: false, beforeDelete: editCheckout,
+      }), ['deleted']);
+    } else {
+      assert.equal(await remove(), outcome === 'approve');
+    }
+
+    assert.equal(calls, 1);
+    assert.equal(await readFile(path.join(originalPath, 'SKILL.md'), 'utf8'), '# deleted\n');
+    if (outcome === 'approve' || outcome === 'sweep') {
+      assert.deepEqual((await loadRegistry(vaultPath)).skills, { retained: registry.skills.retained });
+      const { installed, global_installed, desired_generation } = await loadDevice(vaultPath, 'z-remote');
+      assert.deepEqual(installed, { retained: ['grok'] });
+      assert.deepEqual(global_installed, ['retained']);
+      assert.equal(desired_generation, 42);
+      await assert.rejects(lstat(skillPath), { code: 'ENOENT' });
+      const [backup] = await readdir(backups);
+      assert.equal(await readFile(path.join(backups, backup, 'deleted'), 'utf8'), replacement);
+    } else {
+      assert.equal(await readFile(registryPath, 'utf8'), registryBytes);
+      assert.equal(await readFile(invalidPath, 'utf8'), desiredBytes);
+      assert.equal(await readFile(skillPath, 'utf8'), replacement);
+    }
+  });
+}
+
+test('deletion declines when approval adds a registry alias for the requested folder', async (t) => {
+  const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-approval-alias-'));
+  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  const skills = path.join(vaultPath, 'skills');
+  await mkdir(path.join(skills, 'café'), { recursive: true });
+  await writeFile(path.join(skills, 'café', 'SKILL.md'), '# Keep this folder\n');
+  const registry = await rebuildRegistry(vaultPath);
+  const [name] = Object.keys(registry.skills);
+  const alias = name === name.normalize('NFC') ? name.normalize('NFD') : name.normalize('NFC');
+  const skillPath = path.join(skills, name);
+  const aliasPath = path.join(skills, alias);
+  const nativeLstat = fs.lstat;
+  const mocked = t.mock.method(fs, 'lstat', (file, ...args) =>
+    nativeLstat(file === aliasPath ? skillPath : file, ...args));
+  syncBuiltinESMExports();
+  try {
+    assert.equal(await deleteSkillFromVault({
+      vaultPath, skillName: name,
+      async eligible() {
+        registry.skills[alias] = { ...registry.skills[name], path: `skills/${alias}` };
+        await writeFile(path.join(vaultPath, 'registry.json'), JSON.stringify(registry));
+        return true;
+      },
+    }), false);
+    assert.deepEqual(await loadRegistry(vaultPath), registry);
+    assert.equal(await readFile(path.join(skillPath, 'SKILL.md'), 'utf8'), '# Keep this folder\n');
+  } finally {
+    mocked.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
 
 test('deletion and cleanup preserve independently named Unicode twins across disk, assignments and registry', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-unicode-delete-'));

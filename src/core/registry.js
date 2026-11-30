@@ -354,7 +354,11 @@ export async function refreshChangedRegistryEntries(vaultPath) {
 
 export async function deleteSkillFromVault({ vaultPath, skillName, eligible }) {
   assertSafePathSegment(skillName, 'Skill name');
-  return withVaultReferences(vaultPath, () => deleteSkill(vaultPath, skillName, eligible));
+  return withVaultReferences(vaultPath, async () => {
+    // Callers can edit the checkout during approval, so read deletion state afterwards.
+    if (eligible && !await eligible()) return false;
+    return deleteSkill(vaultPath, skillName, Boolean(eligible));
+  });
 }
 
 // Directory listings supply the spellings. Native lookup decides whether another
@@ -371,7 +375,7 @@ export async function aliasesOfSkillEntry(skillsDir, entry, spellings) {
 }
 
 // Returns whether anything was removed: the folder, the registry entry, or any assignment.
-async function deleteSkill(vaultPath, skillName, eligible) {
+async function deleteSkill(vaultPath, skillName, onlyRequestedName) {
   await ensureVault(vaultPath);
   const registry = await loadRegistry(vaultPath);
   const devices = await readAssignmentManifests(vaultPath);
@@ -394,14 +398,14 @@ async function deleteSkill(vaultPath, skillName, eligible) {
     if (aliases.length === 1) folder = aliases[0];
   }
   // Keep the legacy spelling fallback for a lone folder that has no stored identity.
-  if (!folder && !requested && !eligible && !metadataNames.size && folders.length === 1) folder = folders[0];
+  if (!folder && !requested && !onlyRequestedName && !metadataNames.size && folders.length === 1) folder = folders[0];
   const names = new Set([skillName]);
   if (folder && requested) {
     const candidates = [...metadataNames].filter((name) => name !== skillName && (name === folder || !folders.includes(name)));
     for (const name of await aliasesOfSkillEntry(skillsDir, requested, candidates)) names.add(name);
   }
-  // Automatic cleanup was approved for just the requested registry key.
-  if (eligible && (names.size > 1 || !await eligible())) return false;
+  // Approval covered only the requested registry key.
+  if (onlyRequestedName && names.size > 1) return false;
   const skillPath = path.join(skillsDir, folder ?? skillName);
   const skill = folder === undefined ? null : requested ?? await lstat(skillPath);
   const registered = [...names].some((name) => Object.hasOwn(registry.skills, name));
