@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { lstat, mkdtemp, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -166,4 +167,17 @@ test('cleanup recognizes group pages produced before filename escaping', async (
   await writeJson(path.join(vaultPath, 'groups.json'), { packs: {} });
   await generateGroups({ vaultPath });
   assert.deepEqual(await readdir(path.join(vaultPath, 'groups')), []);
+});
+
+test('the install command on each group page passes the literal pack name to the CLI', async (t) => {
+  const vaultPath = await createVault(t, {});
+  for (const name of ['plain', 'two words', "reader's pack", '#notes', 'v$HOME', '--help', 'line\nbreak']) {
+    await writeJson(path.join(vaultPath, 'groups.json'), { packs: { [name]: ['example'] } });
+    await generateGroups({ vaultPath });
+    const page = await readFile(path.join(vaultPath, 'groups', name + '.md'), 'utf8');
+    const command = page.split('```bash\n')[1].split('\n```')[0];
+    const argv = execFileSync('bash', ['-c', 'skillsync() { printf "%s\\0" "$@"; }\n' + command], { encoding: 'utf8' });
+    const operands = name.startsWith('-') ? ['--target', 'codex', '--', name] : [name, '--target', 'codex'];
+    assert.deepEqual(argv.split('\0'), ['pack', 'install', ...operands, '']);
+  }
 });

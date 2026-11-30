@@ -360,7 +360,12 @@ async function removeObsoletePacks(vaultPath, packs) {
   }
 }
 
-function packPage(pack, legacyLinks = false) {
+function packPage(pack, legacy = false) {
+  const shellName = legacy || /^[A-Za-z0-9_.-]+$/.test(pack.name) ? pack.name
+    : "$'" + pack.name.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n').replaceAll('\r', '\\r') + "'";
+  const installArgs = !legacy && pack.name.startsWith('-')
+    ? `--target codex -- ${shellName}`
+    : `${shellName} --target codex`;
   return [
     `# ${pack.title}`,
     '',
@@ -369,10 +374,10 @@ function packPage(pack, legacyLinks = false) {
     `Skills: **${pack.skills.length}**`,
     '',
     '```bash',
-    `skillsync pack install ${pack.name} --target codex`,
+    `skillsync pack install ${installArgs}`,
     '```',
     '',
-    skillList(pack.skills, '../skills', legacyLinks),
+    skillList(pack.skills, '../skills', legacy),
     '',
   ].join('\n');
 }
