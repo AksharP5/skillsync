@@ -487,7 +487,7 @@ Run `skillsync groups` to regenerate pack manifests and group pages from `groups
 
 `groups.json` must be an object. Its optional `packs` field maps pack names to arrays of skill names or objects with a required `skills` array. Optional pack titles and descriptions must be strings. The optional `sources` and `categories` maps each associate a label with an array of skill names. Missing `skills` is an error; use `"skills": []` for an intentionally empty pack. Invalid configuration stops generation before commits or generated-file changes; use `"packs": {}` to remove every generated pack explicitly.
 
-`skillsync pack list` reads existing pack manifests without initializing or changing the vault. Run `skillsync groups` to apply changes from `groups.json` before listing or installing updated packs.
+`skillsync pack list` reads existing pack manifests without initializing or changing the vault. Run `skillsync groups` to apply changes from `groups.json` before listing or installing updated packs. For a pack name that starts with a dash, put options first and the name after `--`, as in `skillsync pack install --target codex -- --demo`.
 
 Pack installation validates every member and the requested destinations before saving assignments. A missing skill or invalid destination leaves the pack's assignments unchanged. A valid pack saves one desired-state revision, then syncs as usual.
 
