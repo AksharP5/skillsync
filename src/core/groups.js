@@ -285,7 +285,7 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
   groups.push('');
   for (const pack of Object.values(packs).sort((a, b) => a.title.localeCompare(b.title))) {
     files.push(`packs/${pack.name}.json`, `groups/${pack.name}.md`);
-    groups.push(`### [${pack.title}](groups/${pack.name}.md) (${pack.skills.length})`);
+    groups.push(`### [${linkText(pack.title)}](groups/${linkSegment(pack.name)}.md) (${pack.skills.length})`);
     groups.push('');
     if (pack.description) groups.push(`${pack.description}\n`);
     groups.push(skillList(pack.skills));
@@ -352,14 +352,20 @@ async function removeObsoletePacks(vaultPath, packs) {
     const pagePath = path.join(vaultPath, 'groups', `${packName}.md`);
     const page = await pathInfo(pagePath);
     // Group pages have no ownership marker, so preserve anything the user changed.
-    if (page?.isFile() && await readFile(pagePath, 'utf8') === packPage(pack)) {
-      await unlink(pagePath);
+    if (page?.isFile()) {
+      const contents = await readFile(pagePath, 'utf8');
+      if (contents === packPage(pack) || contents === packPage(pack, true)) await unlink(pagePath);
     }
     await unlink(manifestPath);
   }
 }
 
-function packPage(pack) {
+function packPage(pack, legacy = false) {
+  const shellName = legacy || /^[A-Za-z0-9_.-]+$/.test(pack.name) ? pack.name
+    : "$'" + pack.name.replaceAll('\\', '\\\\').replaceAll("'", "\\'").replaceAll('\n', '\\n').replaceAll('\r', '\\r') + "'";
+  const installArgs = !legacy && pack.name.startsWith('-')
+    ? `--target codex -- ${shellName}`
+    : `${shellName} --target codex`;
   return [
     `# ${pack.title}`,
     '',
@@ -368,10 +374,10 @@ function packPage(pack) {
     `Skills: **${pack.skills.length}**`,
     '',
     '```bash',
-    `skillsync pack install ${pack.name} --target codex`,
+    `skillsync pack install ${installArgs}`,
     '```',
     '',
-    skillList(pack.skills, '../skills'),
+    skillList(pack.skills, '../skills', legacy),
     '',
   ].join('\n');
 }
@@ -392,9 +398,19 @@ function countBySource(sourceMap) {
   return counts;
 }
 
-function skillList(names, skillsPrefix = 'skills') {
+function linkText(text) {
+  return String(text).replace(/[\\\[\]`*_~&<>]/g, '\\$&').replace(/[\r\n]+/g, ' ');
+}
+
+function linkSegment(name) {
+  return encodeURIComponent(name.toWellFormed()).replaceAll('(', '%28').replaceAll(')', '%29');
+}
+
+function skillList(names, skillsPrefix = 'skills', legacyLinks = false) {
   if (!names.length) return '_None._';
-  return names.map((name) => `- [${name}](${skillsPrefix}/${name}/SKILL.md)`).join('\n');
+  return names.map((name) => legacyLinks
+    ? `- [${name}](${skillsPrefix}/${name}/SKILL.md)`
+    : `- [${linkText(name)}](${skillsPrefix}/${linkSegment(name)}/SKILL.md)`).join('\n');
 }
 
 function titleCase(value) {
