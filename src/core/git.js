@@ -86,8 +86,21 @@ export async function commandExists(command) {
   }
 }
 
-export async function git(args, cwd, options = {}) {
-  return run('git', args, { cwd, ...options });
+export async function git(args, cwd, { env, ...options } = {}) {
+  return run('git', args, {
+    cwd,
+    ...options,
+    // A Git hook can carry its own checkout and index into a command for the vault.
+    env: cwd ? {
+      GIT_DIR: undefined,
+      GIT_COMMON_DIR: undefined,
+      GIT_WORK_TREE: undefined,
+      GIT_IMPLICIT_WORK_TREE: undefined,
+      GIT_INDEX_FILE: undefined,
+      GIT_PREFIX: undefined,
+      ...env,
+    } : env,
+  });
 }
 
 export async function gh(args, cwd, options = {}) {
