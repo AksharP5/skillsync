@@ -112,7 +112,11 @@ function normalizeMarketplaces(plugins, value = {}) {
       }
       return [assertSafePathSegment(name, 'Plugin marketplace'), source];
     })
-    .sort(([left], [right]) => left.localeCompare(right)));
+    // Profile revisions are shared across devices, so use the same code-unit order as selectors.
+    .sort(([left], [right]) => {
+      if (left === right) return 0;
+      return left < right ? -1 : 1;
+    }));
 }
 
 function normalizeProfile(value, profile, agent) {
