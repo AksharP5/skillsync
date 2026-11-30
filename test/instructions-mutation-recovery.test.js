@@ -87,17 +87,14 @@ for (const profile of ['original', 'requested']) for (const initiallyMatches of 
     const edited = initiallyMatches ? '# New\n' : '# Original\n';
     await writeFile(sourcePath, captured);
     let changed = false;
-    const read = fs.readFile;
-    const mock = t.mock.method(fs, 'readFile', async (file, ...args) => {
+    await scopedMock(t, 'readFile', async (read, file, ...args) => {
       const contents = await read(file, ...args);
       if (file === sourcePath && !changed) {
         changed = true;
         await writeFile(sourcePath, edited);
       }
       return contents;
-    });
-    syncBuiltinESMExports();
-    try {
+    }, async () => {
       const importing = importGlobalInstructionsProfile({
         ...options, deviceId: 'second', profile, sourcePath, targetPaths: [projection],
       });
@@ -111,10 +108,7 @@ for (const profile of ['original', 'requested']) for (const initiallyMatches of 
         assert.equal(await readFile(result.source, 'utf8'), captured);
         assert.equal(await readFile(projection, 'utf8'), captured);
       }
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    });
     assert.equal(await readFile(destination, 'utf8'), '# Original\n');
     assert.equal(await readFile(sourcePath, 'utf8'), edited);
   });

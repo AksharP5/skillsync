@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import {
   assignPluginProfile,
   listPluginAssignments,
@@ -24,18 +24,12 @@ for (const [directoryName, list] of [
     assert.deepEqual(await list(vaultPath), []);
     const directory = path.join(vaultPath, 'plugins', directoryName);
     await mkdir(directory, { recursive: true });
-    const readdir = fs.readdir;
-    const mock = t.mock.method(fs, 'readdir', async (folder, ...args) => {
+    await scopedMock(t, 'readdir', async (readdir, folder, ...args) => {
       if (folder === directory) await rm(directory, { recursive: true });
       return readdir(folder, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
+    }, async () => {
       assert.deepEqual(await list(vaultPath), []);
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    });
     await writeFile(directory, 'Not a directory\n');
 
     await assert.rejects(() => list(vaultPath), { code: 'ENOTDIR', path: directory });

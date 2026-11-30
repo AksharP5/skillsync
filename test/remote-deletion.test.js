@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { addTarget, installSkill, loadLocalDevice } from '../src/core/device.js';
 import { commitAllIfChanged, git, gitPrivatePath } from '../src/core/git.js';
 import { deleteSkillFromVault, ensureVault, rebuildRegistry } from '../src/core/registry.js';
@@ -127,19 +128,11 @@ exec git-receive-pack "$@"
 }
 
 async function failSync(t, options, operation, when, code = 'EIO') {
-  const original = fs[operation];
   const failure = Object.assign(new Error(`Injected ${operation} failure`), { code });
-  const mock = t.mock.method(fs, operation, async (...args) => {
+  await scopedMock(t, operation, async (original, ...args) => {
     if (when(...args)) throw failure;
     return original(...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(syncVault(options), (error) => error === failure);
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  }, () => assert.rejects(syncVault(options), (error) => error === failure));
 }
 
 async function assertCachePreserved(local) {

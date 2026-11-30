@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
   forkGlobalInstructionsProfile,
@@ -98,13 +98,10 @@ test('failed unused-fork cleanup preserves both errors and the complete profile'
   await chmod(secondDirectory, 0o555);
   const destination = globalInstructionsVaultPath(options.vaultPath, 'personal');
   const cleanupFailure = Object.assign(new Error('Injected profile cleanup failure'), { code: 'EIO' });
-  const originalRemove = fs.rm;
-  const mock = t.mock.method(fs, 'rm', async (file, ...args) => {
+  await scopedMock(t, 'rm', async (originalRemove, file, ...args) => {
     if (file === destination) throw cleanupFailure;
     return originalRemove(file, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     await assert.rejects(() => forkGlobalInstructionsProfile({ ...options, profile: 'personal' }), (error) => {
       assert.ok(error instanceof AggregateError);
       assert.equal(error.errors[0].code, 'EACCES');
@@ -113,10 +110,7 @@ test('failed unused-fork cleanup preserves both errors and the complete profile'
       assert.match(error.message, /skillsync instructions use/);
       return true;
     });
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
   assert.equal(await readFile(destination, 'utf8'), '# Complete original instructions\n');
   assert.equal(await readFile(second, 'utf8'), '# Editor replacement\n');
 });

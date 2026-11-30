@@ -306,20 +306,17 @@ test('report persistence holds references through shared-write failure and priva
 
 test('invalid assignment names are rejected before references acquisition', async (t) => {
   const f = await fixture(t);
-  const mkdir = fs.mkdir;
-  const mock = t.mock.method(fs, 'mkdir', (directory, ...args) => {
+  await scopedMock(t, 'mkdir', (mkdir, directory, ...args) => {
     assert.notEqual(directory, path.dirname(f.references), 'invalid input attempted lease acquisition');
     return mkdir(directory, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     for (const operation of [
       () => installSkill({ ...f.options, skillName: '../bad' }),
       () => installSkills({ ...f.options, skillNames: ['../bad'] }),
       () => setSkillTargets({ ...f.options, skillName: '../bad' }),
       () => uninstallSkills({ ...f.options, skillNames: ['../bad'] }),
     ]) await assert.rejects(operation, /Skill name must be one non-empty path segment/);
-  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  });
   await assert.rejects(() => fs.lstat(f.references), { code: 'ENOENT' });
 });
 

@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
   disableGlobalInstructions,
@@ -30,23 +30,15 @@ for (const action of ['import', 'fork']) {
     const operation = () => action === 'import'
       ? importGlobalInstructionsProfile({ ...options, profile: 'new-profile', sourcePath: source })
       : forkGlobalInstructionsProfile({ ...options, profile: 'new-profile' });
-    const originalWrite = fs.writeFile;
     let injected = false;
-    const mock = t.mock.method(fs, 'writeFile', async (file, data, ...args) => {
+    await scopedMock(t, 'writeFile', async (originalWrite, file, data, ...args) => {
       if (!injected && path.dirname(file) === path.dirname(destination)) {
         injected = true;
         await originalWrite(file, Buffer.from(data).subarray(0, 7), ...args);
         throw Object.assign(new Error('Simulated full profile filesystem'), { code: 'ENOSPC' });
       }
       return originalWrite(file, data, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(operation, { code: 'ENOSPC' });
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(operation, { code: 'ENOSPC' }));
     assert.equal(injected, true);
     assert.equal(await readFile(source, 'utf8'), content);
     await assert.rejects(() => lstat(destination), { code: 'ENOENT' });
@@ -97,23 +89,15 @@ for (const transition of ['disable', 'unlink', 'replace']) {
       return selectGlobalInstructionsProfile({ ...options, profile: 'next', targetPaths: [nextDestination] });
     };
     const entries = await readdir(directory);
-    const originalWrite = fs.writeFile;
     let injected = false;
-    const mock = t.mock.method(fs, 'writeFile', async (file, data, ...args) => {
+    await scopedMock(t, 'writeFile', async (originalWrite, file, data, ...args) => {
       if (!injected && path.dirname(file) === directory) {
         injected = true;
         await originalWrite(file, Buffer.from(data).subarray(0, 7), ...args);
         throw Object.assign(new Error('Simulated full destination filesystem'), { code: 'ENOSPC' });
       }
       return originalWrite(file, data, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(operation, { code: 'ENOSPC' });
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(operation, { code: 'ENOSPC' }));
     assert.equal(injected, true);
     assert.equal((await lstat(destination)).isSymbolicLink(), true);
     assert.equal(await readFile(canonical, 'utf8'), content);
@@ -141,22 +125,14 @@ test('a failed standalone rename leaves the managed link and removes temporary c
   await writeFile(destination, '# Complete instructions\n');
   await importGlobalInstructionsProfile({ ...options, profile: 'shared', sourcePath: destination });
   const entries = await readdir(root);
-  const originalRename = fs.rename;
   let injected = false;
-  const mock = t.mock.method(fs, 'rename', async (source, target) => {
+  await scopedMock(t, 'rename', async (originalRename, source, target) => {
     if (target === destination) {
       injected = true;
       throw Object.assign(new Error('Simulated failed rename'), { code: 'EIO' });
     }
     return originalRename(source, target);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(() => disableGlobalInstructions(options), { code: 'EIO' });
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  }, () => assert.rejects(() => disableGlobalInstructions(options), { code: 'EIO' }));
   assert.equal(injected, true);
   assert.equal((await lstat(destination)).isSymbolicLink(), true);
   assert.deepEqual(await readdir(root), entries);
