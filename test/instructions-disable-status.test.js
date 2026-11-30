@@ -4,7 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { cliEnv, runCli } from '../test-support/cli.js';
+import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { initializeLocalPathState, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
@@ -25,9 +25,7 @@ async function fixture(t, deviceId = 'controller') {
     vaultPath, deviceId: 'laptop', profile: 'laptop', sourcePath: destination,
   });
   await initializeLocalPathState({ vaultPath, deviceId });
-  const configDir = path.join(root, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId }));
+  await writeCliConfig(root, vaultPath, deviceId);
   await publishGitVault(vaultPath, remote, 'seed instructions', fixtureGit);
   const cli = (args) => runCli(root, ['instructions', ...args], { env, timeout: 15000 });
   return { vaultPath, destination, cli };

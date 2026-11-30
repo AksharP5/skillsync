@@ -4,7 +4,7 @@ import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { runCli } from '../test-support/cli.js';
+import { runCli, writeCliConfig } from '../test-support/cli.js';
 import { publishGitVault } from '../test-support/git-vault.js';
 import {
   addTarget,
@@ -55,9 +55,7 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   else await applyLinks(options);
   await publishGitVault(vaultPath, remote, 'seed fixture');
 
-  const configDir = path.join(home, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId: 'local' }));
+  await writeCliConfig(home, vaultPath, 'local');
   const confirmationMessage = action === 'update'
     ? 'Replace 1 local detected skill folder with vault-managed links/copies?'
     : 'Uninstall demo from this device?';

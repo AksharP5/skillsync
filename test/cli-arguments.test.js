@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { cliEnv, runCli } from '../test-support/cli.js';
+import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, applyLinks, devicePath, installSkill, loadDevice, loadLocalDevice, setTargetAutoImport } from '../src/core/device.js';
 import { exists } from '../src/core/fs.js';
@@ -44,8 +44,7 @@ exit 1
   await mkdir(path.join(vault, 'packs'));
   await writeFile(path.join(vault, 'packs', 'demo.json'), JSON.stringify({ name: 'demo', skills: ['demo'] }));
   await publishGitVault(vault, remote, 'seed');
-  await mkdir(path.join(home, '.config', 'skillsync'), { recursive: true });
-  await writeFile(path.join(home, '.config', 'skillsync', 'config.json'), JSON.stringify({ version: 1, repoPath: vault, deviceId: 'local' }));
+  await writeCliConfig(home, vault, 'local');
   await mkdir(path.dirname(instructions), { recursive: true });
   await writeFile(instructions, '# Instructions\n');
   await mkdir(path.join(home, 'new-source'));

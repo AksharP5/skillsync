@@ -4,7 +4,7 @@ import { lstat, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { runCli } from '../test-support/cli.js';
+import { runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, loadLocalDevice, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -31,9 +31,7 @@ async function fixture(t, confirmed) {
   await scanTargets(options);
   await publishGitVault(vaultPath, remote, 'seed fixture');
 
-  const configDir = path.join(home, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId: 'local' }));
+  await writeCliConfig(home, vaultPath, 'local');
   await writeFile(path.join(root, 'prompts.mjs'), `import assert from 'node:assert/strict';
 let menus = 0;
 export async function select({message}) {

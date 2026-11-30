@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { writeCliConfig } from '../test-support/cli.js';
 import { loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 
@@ -30,9 +31,7 @@ async function fixture(t) {
   await git(['commit', '-m', 'seed skill'], a);
   await git(['push', '-u', 'origin', 'main'], a);
   for (const [deviceId, repoPath] of [['a', a], ['b', b]]) {
-    const configDir = path.join(root, `home-${deviceId}`, '.config', 'skillsync');
-    await mkdir(configDir, { recursive: true });
-    await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath, deviceId }));
+    await writeCliConfig(path.join(root, `home-${deviceId}`), repoPath, deviceId);
   }
   const cli = (deviceId, args, preload) => execFileAsync(process.execPath, [
     ...(preload ? ['--import', preload] : []), cliPath, ...args,

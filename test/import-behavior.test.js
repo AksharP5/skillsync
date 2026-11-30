@@ -1,11 +1,11 @@
-import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { cliEnv, runCli } from '../test-support/cli.js';
+import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
+import { seedReadmeVault } from '../test-support/git-vault.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
@@ -29,19 +29,8 @@ async function fixture(t) {
   t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
   const vault = path.join(home, 'vault');
   const remote = path.join(home, 'vault.git');
-  await mkdir(vault);
-  await writeFile(path.join(vault, 'README.md'), '# Test vault\n');
-  await commitFixture(vault);
-  await git(['init', '--bare', remote]);
-  await git(['remote', 'add', 'origin', remote], vault);
-  await git(['push', '-u', 'origin', 'main'], vault);
-  const configDir = path.join(home, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
-    version: 1,
-    repoPath: vault,
-    deviceId: 'test-device',
-  }));
+  await seedReadmeVault(vault, remote, 'fixture');
+  await writeCliConfig(home, vault, 'test-device');
   return {
     home,
     vault,

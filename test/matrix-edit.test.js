@@ -7,7 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
-import { cliEnv, runCli } from '../test-support/cli.js';
+import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, newDevice, saveDevice, setSkillTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -39,9 +39,7 @@ async function fixture(t, { initialTargets = [], staged = { demo: ['codex'] }, u
   await publishGitVault(vaultPath, remote, 'seed fixture', git);
   await git(['clone', remote, other]);
 
-  const configDir = path.join(root, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId: 'controller' }));
+  await writeCliConfig(root, vaultPath, 'controller');
   await writeFile(path.join(root, 'prompts.mjs'), `import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { setSkillTargets } from ${JSON.stringify(pathToFileURL(path.resolve('src/core/device.js')).href)};
