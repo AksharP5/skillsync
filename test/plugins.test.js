@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -24,28 +24,62 @@ async function tempDir() {
   return mkdtemp(path.join(tmpdir(), 'skillsync-plugins-test-'));
 }
 
-test('plugin sync reads other device reports only for auto-adoption and skips unreadable ones', async (t) => {
+test('plugin sync adopts only readable reports for the device named by the file', async (t) => {
   const vaultPath = await tempDir();
   t.after(() => rm(vaultPath, { recursive: true, force: true }));
-  await savePluginProfile({ vaultPath, name: 'shared', plugins: ['demo@local'] });
-  await assignPluginProfile({ vaultPath, deviceId: 'local', profile: 'shared' });
-  const unrelatedReport = pluginStatePath(vaultPath, 'other');
-  await mkdir(path.dirname(unrelatedReport), { recursive: true });
-  await writeFile(unrelatedReport, '{invalid');
-  const options = {
-    vaultPath, deviceId: 'local',
-    commandAvailable: async () => true,
-    runCommand: async () => ({ stdout: JSON.stringify({ installed: [{ pluginId: 'demo@local' }] }) }),
-  };
+  const deviceId = 'local';
+  const otherDeviceId = 'other';
+  const selected = 'demo@local';
+  const discovered = 'extra@local';
+  const options = { vaultPath, commandAvailable: async () => true };
+  const list = (selectors) => ({
+    stdout: JSON.stringify({ installed: selectors.map((pluginId) => ({ pluginId })) }),
+  });
+  await savePluginProfile({ vaultPath, name: 'shared', plugins: [selected] });
+  await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
+  await assignPluginProfile({ vaultPath, deviceId: otherDeviceId, profile: 'shared' });
+  await syncPlugins({
+    ...options,
+    deviceId: otherDeviceId,
+    runCommand: async () => list([selected, discovered]),
+  });
+  const reportPath = pluginStatePath(vaultPath, otherDeviceId);
+  const report = await loadPluginState(vaultPath, otherDeviceId);
+  const withDeviceId = (id) => JSON.stringify({ ...report, device_id: id });
 
-  const report = await syncPlugins(options);
-  assert.equal(report.applied_profile, 'shared');
-  assert.deepEqual(report.errors, []);
+  for (const { name, contents, error } of [
+    { name: 'matching device ID', contents: JSON.stringify(report) },
+    { name: 'malformed JSON', contents: '{invalid', error: SyntaxError },
+    { name: 'local device ID', contents: withDeviceId(deviceId), error: /local != other$/ },
+    { name: 'third device ID', contents: withDeviceId('third'), error: /third != other$/ },
+    { name: 'missing device ID', contents: withDeviceId(undefined), error: /unknown != other$/ },
+  ]) {
+    await t.test(name, async () => {
+      await writeFile(reportPath, contents);
+      if (error) await assert.rejects(loadPluginState(vaultPath, otherDeviceId), error);
+      else assert.deepEqual(await loadPluginState(vaultPath, otherDeviceId), report);
 
-  await setPluginProfileAutoAdopt({ vaultPath, name: 'shared', enabled: true });
-  const adopting = await syncPlugins(options);
-  assert.equal(adopting.applied_profile, 'shared');
-  assert.deepEqual(adopting.errors, ['Skipped the unreadable Codex plugin report for other']);
+      for (const autoAdopt of [false, true]) {
+        await setPluginProfileAutoAdopt({ vaultPath, name: 'shared', enabled: autoAdopt });
+        const additions = [];
+        const state = await syncPlugins({
+          ...options,
+          deviceId,
+          runCommand: async (_command, args) => {
+            if (args[1] === 'add') additions.push(args[2]);
+            return list([selected, ...additions]);
+          },
+        });
+
+        assert.equal(state.applied_profile, 'shared');
+        assert.deepEqual(state.errors, autoAdopt && error
+          ? ['Skipped the unreadable Codex plugin report for other']
+          : []);
+        assert.deepEqual(additions, autoAdopt && !error ? [discovered] : []);
+        assert.equal(await readFile(reportPath, 'utf8'), contents);
+      }
+    });
+  }
 });
 
 test('idle plugin sync preserves the report file while inspecting fresh inventory', async (t) => {
