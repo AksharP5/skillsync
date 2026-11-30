@@ -215,8 +215,8 @@ const packSpec = {
   default: 'list',
   subcommands: {
     list: {},
-    show: { usage: 'skillsync pack show <pack>', operands: [packNameArg] },
-    install: { usage: 'skillsync pack install <pack> [--target targets] [--global]', operands: [packNameArg], options: targetOptions },
+    show: { usage: 'skillsync pack show <pack>', operands: [packNameArg], endOfOptions: true },
+    install: { usage: 'skillsync pack install <pack> [--target targets] [--global]', operands: [packNameArg], options: targetOptions, endOfOptions: true },
   },
 };
 const targetAutoAdopt = { usage: 'skillsync target auto-adopt <name> <on|off>', operands: [targetNameArg, oneOf('on', 'off')] };
@@ -329,7 +329,9 @@ runCommand(args).catch((error) => {
 async function runCommand([command = 'ui', ...rest]) {
   if (!Object.hasOwn(commands, command)) throw new Error(`Unknown command: ${command}. Run: skillsync help`);
   const spec = commands[command];
-  if (spec.run === help || rest.includes('--help') || rest.includes('-h')) return help();
+  const end = spec.subcommands?.[rest[0]]?.endOfOptions ? rest.indexOf('--') : -1;
+  const options = end < 0 ? rest : rest.slice(0, end);
+  if (spec.run === help || options.includes('--help') || options.includes('-h')) return help();
   return spec.run(parseArguments(spec, rest, `skillsync ${command}`));
 }
 
@@ -349,9 +351,14 @@ function parseArguments(spec, rest, name) {
   const slots = [...operands, ...optional];
   const positionals = [];
   const flags = [];
+  let literal = false;
   for (let index = 0; index < rest.length; index += 1) {
     const token = rest[index];
-    const option = Object.hasOwn(options, token) ? options[token] : undefined;
+    if (!literal && spec.endOfOptions && token === '--') {
+      literal = true;
+      continue;
+    }
+    const option = !literal && Object.hasOwn(options, token) ? options[token] : undefined;
     if (option === true) {
       flags.push(token);
       continue;
@@ -364,7 +371,7 @@ function parseArguments(spec, rest, name) {
     }
     const slot = slots[positionals.length];
     // Path operands may start with a single dash, such as -skills.
-    if (token.startsWith(slot === pathArgument ? '--' : '-')) throw new Error(`Unknown option ${token}. ${usage}`);
+    if (!literal && token.startsWith(slot === pathArgument ? '--' : '-')) throw new Error(`Unknown option ${token}. ${usage}`);
     if (!slot) throw new Error(`Unexpected argument ${token}. ${usage}`);
     positionals.push(slot(token, usage));
   }

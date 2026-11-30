@@ -70,6 +70,41 @@ test('pack installation saves one desired snapshot after validating every member
   assert.equal(installed.applied_generation, installed.desired_generation);
 });
 
+test('pack commands can use option-shaped names after the end-of-options marker', async (t) => {
+  const home = await tempDir(t);
+  const vault = path.join(home, 'vault');
+  await writeConfig(home, vault);
+  const target = path.join(home, 'target');
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: target, autoImport: false });
+  const names = ['--help', '-demo', '-t', '--'];
+  for (const [i, pack] of names.entries()) {
+    const skill = `member-${i}`;
+    await makeSkill(path.join(vault, 'skills'), skill);
+    await writeJson(path.join(vault, 'packs', `${pack}.json`), { name: pack, skills: [skill] });
+  }
+  await rebuildRegistry(vault);
+
+  const head = await git(['rev-parse', 'HEAD'], vault);
+  const before = await loadDevice(vault, 'test-device');
+  for (const invalid of [
+    ['install', '--target', '--', '--help'], ['install', '--bogus', '--', '--help'],
+    ['install', '--'], ['install', '--', '--help', 'extra'], ['install', '--', '../unsafe'],
+    ['show', '--', '-demo', '--global'],
+  ]) {
+    await assert.rejects(runCli(home, ['pack', ...invalid]), /Usage: skillsync pack|Pack name must be/);
+  }
+  assert.match((await runCli(home, ['pack', 'install', '--help', '--', '-demo'])).stdout, /Usage:/);
+  assert.deepEqual(await loadDevice(vault, 'test-device'), before);
+  assert.deepEqual(await git(['rev-parse', 'HEAD'], vault), head);
+
+  for (const [i, pack] of names.entries()) {
+    const skill = `member-${i}`;
+    assert.equal((await runCli(home, ['packs', 'show', '--', pack])).stdout, `${pack} (1 skills)\n- ${skill}\n`);
+    await runCli(home, ['pack', 'install', '--target', 'codex', '--', pack]);
+    assert.equal(await readFile(path.join(target, skill, 'SKILL.md'), 'utf8'), '# Skill\n');
+  }
+});
+
 test('group generation rejects malformed config before committing or deleting packs', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, 'vault');
