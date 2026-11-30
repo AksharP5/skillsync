@@ -734,22 +734,8 @@ async function removeOwnedTargetProjections({ vaultPath, device, name, afterAppl
       for (const skillName of entries) {
         if (assignedTargets(device, skillName).some((targetName) => sharedTargets.has(targetName))) continue;
         const destination = path.join(targetPath, skillName);
-        const info = await projectionInfo(destination, vaultPath);
-        if (info.ownedCopy) {
-          await requireUnchangedCopy({
-            destination,
-            marker: info.copyMarker,
-            sourceHash: registry.skills[skillName]?.hash,
-          });
-        }
-        if (info.ownedSymlink || info.ownedCopy) {
-          operations.push({
-            type: 'remove',
-            destination,
-            skillName,
-            targetNames: [name],
-          });
-        }
+        if (!await shouldRemoveProjection({ vaultPath, registry, destination, skillName })) continue;
+        operations.push({ type: 'remove', destination, skillName, targetNames: [name] });
       }
       return operations;
     },
@@ -1057,16 +1043,9 @@ export async function planLinks({
     for (const entry of entries) {
       if (group.desired.has(entry.name)) continue;
       const destination = path.join(group.targetPath, entry.name);
-      const info = await projectionInfo(destination, vaultPath);
-      if (!info.ownedSymlink && !info.ownedCopy) continue;
-      if (info.ownedCopy) {
-        const state = await copyState({
-          destination,
-          marker: info.copyMarker,
-          sourceHash: registry.skills[entry.name]?.hash,
-        });
-        if (state.drifted && !discardLocalChanges) throw copyDriftError(destination);
-      }
+      if (!await shouldRemoveProjection({
+        vaultPath, registry, destination, skillName: entry.name, discardLocalChanges,
+      })) continue;
       operations.push({
         type: 'remove',
         change: 'remove',
@@ -1524,10 +1503,18 @@ async function copyState({ destination, marker, sourceHash }) {
   };
 }
 
-async function requireUnchangedCopy({ destination, marker, sourceHash }) {
-  const state = await copyState({ destination, marker, sourceHash });
-  if (state.drifted) throw copyDriftError(destination);
-  return state;
+async function shouldRemoveProjection({
+  vaultPath, registry, destination, skillName, discardLocalChanges = false,
+}) {
+  const info = await projectionInfo(destination, vaultPath);
+  if (!info.ownedCopy) return info.ownedSymlink;
+  const { drifted } = await copyState({
+    destination,
+    marker: info.copyMarker,
+    sourceHash: registry.skills[skillName]?.hash,
+  });
+  if (drifted && !discardLocalChanges) throw copyDriftError(destination);
+  return true;
 }
 
 async function realpathOrResolve(targetPath) {
