@@ -9,6 +9,7 @@ import { git, hashSyncedDirectory, ignoredGitPaths, isGitRepo } from './git.js';
 
 const GIT_ENTRY = '.git';
 const LOCAL_STATE_ENTRY = '.skillsync-local';
+const VAULT_DIRECTORIES = new Set(['skills', 'devices', 'state']);
 const OWNERSHIP_MARKER = '.skillsync-owned.json';
 const SECRET_PATTERNS = [
   ['private key', /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/],
@@ -68,10 +69,12 @@ function inspectAddedPatchLines(patch) {
 async function inspectTree(rootPath, {
   ignoreRootEntries = new Set(),
   rejectOwnershipMarkers = false,
+  captureDirectories,
   untrustedJson = () => false,
 } = {}) {
   const errors = [];
   const files = [];
+  const directories = captureDirectories && new Map();
 
   async function walk(current, relative = '') {
     const info = await pathInfo(current);
@@ -97,6 +100,8 @@ async function inspectTree(rootPath, {
     }
 
     const entries = await readdir(current, { withFileTypes: true });
+    // Preserve the listing order used by vault-specific diagnostics.
+    if (captureDirectories?.has(relative)) directories.set(relative, entries.slice());
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
       if (!relative && ignoreRootEntries.has(entry.name)) continue;
       const childRelative = relative
@@ -123,7 +128,7 @@ async function inspectTree(rootPath, {
       errors.push(`Invalid JSON: ${file.relative}`);
     }
   }
-  return { errors, files };
+  return { errors, files, directories };
 }
 
 function validationError(label, errors) {
@@ -206,6 +211,7 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
   const inspected = await inspectTree(root, {
     ignoreRootEntries: new Set([GIT_ENTRY, LOCAL_STATE_ENTRY]),
     rejectOwnershipMarkers: true,
+    captureDirectories: VAULT_DIRECTORIES,
     // One device's malformed plugin report must not stop every device's sync.
     // checkPendingGitHistory still keeps a push from introducing one.
     untrustedJson: isPluginReportPath,
@@ -229,8 +235,9 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
     errors.push('vault.json has an unsupported shape');
   }
 
-  const skillRoot = path.join(root, 'skills');
-  const skillEntries = await vaultDirectoryEntries(root, 'skills', errors, { required: true });
+  const inspectedFiles = new Set(inspected.files.map(({ relative }) => relative));
+  const skillEntries = inspected.directories.get('skills')
+    ?? await vaultDirectoryEntries(root, 'skills', errors, { required: true });
   const skillNames = [];
   for (const entry of skillEntries) {
     if (!entry.isDirectory()) continue;
@@ -240,8 +247,9 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
       errors.push(`skills/${entry.name}: ${error.message}`);
       continue;
     }
-    const skillFile = path.join(skillRoot, entry.name, 'SKILL.md');
-    const info = await pathInfo(skillFile);
+    const skillFile = path.posix.join('skills', entry.name, 'SKILL.md');
+    if (inspectedFiles.has(skillFile)) continue;
+    const info = await pathInfo(path.join(root, skillFile));
     if (!info?.isFile() || info.isSymbolicLink()) {
       errors.push(`Skill folder must contain a regular SKILL.md file: skills/${entry.name}`);
     }
@@ -277,7 +285,8 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
   }
 
   for (const directory of ['devices', 'state']) {
-    const entries = await vaultDirectoryEntries(root, directory, errors);
+    const entries = inspected.directories.get(directory)
+      ?? await vaultDirectoryEntries(root, directory, errors);
     validateNamedJsonFiles(entries, directory, 'Device ID', errors);
   }
 
