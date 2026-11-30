@@ -1,21 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, applyLinks, devicePath, installSkill, loadDevice, loadLocalDevice, setTargetAutoImport } from '../src/core/device.js';
 import { exists } from '../src/core/fs.js';
 import { git } from '../src/core/git.js';
 import { savePluginProfile } from '../src/core/plugins.js';
 import { rebuildRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
-const cliPath = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
 // A vault with a pending edit, a local and a remote device, a plugin profile,
 // a pack, an instructions profile, and stubs that record service manager calls.
@@ -58,14 +53,9 @@ exit 1
   await mkdir(path.join(home, '.config', 'opencode', 'skills', 'imported'), { recursive: true });
   await writeFile(path.join(home, '.config', 'opencode', 'skills', 'imported', 'SKILL.md'), '# Imported\n');
 
-  const run = (args) => execFileAsync(process.execPath, [cliPath, ...args], {
+  const run = (args) => runCli(home, args, {
     cwd: home,
-    env: {
-      ...process.env,
-      HOME: home,
-      XDG_CONFIG_HOME: path.join(home, '.config'),
-      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-    },
+    env: cliEnv(home, { PATH: `${bin}${path.delimiter}${process.env.PATH}` }),
     timeout: 60000,
   });
   await run(['instructions', 'import', '--name', 'shared', '--from', instructions, '--to', instructions]);
@@ -177,8 +167,7 @@ test('plugin import validates its two required choices before initializing a vau
         [['--auto-adopt'], /Usage: skillsync plugins import/],
         [['--name', 'shared'], /Non-interactive plugin import requires --plugin/],
       ]) {
-        await assert.rejects(execFileAsync(process.execPath,
-          [cliPath, alias, 'import', '--agent', agent, ...args], { env: { ...process.env, HOME: home } }), expected);
+        await assert.rejects(runCli(home, [alias, 'import', '--agent', agent, ...args]), expected);
         assert.deepEqual(await readdir(vault), ['.git']);
         assert.equal(await exists(path.join(vault, '.git', 'skillsync')), false);
       }

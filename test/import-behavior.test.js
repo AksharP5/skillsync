@@ -1,18 +1,14 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
-const cliPath = path.resolve('src/cli.js');
 
 async function makeSkill(root, name, body) {
   const dir = path.join(root, name);
@@ -49,9 +45,9 @@ async function fixture(t) {
   return {
     home,
     vault,
-    cli: (args, env = {}) => execFileAsync(process.execPath, [cliPath, ...args], {
+    cli: (args, env = {}) => runCli(home, args, {
       cwd: home,
-      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), ...env },
+      env: cliEnv(home, env),
     }),
   };
 }

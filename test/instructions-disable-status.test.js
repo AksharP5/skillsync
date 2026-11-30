@@ -1,17 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { initializeLocalPathState, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { applyGlobalInstructions, importGlobalInstructionsProfile } from '../src/core/instructions.js';
-
-const execFileAsync = promisify(execFile);
 
 async function fixture(t, deviceId = 'controller') {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-disable-status-'));
@@ -19,11 +16,7 @@ async function fixture(t, deviceId = 'controller') {
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const destination = path.join(root, 'laptop', 'AGENTS.md');
-  const env = {
-    ...process.env,
-    HOME: root,
-    XDG_CONFIG_HOME: path.join(root, '.config'),
-  };
+  const env = cliEnv(root);
   const fixtureGit = (args, cwd) => git(args, cwd, { env });
   await initGitVault(vaultPath, remote, fixtureGit);
   await mkdir(path.dirname(destination), { recursive: true });
@@ -36,7 +29,7 @@ async function fixture(t, deviceId = 'controller') {
   await mkdir(configDir, { recursive: true });
   await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId }));
   await publishGitVault(vaultPath, remote, 'seed instructions', fixtureGit);
-  const cli = (args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), 'instructions', ...args], { env, timeout: 15000 });
+  const cli = (args) => runCli(root, ['instructions', ...args], { env, timeout: 15000 });
   return { vaultPath, destination, cli };
 }
 

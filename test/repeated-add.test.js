@@ -1,18 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, ensureSkillInRegistry, ensureVault, loadRegistry, saveRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
 
 test('repeated targeted adds preserve the registry and Git heads while real changes still sync', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-repeated-add-'));
@@ -20,14 +17,10 @@ test('repeated targeted adds preserve the registry and Git heads while real chan
   const vault = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const source = path.join(root, 'demo');
-  const env = {
-    ...process.env,
-    HOME: root,
-    XDG_CONFIG_HOME: path.join(root, '.config'),
-  };
+  const env = cliEnv(root);
   const runGit = (args, cwd) => git(args, cwd, { env });
   const head = async (cwd) => (await runGit(['rev-parse', 'HEAD'], cwd)).stdout.trim();
-  const cli = (args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], {
+  const cli = (args) => runCli(root, args, {
     cwd: root, env, timeout: 20000,
   });
   await mkdir(source);

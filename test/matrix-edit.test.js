@@ -7,6 +7,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, newDevice, saveDevice, setSkillTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -19,11 +20,7 @@ async function fixture(t, { initialTargets = [], staged = { demo: ['codex'] }, u
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const other = path.join(root, 'other');
-  const env = {
-    ...process.env,
-    HOME: root,
-    XDG_CONFIG_HOME: path.join(root, '.config'),
-  };
+  const env = cliEnv(root);
   const git = (args, cwd) => execFileAsync('git', args, { cwd, env });
   await initGitVault(vaultPath, remote, git);
   for (const name of ['demo', 'another']) {
@@ -86,7 +83,7 @@ export async function input() { throw Error('Unexpected input'); }
   await writeFile(preload, `import { register } from 'node:module';
 register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
 
-  const edit = () => execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), 'matrix', '--edit'], { env, timeout: 15000 });
+  const edit = () => runCli(root, ['matrix', '--edit'], { env, nodeArgs: ['--import', preload], timeout: 15000 });
   const manifests = async () => ({
     local: JSON.parse(await readFile(path.join(vaultPath, 'devices', 'worker.json'), 'utf8')),
     upstream: JSON.parse(await readFile(path.join(other, 'devices', 'worker.json'), 'utf8')),

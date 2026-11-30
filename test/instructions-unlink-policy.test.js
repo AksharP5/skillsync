@@ -6,6 +6,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symli
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { loadLocalDevice } from '../src/core/device.js';
 
@@ -63,13 +64,9 @@ export async function resolve(specifier, context, nextResolve) {
 register('./loader.mjs', import.meta.url);
 if (process.env.SKILLSYNC_CAPTURE_CHOICES) process.stdin.isTTY = true;
 `);
-  const cli = (args, options = {}) => execFileAsync(process.execPath, [
-    '--import', preload, path.resolve('src/cli.js'), ...args,
-  ], {
-    env: {
-      ...process.env, HOME: home, XDG_CONFIG_HOME: configHome,
-      PATH: bin, ...options.env,
-    },
+  const cli = (args, options = {}) => runCli(home, args, {
+    nodeArgs: ['--import', preload],
+    env: cliEnv(home, { PATH: bin, ...options.env }),
     timeout: 15000,
   });
   await cli(['instructions', 'import', '--name', 'workstation', '--from', codex,

@@ -22,6 +22,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { cliEnv, cliPath, runCli } from '../test-support/cli.js';
 import {
   addTarget,
   applyLinks,
@@ -148,18 +149,6 @@ async function tempDir(t) {
   return home;
 }
 
-function cliEnv(home) {
-  return {
-    ...process.env,
-    HOME: home,
-    XDG_CONFIG_HOME: path.join(home, '.config'),
-  };
-}
-
-function runCli(home, args, options) {
-  return execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], { env: cliEnv(home), ...options });
-}
-
 async function makeSkill(root, name, body = '# Skill\n') {
   const dir = path.join(root, name);
   await mkdir(dir, { recursive: true });
@@ -240,7 +229,8 @@ export async function select({choices}) {
 export async function input() { return mode === 'existing' ? 'team/shared' : 'my-vault'; }
 export async function checkbox() { return []; }
 `);
-    await execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), 'setup', '--path', checkout], {
+    await runCli(home, ['setup', '--path', checkout], {
+      nodeArgs: ['--import', preload],
       env: { ...env, SKILLSYNC_TEST_SETUP_MODE: mode, SKILLSYNC_TEST_EXPECTED_REPO: mode === 'owned' ? 'owner/my-vault' : 'team/shared' },
     });
     const configFile = path.join(home, '.config', 'skillsync', 'config.json');
@@ -286,12 +276,10 @@ for (const interactive of [false, true]) {
     await writeConfig(home, vault);
     const configPath = path.join(home, '.config', 'skillsync', 'config.json');
     await writeFile(configPath, '{');
-    const args = interactive
-      ? ['--import', 'data:text/javascript,process.stdin.isTTY=true', path.resolve('src/cli.js')]
-      : [path.resolve('src/cli.js'), 'status'];
+    const nodeArgs = interactive ? ['--import', 'data:text/javascript,process.stdin.isTTY=true'] : [];
 
     await assert.rejects(
-      () => execFileAsync(process.execPath, args, { env: cliEnv(home), timeout: 5000 }),
+      () => runCli(home, interactive ? [] : ['status'], { nodeArgs, timeout: 5000 }),
       (error) => {
         assert.equal(error.code, 1);
         assert.ok(error.stderr.includes(configPath));
@@ -313,8 +301,8 @@ test('setup initializes an empty remote and detects the Grok Bot target', async 
   await git(['init', '--bare', '--initial-branch=main', remote]);
   await mkdir(path.join(home, 'agent-data'));
 
-  await execFileAsync(process.execPath, [
-    path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes',
+  await runCli(home, [
+    'setup', '--repo', 'test/skills', '--path', vault, '--yes',
   ], {
     cwd: path.resolve('.'),
     env: await setupEnv(home, `file://${remote}`),
@@ -339,8 +327,8 @@ test('setup detects OpenCode skills under a custom XDG config directory', async 
   await git(['init', '--bare', remote]);
   await mkdir(skills, { recursive: true });
 
-  await execFileAsync(process.execPath, [
-    path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes',
+  await runCli(home, [
+    'setup', '--repo', 'test/skills', '--path', vault, '--yes',
   ], {
     env: { ...await setupEnv(home, `file://${remote}`), XDG_CONFIG_HOME: configHome },
   });
@@ -361,13 +349,12 @@ for (const command of ['setup', 'connect']) {
     await mkdir(elsewhere);
     await git(['init', '--bare', remote]);
     const env = await setupEnv(home, `file://${remote}`);
-    const cliPath = path.resolve('src/cli.js');
     const args = command === 'setup'
       ? ['setup', '--repo', 'test/skills', '--path', './vault', '--yes']
       : ['connect', 'test/skills', '--path', './vault'];
 
-    await execFileAsync(process.execPath, [cliPath, ...args], { cwd: original, env });
-    const { stdout } = await execFileAsync(process.execPath, [cliPath, 'status'], {
+    await runCli(home, args, { cwd: original, env });
+    const { stdout } = await runCli(home, ['status'], {
       cwd: elsewhere,
       env,
     });
@@ -387,11 +374,7 @@ test('relative target and scan paths stay anchored when syncing and scanning els
   await writeConfig(home, vault);
   await makeSkill(path.join(vault, 'skills'), 'example');
   await rebuildRegistry(vault);
-  const cliPath = path.resolve('src/cli.js');
-  const cli = (args, cwd) => execFileAsync(process.execPath, [cliPath, ...args], {
-    cwd,
-    env: cliEnv(home),
-  });
+  const cli = (args, cwd) => runCli(home, args, { cwd });
 
   await cli(['target', 'add', 'custom', './skills', '--scan-path', './discovery', '--no-auto-adopt'], original);
   await cli(['install', 'example', '--target', 'custom'], original);
@@ -414,11 +397,7 @@ test('relative instruction paths stay anchored through sync, unlink, and disable
   await mkdir(elsewhere);
   await writeConfig(home, vault);
   await writeFile(path.join(original, 'AGENTS.md'), '# Local instructions\n');
-  const cliPath = path.resolve('src/cli.js');
-  const cli = (args, cwd) => execFileAsync(process.execPath, [cliPath, ...args], {
-    cwd,
-    env: cliEnv(home),
-  });
+  const cli = (args, cwd) => runCli(home, args, { cwd });
 
   await cli(['instructions', 'import', '--name', 'workstation', '--from', './AGENTS.md',
     '--to', './codex/AGENTS.md', '--to', './codex/AGENTS.md,./opencode/AGENTS.md'], original);
@@ -453,8 +432,8 @@ test('rerunning setup preserves configured targets and their installed skills', 
   await installSkill({ vaultPath: vault, deviceId, skillName: 'installed-skill', targets: ['codex'] });
   await applyLinks({ vaultPath: vault, deviceId });
 
-  await execFileAsync(process.execPath, [
-    path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes',
+  await runCli(home, [
+    'setup', '--repo', 'test/skills', '--path', vault, '--yes',
   ], {
     cwd: path.resolve('.'),
     env: await setupEnv(home, 'https://github.com/test/skills'),
@@ -473,8 +452,8 @@ test('rerunning setup reconciles another device commit before publishing a new t
   const other = path.join(home, 'other');
   await git(['init', '--bare', '--initial-branch=main', remote]);
   const env = await setupEnv(home, `file://${remote}`);
-  const args = [path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes'];
-  await execFileAsync(process.execPath, args, { env });
+  const args = ['setup', '--repo', 'test/skills', '--path', vault, '--yes'];
+  await runCli(home, args, { env });
 
   await git(['clone', '--branch', 'main', remote, other]);
   await writeFile(path.join(other, 'remote-note.txt'), 'Change from another device\n');
@@ -496,7 +475,7 @@ fi
 exec "$SKILLSYNC_TEST_GIT" "$@"
 `);
   await chmod(gitShim, 0o755);
-  const { stdout } = await execFileAsync(process.execPath, args, {
+  const { stdout } = await runCli(home, args, {
     env: {
       ...env,
       SKILLSYNC_TEST_REPO_VIEW: JSON.stringify({ isPrivate: true, url: repoUrl }),
@@ -936,7 +915,7 @@ exit 0
   await writeFile(path.join(bin, 'codex'), `#!/bin/sh
 printf '%s\\n' '{"installed":[]}'
 `, { mode: 0o755 });
-  const skillsync = (...args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], {
+  const skillsync = (...args) => runCli(home, args, {
     cwd: path.resolve('.'),
     env: {
       ...cliEnv(home),
@@ -1064,8 +1043,8 @@ printf '%s\\n' 'OAuth test failure SECRET-123' >&2
 exit 1
 `, { mode: 0o755 });
 
-    const { stdout } = await execFileAsync(process.execPath, [
-      path.resolve('src/cli.js'), 'plugins', 'use', 'shared', '--device', deviceId,
+    const { stdout } = await runCli(home, [
+      'plugins', 'use', 'shared', '--device', deviceId,
     ], {
       cwd: path.resolve('.'),
       env: {
@@ -1288,7 +1267,7 @@ for (const repairConfig of [false, true]) {
     await runCli(home, ['sync']);
     const beforeRestart = (await git(['rev-parse', 'HEAD'], first)).stdout;
     const remote = path.join(home, '.skillsync', 'test-remote.git');
-    const child = spawn(process.execPath, [path.resolve('src/cli.js'), 'daemon', '--interval', '0.2'], {
+    const child = spawn(process.execPath, [cliPath, 'daemon', '--interval', '0.2'], {
       env: cliEnv(home), timeout: 45000, stdio: ['ignore', 'pipe', 'pipe'],
     });
     const closed = once(child, 'close');
@@ -1388,9 +1367,8 @@ export async function confirm() { throw Error('Unexpected confirmation'); }
 export async function checkbox() { throw Error('Unexpected checkbox'); }
 `);
 
-    await assert.rejects(() => execFileAsync(process.execPath, [
-      '--import', preload, path.resolve('src/cli.js'),
-    ], {
+    await assert.rejects(() => runCli(home, [], {
+      nodeArgs: ['--import', preload],
       env: { ...cliEnv(home), XDG_CONFIG_HOME: configHome, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
         SKILLSYNC_TEST_CLAUDE: String(scenario.claude), SKILLSYNC_TEST_CURSOR: String(scenario.cursor) },
       timeout: 5000,

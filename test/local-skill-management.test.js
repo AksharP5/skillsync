@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { runCli } from '../test-support/cli.js';
 import { publishGitVault } from '../test-support/git-vault.js';
 import {
   addTarget,
@@ -19,9 +18,6 @@ import {
 } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
-const cliPath = path.resolve('src/cli.js');
 
 async function makeSkill(directory, body = '# Standalone demo\n') {
   await mkdir(directory, { recursive: true });
@@ -92,9 +88,8 @@ export async function input() { throw Error('Unexpected input'); }
   const preload = path.join(root, 'preload.mjs');
   await writeFile(preload, `import {register} from 'node:module';
 register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
-  const env = { ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), XDG_CONFIG_HOME: path.join(home, '.config') };
-  const cli = (...args) => execFileAsync(process.execPath, [cliPath, ...args], { env, timeout: 15000 });
-  const uninstall = () => execFileAsync(process.execPath, ['--import', preload, cliPath], { env, timeout: 15000 });
+  const cli = (...args) => runCli(home, args, { timeout: 15000 });
+  const uninstall = () => runCli(home, [], { nodeArgs: ['--import', preload], timeout: 15000 });
   return { root, home, vaultPath, scanRoot, scanPath, targetPath, options, cli, uninstall };
 }
 

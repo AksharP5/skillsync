@@ -1,17 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { lstat, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, loadLocalDevice, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
-const cliPath = path.resolve('src/cli.js');
 
 async function fixture(t, confirmed) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-selection-'));
@@ -66,9 +62,8 @@ export async function input() { throw Error('Unexpected input'); }
   const preload = path.join(root, 'preload.mjs');
   await writeFile(preload, `import {register} from 'node:module';
 register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
-  const env = { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') };
-  const browse = () => execFileAsync(process.execPath, ['--import', preload, cliPath], { env, timeout: 15000 });
-  const sync = () => execFileAsync(process.execPath, [cliPath, 'sync'], { env, timeout: 15000 });
+  const browse = () => runCli(home, [], { nodeArgs: ['--import', preload], timeout: 15000 });
+  const sync = () => runCli(home, ['sync'], { timeout: 15000 });
   return { vaultPath, targetPath, browse, sync };
 }
 

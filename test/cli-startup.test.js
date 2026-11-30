@@ -1,16 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
 
+import { runCli } from '../test-support/cli.js';
 import { git } from '../src/core/git.js';
-
-const execFileAsync = promisify(execFile);
-const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
 async function fixture(t, loader) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-startup-'));
@@ -20,10 +15,9 @@ async function fixture(t, loader) {
   await writeFile(preload, `import { register } from 'node:module';
 register('./loader.mjs', import.meta.url);
 `);
-  const env = { ...process.env, HOME: root };
   return {
-    root, preload, env,
-    run: (args) => execFileAsync(process.execPath, ['--import', preload, cli, ...args], { env, timeout: 10000 }),
+    root, preload,
+    run: (args) => runCli(root, args, { nodeArgs: ['--import', preload], timeout: 10000 }),
   };
 }
 

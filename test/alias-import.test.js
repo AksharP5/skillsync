@@ -1,18 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, applyLinks, installSkill, loadDevice, scanTargets } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, ensureVault, loadRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
 
 async function fixture(t, { alias = true, mode = 'symlink' } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-alias-import-'));
@@ -22,9 +19,7 @@ async function fixture(t, { alias = true, mode = 'symlink' } = {}) {
   const agentRoot = path.join(root, '.codex', 'skills');
   const targetPath = alias ? path.join(root, 'actual-skills') : agentRoot;
   const options = { vaultPath, deviceId: 'local' };
-  const env = {
-    ...process.env, HOME: root, XDG_CONFIG_HOME: path.join(root, '.config'),
-  };
+  const env = cliEnv(root);
   const fixtureGit = (args, cwd) => git(args, cwd, { env });
   await initGitVault(vaultPath, remote, fixtureGit);
   await ensureVault(vaultPath);
@@ -36,8 +31,7 @@ async function fixture(t, { alias = true, mode = 'symlink' } = {}) {
   await addTarget({ ...options, name: 'codex', targetPath, mode, autoImport: false });
   await publishGitVault(vaultPath, remote, 'configured target', fixtureGit);
   await saveConfig({ version: 1, repoPath: vaultPath, deviceId: 'local' }, path.join(root, '.config', 'skillsync', 'config.json'));
-  const cliPath = path.resolve('src/cli.js');
-  const cli = (args) => execFileAsync(process.execPath, [cliPath, ...args], { cwd: root, env, timeout: 20000 });
+  const cli = (args) => runCli(root, args, { cwd: root, env, timeout: 20000 });
   return { root, vaultPath, agentRoot, targetPath, options, cli };
 }
 
