@@ -28,6 +28,7 @@ import {
 } from './git.js';
 import {
   addSkillToVault,
+  aliasesOfSkillEntry,
   compareSkillToVault,
   deleteSkillFromVault,
   ensureVault,
@@ -937,9 +938,28 @@ export async function listUnusedSkills(vaultPath, { deviceId, detected, inventor
     device.device_id === deviceId ? { ...device, detected } : device
   ));
   const present = presentSkillNames(inventory);
-  return Object.keys(registry.skills)
-    .filter((skillName) => !present.has(skillName))
-    .sort();
+  const unused = Object.keys(registry.skills).filter((name) => !present.has(name)).sort();
+  if (!unused.length || !present.size) return unused;
+  const nonAscii = (name) => /[^\x00-\x7f]/.test(name);
+  if (!unused.some(nonAscii) && !Array.from(present).some(nonAscii)) return unused;
+
+  const spellings = new Map();
+  for (const name of present) {
+    const normalized = name.normalize('NFC');
+    if (!spellings.has(normalized)) spellings.set(normalized, []);
+    spellings.get(normalized).push(name);
+  }
+  const skillsDir = path.join(vaultPath, 'skills');
+  const unreferenced = [];
+  for (const name of unused) {
+    const candidates = spellings.get(name.normalize('NFC'));
+    if (candidates) {
+      const entry = await pathInfo(path.join(skillsDir, name), { bigint: true });
+      if (entry && (await aliasesOfSkillEntry(skillsDir, entry, candidates)).length) continue;
+    }
+    unreferenced.push(name);
+  }
+  return unreferenced;
 }
 
 export async function sweepUnusedSkills({ vaultPath, requirePolicy = true, deviceId, detected, inventoryRevision, beforeDelete }) {

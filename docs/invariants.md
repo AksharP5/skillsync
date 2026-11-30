@@ -30,6 +30,12 @@ Consider a sorted sequence of regular files with distinct UTF-8 relative paths c
 
 The old format omitted the byte count. For example, one file named `a` with contents `x\0b\0y` and two files named `a` and `b` containing `x` and `y` respectively yield identical legacy input bytes. Existing unchanged registry entries can retain that hash for compatibility. [Counterexample family](../test/directory-hash-framing.test.js)
 
+## Deleting skills with equivalent Unicode spellings
+
+In a vault containing separate composed and decomposed spellings of `café`, deletion used to take the first normalized directory match and remove the metadata for the requested spelling. On Linux those can be different skills. Deleting the same name twice could remove both folders.
+
+While SkillSync holds the references lease, an exact directory spelling wins. For a registered or assigned skill, another listed spelling qualifies only if native lookup identifies the same directory entry by device and inode. Two independently listed entries with different identities therefore cannot be mistaken for each other. An explicit delete still accepts a single equivalent spelling for a folder without registry or assignment metadata. Automatic cleanup also checks detected and assigned spellings before removing a folder. This argument assumes stable filesystem identities and cooperating writers. [Unicode deletion properties](../test/delete-validation.test.js)
+
 ## Selecting source folders
 
 For a discovered skill `s`, define `aliases(s)` as its declared name and folder basename. For a nonempty request set `W`, selection emits each input record whose aliases intersect `W`, in discovery order. After any prefix of the input, the matched-name set contains exactly the aliases of emitted records. Initially it is empty. Each selected record adds both aliases, and each skipped record leaves it unchanged. The final missing-name pass therefore reports exactly the requested names absent from every discovered skill, preserving the original error order and duplicates. An empty request returns the discovery list.

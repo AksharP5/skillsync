@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { saveConfig } from '../src/core/config.js';
-import { loadDevice } from '../src/core/device.js';
+import { listUnusedSkills, loadDevice, sweepUnusedSkills } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { deleteSkillFromVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 
@@ -145,4 +146,104 @@ test('a later registry save failure restores assignments and canonical contents'
   }
   await deleteSkillFromVault({ vaultPath, skillName: 'deleted' });
   await assertDeleted();
+});
+
+
+test('deletion and cleanup preserve independently named Unicode twins across disk, assignments and registry', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-unicode-delete-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const composed = 'café';
+  const decomposed = composed.normalize('NFD');
+  await mkdir(path.join(root, composed));
+  if (await lstat(path.join(root, decomposed)).then(() => true, (error) => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  })) return t.skip('filesystem aliases canonically equivalent filenames');
+
+  for (const [requested, retained] of [[composed, decomposed], [decomposed, composed]]) {
+    for (const stale of [false, true]) {
+      for (const automatic of [false, true]) {
+        const vaultPath = await mkdtemp(path.join(root, 'vault-'));
+        const skills = path.join(vaultPath, 'skills');
+        for (const name of [requested, retained]) {
+          await mkdir(path.join(skills, name), { recursive: true });
+          await writeFile(path.join(skills, name, 'SKILL.md'), name);
+        }
+        await rebuildRegistry(vaultPath);
+        if (stale) await rm(path.join(skills, requested), { recursive: true });
+        const assigned = automatic ? [retained] : [requested, retained];
+        await writeFile(path.join(vaultPath, 'devices', 'laptop.json'), JSON.stringify({
+          globalInstalled: assigned, installed: Object.fromEntries(assigned.map((name) => [name, ['agent']])),
+        }));
+
+        const remove = () => deleteSkillFromVault({ vaultPath, skillName: requested });
+        if (automatic) assert.deepEqual(await sweepUnusedSkills({ vaultPath, requirePolicy: false }), [requested]);
+        else assert.equal(await remove(), true);
+
+        assert.equal(await remove(), false);
+        assert.deepEqual(await readdir(skills), [retained]);
+        assert.equal(await readFile(path.join(skills, retained, 'SKILL.md'), 'utf8'), retained);
+        assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills), [retained]);
+        const device = await loadDevice(vaultPath, 'laptop');
+        assert.deepEqual(device.installed, { [retained]: ['agent'] });
+        assert.deepEqual(device.global_installed, [retained]);
+        if (!stale) {
+          const backups = path.join(vaultPath, '.skillsync-local', 'deleted-skills');
+          const [backup] = await readdir(backups);
+          assert.equal(await readFile(path.join(backups, backup, requested, 'SKILL.md'), 'utf8'), requested);
+        }
+      }
+    }
+  }
+});
+
+test('an alternate spelling only deletes a registered skill when the filesystem resolves to it', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-registered-alias-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const stored = 'café'.normalize('NFD');
+  const requested = stored.normalize('NFC');
+  const skills = path.join(root, 'skills');
+  await mkdir(path.join(skills, stored), { recursive: true });
+  await writeFile(path.join(skills, stored, 'SKILL.md'), 'keep its actual spelling');
+  await rebuildRegistry(root);
+  const [listed] = await readdir(skills);
+  await writeFile(path.join(root, 'devices', 'laptop.json'), JSON.stringify({ globalInstalled: [listed] }));
+  const resolves = await lstat(path.join(skills, requested)).then(() => true, (error) => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+
+  assert.equal(await deleteSkillFromVault({ vaultPath: root, skillName: requested }), resolves);
+  assert.deepEqual(await readdir(skills), resolves ? [] : [listed]);
+  assert.deepEqual(Object.keys((await loadRegistry(root)).skills), resolves ? [] : [listed]);
+  assert.deepEqual((await loadDevice(root, 'laptop')).global_installed, resolves ? [] : [listed]);
+});
+
+test('a detected-only Unicode alias protects its registry entry during automatic cleanup', async (t) => {
+  const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-detected-alias-'));
+  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  const skills = path.join(vaultPath, 'skills');
+  await mkdir(path.join(skills, 'café'), { recursive: true });
+  await writeFile(path.join(skills, 'café', 'SKILL.md'), '# Retain');
+  const [name] = Object.keys((await rebuildRegistry(vaultPath)).skills);
+  const alias = name === name.normalize('NFC') ? name.normalize('NFD') : name.normalize('NFC');
+  await writeFile(path.join(vaultPath, 'state', 'remote.json'), JSON.stringify({
+    detected: { agent: [{ name: alias, in_vault: true }] },
+  }));
+  const canonicalPath = path.join(skills, name);
+  const alternativePath = path.join(skills, alias);
+  // Exercise the same-directory lookup on filesystems that distinguish the two spellings.
+  const nativeLstat = fs.lstat;
+  const mock = t.mock.method(fs, 'lstat', (file, ...args) =>
+    nativeLstat(file === alternativePath ? canonicalPath : file, ...args));
+  syncBuiltinESMExports();
+  try {
+    assert.deepEqual(await listUnusedSkills(vaultPath), []);
+    assert.deepEqual(await sweepUnusedSkills({ vaultPath, requirePolicy: false }), []);
+    assert.equal(await readFile(path.join(canonicalPath, 'SKILL.md'), 'utf8'), '# Retain');
+    assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills), [name]);
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
