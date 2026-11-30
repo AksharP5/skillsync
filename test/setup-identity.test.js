@@ -55,7 +55,7 @@ async function fixture(t, { emptyRemote = false } = {}) {
   await mkdir(bin);
   await writeFile(path.join(bin, 'gh'), `#!/bin/sh
 if [ "$1" = auth ] && [ "$2" = status ]; then exit 0; fi
-if [ "$1" = repo ] && [ "$2" = view ]; then printf '%s\\n' "$SKILLSYNC_TEST_REPO_VIEW"; exit 0; fi
+if [ "$1" = repo ] && [ "$2" = view ] && [ "$3" = test/skills ]; then printf '%s\\n' "$SKILLSYNC_TEST_REPO_VIEW"; exit 0; fi
 exit 1
 `, { mode: 0o755 });
   await writeFile(path.join(bin, 'git'), `#!/bin/sh
@@ -82,6 +82,25 @@ esac
   });
   return { root, vaultPath, targetPath, deviceId, configPath, cli, git, remote };
 }
+
+test('connect clones the verified GitHub repository into the requested checkout path', async (t) => {
+  const { root, vaultPath, configPath, cli, git } = await fixture(t);
+  const head = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+  for (const [repo, destination] of [
+    ['test/skills', 'Shared vault'],
+    ['https://github.com/test/skills.git', path.join(root, 'Équipe')],
+    ['git@github.com:test/skills.git', '開発 資料'],
+    ['ssh://git@github.com/test/skills.git', path.join(root, 'Dépôt partagé')],
+  ]) {
+    await cli(['connect', repo, '--path', destination], { GIT_ALLOW_PROTOCOL: 'file' });
+    const checkout = path.resolve(root, destination);
+    assert.equal((await git(['rev-parse', 'HEAD'], checkout)).stdout, head);
+    assert.equal(await readFile(path.join(checkout, 'skills', 'demo', 'SKILL.md'), 'utf8'), '# Demo\n');
+    const saved = JSON.parse(await readFile(configPath, 'utf8'));
+    assert.equal(saved.repo, 'https://github.com/test/skills');
+    assert.equal(saved.repoPath, checkout);
+  }
+});
 
 test('setup republishes a clean checkout after the initial push fails', async (t) => {
   for (const emptyRemote of [false, true]) for (const pushDefault of ['current', 'simple']) {

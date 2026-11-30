@@ -2288,6 +2288,39 @@ test('generated pack names cannot escape the vault output folders', async () => 
   await assert.rejects(() => lstat(path.join(root, 'escape.json')));
 });
 
+test('pack preview and generation agree on filenames and preserve output for invalid names', async (t) => {
+  const vault = await tempDir();
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  await makeSkill(path.join(vault, 'skills'), 'paper-mcp');
+  await rebuildRegistry(vault);
+  const names = ['research', 'Team notes.v2'];
+  const config = path.join(vault, 'groups.json');
+  const packs = Object.fromEntries(names.map((name) => [name, ['paper-mcp']]));
+  await writeFile(config, JSON.stringify({ packs }));
+  const packFiles = names.flatMap((name) => [`packs/${name}.json`, `groups/${name}.md`]);
+  const files = ['README.md', 'GROUPS.md', ...packFiles].sort();
+
+  assert.deepEqual((await generateGroups({ vaultPath: vault, write: false })).files.sort(), files);
+  for (const file of packFiles) await assert.rejects(lstat(path.join(vault, file)), { code: 'ENOENT' });
+  assert.deepEqual((await generateGroups({ vaultPath: vault, write: true })).files.sort(), files);
+  for (const name of names) {
+    const pack = JSON.parse(await readFile(path.join(vault, 'packs', `${name}.json`), 'utf8'));
+    assert.equal(pack.name, name);
+    assert.deepEqual(pack.skills, ['paper-mcp']);
+    assert.match(await readFile(path.join(vault, 'groups', `${name}.md`), 'utf8'), /paper-mcp/);
+  }
+  const readOutputs = () => Promise.all(files.map((file) => readFile(path.join(vault, file))));
+  const previous = await readOutputs();
+  for (const name of ['', '.', 'reading/week one']) {
+    await writeFile(config, JSON.stringify({ packs: { changed: ['paper-mcp'], [name]: ['paper-mcp'] } }));
+    for (const write of [false, true]) {
+      await assert.rejects(generateGroups({ vaultPath: vault, write }), /Pack name must be one non-empty path segment/);
+      assert.deepEqual(await readOutputs(), previous);
+      await assert.rejects(lstat(path.join(vault, 'packs', 'changed.json')), { code: 'ENOENT' });
+    }
+  }
+});
+
 test('device manifest payload cannot override its filename identity', async () => {
   const root = await tempDir();
   const vault = path.join(root, 'vault');
@@ -2306,6 +2339,33 @@ test('device manifest payload cannot override its filename identity', async () =
 
   assert.equal(device.device_id, 'safe-device');
   assert.equal(device.display_name, 'Untrusted payload');
+});
+
+test('listing and loading devices keep assignments with the filename even when declarations are swapped', async (t) => {
+  const vault = await tempDir();
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  const directory = path.join(vault, 'devices');
+  await mkdir(directory);
+  const ids = ['desktop', 'field-laptop', 'studio.v2'];
+  for (let offset = 0; offset < ids.length; offset++) {
+    for (const [index, id] of ids.entries()) {
+      const device = {
+        device_id: ids[(index + offset) % ids.length],
+        display_name: `Station ${index + 1}`,
+        global_installed: [`skill-${id}`],
+      };
+      await writeFile(path.join(directory, `${id}.json`), JSON.stringify(device));
+    }
+    const devices = await listDevices(vault);
+    assert.deepEqual(devices.map((device) => device.device_id), ids);
+    for (const [index, id] of ids.entries()) {
+      const device = await loadDevice(vault, id);
+      assert.equal(device.device_id, id);
+      assert.equal(device.display_name, `Station ${index + 1}`);
+      assert.deepEqual(device.global_installed, [`skill-${id}`]);
+      assert.deepEqual(devices[index].global_installed, device.global_installed);
+    }
+  }
 });
 
 test('sync applies the latest desired generation on the target device', async () => {

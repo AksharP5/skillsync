@@ -384,31 +384,40 @@ test('syncVault rolls back retry projections when a later reconciliation step fa
   assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\n');
 });
 
-test('a sync that rebases keeps its plugin errors and tries a failed install only once', async (t) => {
-  const { options, other } = await pushRaceFixture(t);
-  await commitAllIfChanged(other, 'remote content update');
-  const selector = 'deploy@anthropic-plugin-directory';
-  await savePluginProfile({ vaultPath: options.vaultPath, name: 'shared', plugins: [selector], agent: 'claude' });
-  await assignPluginProfile({ vaultPath: options.vaultPath, deviceId: options.deviceId, profile: 'shared', agent: 'claude' });
-  let installs = 0;
-  const runCommand = async (_command, args) => {
-    if (args[1] !== 'install') return { stdout: '[]' };
-    installs += 1;
-    throw new Error('install failed');
-  };
+for (const unavailable of ['neither', 'initial', 'retry']) {
+  test(`a rebased sync preserves plugin failures with Claude unavailable on ${unavailable} pass`, async (t) => {
+    const { root, options, other } = await pushRaceFixture(t);
+    await commitAllIfChanged(other, 'remote content update');
+    const selector = 'deploy@anthropic-plugin-directory';
+    await savePluginProfile({ vaultPath: options.vaultPath, name: 'shared', plugins: [selector], agent: 'claude' });
+    await assignPluginProfile({ vaultPath: options.vaultPath, deviceId: options.deviceId, profile: 'shared', agent: 'claude' });
+    const pass = async () => (await exists(path.join(root, 'remote-pushed'))) ? 'retry' : 'initial';
+    const installs = [];
+    const result = await syncVault({
+      ...options,
+      retryFailedPlugins: true,
+      pluginCommands: {
+        commandAvailable: async (command) => command === 'claude' && await pass() !== unavailable,
+        runCommand: async (_command, args) => {
+          if (args[1] !== 'install') return { stdout: '[]' };
+          installs.push(await pass());
+          throw new Error('install failed');
+        },
+      },
+    });
 
-  const result = await syncVault({
-    ...options,
-    retryFailedPlugins: true,
-    pluginCommands: { commandAvailable: async (command) => command === 'claude', runCommand },
+    assert.equal(result.rebasedBeforePush, true);
+    assert.deepEqual(installs, [unavailable === 'initial' ? 'retry' : 'initial']);
+    const failure = `Could not install ${selector}; install or authenticate it from Claude Code /plugin`;
+    const missing = 'Claude Code CLI is not installed';
+    assert.deepEqual(result.claudePlugins.errors, [
+      ...(unavailable === 'initial' ? [missing] : []),
+      failure,
+      ...(unavailable === 'retry' ? [missing] : []),
+    ]);
+    assert.equal(result.claudePlugins.errorsChanged, true);
   });
-
-  assert.equal(result.rebasedBeforePush, true);
-  assert.equal(installs, 1);
-  assert.deepEqual(result.claudePlugins.errors, [
-    `Could not install ${selector}; install or authenticate it from Claude Code /plugin`,
-  ]);
-});
+}
 
 test('a push never introduces an unreadable plugin report but tolerates one already upstream', async (t) => {
   const root = await tempDir();
