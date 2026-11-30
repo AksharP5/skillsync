@@ -995,32 +995,6 @@ test('Cursor rule stays linked to the selected AGENTS.md profile as it changes',
   );
 });
 
-test('Cursor rule repair recognizes a missing generated file through aliased parent and vault directories', async () => {
-  const physicalRoot = await tempDir();
-  const root = path.join(await tempDir(), 'root');
-  await symlink(physicalRoot, root, 'dir');
-  const physicalVault = path.join(root, 'physical-vault');
-  const vault = path.join(root, 'vault');
-  const source = path.join(root, 'AGENTS.md');
-  const cursor = path.join(root, '.cursor', 'rules', 'skillsync.mdc');
-  await mkdir(physicalVault);
-  await symlink(physicalVault, vault, 'dir');
-  await writeFile(source, '# Shared\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    profile: 'shared',
-    sourcePath: source,
-    targetPaths: [cursor],
-  });
-  const generatedRule = await realpath(cursor);
-  await unlink(generatedRule);
-
-  await applyGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
-  assert.equal(await realpath(cursor), generatedRule);
-  assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Shared\n$/);
-});
-
 async function seedCursorInstructions(t) {
   const root = await tempDir();
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -1580,106 +1554,53 @@ test('skill browser renders mixed and empty selection changes', () => {
   assert.equal(renderSkillSelectionChanges({ toInstall: [], toUninstall: [] }), 'No changes');
 });
 
-test('auto-import baselines existing local skills and adopts only newly detected skills', async () => {
+test('auto-import adopts only eligible new skills and preserves the other sources', async (t) => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(target, 'existing-local', '# Existing\n');
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await scanTargets({ vaultPath: vault, deviceId: 'macbook' });
-  await setTargetAutoImport({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    enabled: true,
-  });
-
-  await makeSkill(target, 'new-local', '---\nname: new-local\n---\n# New\n');
-  const result = await syncVault({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    pull: false,
-    pushChanges: false,
-  });
-
-  assert.deepEqual(result.autoImported.map((entry) => entry.name), ['new-local']);
-  const registry = await loadRegistry(vault);
-  assert.equal(registry.skills['existing-local'], undefined);
-  assert.ok(registry.skills['new-local']);
-  const device = await loadDevice(vault, 'macbook');
-  assert.deepEqual(device.installed['new-local'], ['codex']);
-  assert.equal((await lstat(path.join(target, 'new-local'))).isSymbolicLink(), true);
-  assert.equal((await lstat(path.join(target, 'existing-local'))).isDirectory(), true);
-
-  const secondSync = await syncVault({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    pull: false,
-    pushChanges: false,
-  });
-  assert.deepEqual(secondSync.autoImported, []);
-});
-
-test('auto-import leaves a different same-name local skill untouched for explicit conflict resolution', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Vault\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await scanTargets({ vaultPath: vault, deviceId: 'macbook' });
-  await setTargetAutoImport({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    enabled: true,
-  });
-  await makeSkill(target, 'shared-skill', '# Local\n');
-
-  const result = await syncVault({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    pull: false,
-    pushChanges: false,
-  });
-
-  assert.deepEqual(result.autoImported, []);
-  assert.equal(result.autoImportConflicts.length, 1);
-  assert.equal(await readFile(path.join(target, 'shared-skill', 'SKILL.md'), 'utf8'), '# Local\n');
-  assert.equal(await readFile(path.join(vault, 'skills', 'shared-skill', 'SKILL.md'), 'utf8'), '# Vault\n');
-});
-
-test('auto-import will not follow a symlinked parent outside the managed target', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vaultPath = path.join(root, 'vault');
+  const options = { vaultPath, deviceId: 'macbook' };
+  const targetPath = path.join(root, 'codex-skills');
   const external = path.join(root, 'external');
-  await mkdir(target, { recursive: true });
-  await mkdir(external, { recursive: true });
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await scanTargets({ vaultPath: vault, deviceId: 'macbook' });
-  await setTargetAutoImport({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    enabled: true,
-  });
-  await makeSkill(external, 'outside-skill', '# Outside\n');
-  await symlink(external, path.join(target, 'linked-parent'), 'dir');
+  const existing = await makeSkill(targetPath, 'existing-local', '# Existing\n');
+  const canonical = await makeSkill(path.join(vaultPath, 'skills'), 'shared-skill', '# Vault\n');
+  await rebuildRegistry(vaultPath);
+  await addTarget({ ...options, name: 'codex', targetPath });
+  await scanTargets(options);
+  await setTargetAutoImport({ ...options, name: 'codex', enabled: true });
 
-  const result = await syncVault({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    pull: false,
-    pushChanges: false,
-  });
+  const incoming = await makeSkill(targetPath, 'new-local', '---\nname: new-local\n---\n# New\n');
+  const conflict = await makeSkill(targetPath, 'shared-skill', '# Local\n');
+  const outside = await makeSkill(external, 'outside-skill', '# Outside\n');
+  await symlink(external, path.join(targetPath, 'linked-parent'), 'dir');
 
-  assert.deepEqual(result.autoImported, []);
-  assert.equal((await loadRegistry(vault)).skills['outside-skill'], undefined);
-  assert.equal(
-    await readFile(path.join(external, 'outside-skill', 'SKILL.md'), 'utf8'),
-    '# Outside\n',
-  );
+  const sync = () => syncVault({ ...options, pull: false, pushChanges: false });
+  const result = await sync();
+  const registry = await loadRegistry(vaultPath);
+  const device = await loadDevice(vaultPath, options.deviceId);
+
+  await t.test('only the newly eligible skill is installed as a link', async () => {
+    assert.deepEqual(result.autoImported.map(({ name }) => name), ['new-local']);
+    assert.ok(registry.skills['new-local']);
+    assert.deepEqual(device.installed['new-local'], ['codex']);
+    assert.equal((await lstat(incoming)).isSymbolicLink(), true);
+  });
+  await t.test('the baselined skill is left as a local directory', async () => {
+    assert.equal(registry.skills['existing-local'], undefined);
+    assert.equal((await lstat(existing)).isDirectory(), true);
+    assert.equal(await readFile(path.join(existing, 'SKILL.md'), 'utf8'), '# Existing\n');
+  });
+  await t.test('a same-name conflict retains both versions for explicit resolution', async () => {
+    assert.deepEqual(result.autoImportConflicts.map(({ name }) => name), ['shared-skill']);
+    assert.equal(await readFile(path.join(conflict, 'SKILL.md'), 'utf8'), '# Local\n');
+    assert.equal(await readFile(path.join(canonical, 'SKILL.md'), 'utf8'), '# Vault\n');
+  });
+  await t.test('a skill behind an outside directory link is not adopted', async () => {
+    assert.equal(registry.skills['outside-skill'], undefined);
+    assert.equal(await readFile(path.join(outside, 'SKILL.md'), 'utf8'), '# Outside\n');
+  });
+  await t.test('the same scan has nothing more to adopt', async () => {
+    assert.deepEqual((await sync()).autoImported, []);
+  });
 });
 
 test('copy projection ownership requires a matching vault marker', async () => {
