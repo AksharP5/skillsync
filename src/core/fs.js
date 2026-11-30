@@ -46,7 +46,7 @@ export async function writeAtomic(filePath, content, { private: privateFile = fa
   const directory = path.dirname(filePath);
   await mkdir(directory, { recursive: true, mode: privateFile ? 0o700 : 0o777 });
   if (privateFile) await chmod(directory, 0o700);
-  const temporary = path.join(directory, `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`);
+  const temporary = path.join(directory, `.skillsync-${process.pid}-${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, content, { flag: 'wx', mode: privateFile ? 0o600 : 0o666 });
     if (exclusive) {

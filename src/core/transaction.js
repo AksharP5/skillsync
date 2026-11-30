@@ -180,10 +180,7 @@ async function captureEntries(operations, backupPath) {
 
 async function replaceProjection(destination, stage) {
   await ensureDir(path.dirname(destination));
-  const temporary = path.join(
-    path.dirname(destination),
-    `.${path.basename(destination)}.skillsync-${randomUUID()}.tmp`,
-  );
+  const temporary = path.join(path.dirname(destination), `.skillsync-${randomUUID()}.tmp`);
   if (await pathInfo(temporary)) throw new Error(`Temporary projection path already exists: ${temporary}`);
   try {
     await stage(temporary);
