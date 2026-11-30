@@ -915,17 +915,32 @@ exit 0
   await writeFile(path.join(bin, 'codex'), `#!/bin/sh
 printf '%s\\n' '{"installed":[]}'
 `, { mode: 0o755 });
+  const pathEnv = { PATH: [bin, process.env.PATH].join(path.delimiter) };
+  const otherClaude = path.join(home, 'outside-claude-config');
+  await mkdir(path.join(otherClaude, 'plugins'), { recursive: true });
+  await writeJson(path.join(otherClaude, 'plugins', 'known_marketplaces.json'), {
+    hyperframes: { source: { sparsePaths: ['unrelated'] } },
+  });
+  const importArgs = ['plugins', 'import', '--agent', 'claude', '--name', 'shared'];
+  await assert.rejects(runCli(home, [...importArgs, '--plugin', 'hyperframes@hyperframes'], {
+    env: cliEnv(home, { ...pathEnv, CLAUDE_CONFIG_DIR: otherClaude }),
+  }), /Plugins are not enabled user-managed installs on this device: hyperframes@hyperframes/);
+
+  const previousClaude = process.env.CLAUDE_CONFIG_DIR;
+  let importResult;
+  try {
+    process.env.CLAUDE_CONFIG_DIR = otherClaude;
+    importResult = runCli(home, [...importArgs, '--auto-adopt'], { env: cliEnv(home, pathEnv) });
+  } finally {
+    if (previousClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previousClaude;
+  }
+  const imported = await importResult;
   const skillsync = (...args) => runCli(home, args, {
     cwd: path.resolve('.'),
-    env: {
-      ...cliEnv(home),
-      CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
-      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-    },
+    env: cliEnv(home, { ...pathEnv, CLAUDE_CONFIG_DIR: path.join(home, '.claude') }),
   });
   const cli = (...args) => skillsync('plugins', ...args);
-
-  const imported = await cli('import', '--agent', 'claude', '--name', 'shared', '--auto-adopt');
   const shown = await cli('show', '--agent', 'claude', 'shared');
   const claudeStatus = await cli('status', '--agent', 'claude');
   const codexStatus = await cli('status');
