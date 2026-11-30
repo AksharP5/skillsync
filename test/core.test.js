@@ -2074,18 +2074,41 @@ test('deleteSkillFromVault removes the skill from registry and every device mani
   assert.ok(device.desired_generation > device.applied_generation);
 });
 
-test('deleteSkillFromVault reports whether it removed a folder or registry entry', async () => {
-  const vault = path.join(await tempDir(), 'vault');
-  for (const name of ['registered-only', 'folder-only']) await makeSkill(path.join(vault, 'skills'), name);
-  await rebuildRegistry(vault);
-  await rm(path.join(vault, 'skills', 'registered-only'), { recursive: true });
-  const registry = await loadRegistry(vault);
+test('deleteSkillFromVault reports whether it removed a folder or registry entry', async (t) => {
+  const vault = await tempDir();
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  const skills = path.join(vault, 'skills');
+  const cases = [
+    ['neither', false, false],
+    ['folder-only', true, false],
+    ['registry-only', false, true],
+    ['both', true, true],
+  ];
+  const sentinelContents = '# Unrelated skill\n';
+  const sentinelFolder = await makeSkill(skills, 'sentinel', sentinelContents);
+  for (const [name, hasFolder, hasEntry] of cases) {
+    if (hasFolder || hasEntry) await makeSkill(skills, name);
+  }
+  const registry = await rebuildRegistry(vault);
+  await rm(path.join(skills, 'registry-only'), { recursive: true });
   delete registry.skills['folder-only'];
   await saveRegistry(vault, registry);
 
-  assert.equal(await deleteSkillFromVault({ vaultPath: vault, skillName: 'registered-only' }), true);
-  assert.equal(await deleteSkillFromVault({ vaultPath: vault, skillName: 'folder-only' }), true);
-  assert.equal(await deleteSkillFromVault({ vaultPath: vault, skillName: 'folder-only' }), false);
+  const initialRegistry = await loadRegistry(vault);
+  for (const [skillName, hasFolder, hasEntry] of cases) {
+    const folder = path.join(skills, skillName);
+    if (hasFolder) assert.ok((await lstat(folder)).isDirectory());
+    else await assert.rejects(lstat(folder), { code: 'ENOENT' });
+    assert.equal(Object.hasOwn(initialRegistry.skills, skillName), hasEntry, skillName);
+
+    const remove = () => deleteSkillFromVault({ vaultPath: vault, skillName });
+    assert.equal(await remove(), hasFolder || hasEntry, skillName);
+    await assert.rejects(lstat(folder), { code: 'ENOENT' });
+    assert.equal(Object.hasOwn((await loadRegistry(vault)).skills, skillName), false, skillName);
+    assert.equal(await remove(), false, skillName);
+  }
+  assert.equal(await readFile(path.join(sentinelFolder, 'SKILL.md'), 'utf8'), sentinelContents);
+  assert.deepEqual((await loadRegistry(vault)).skills, { sentinel: initialRegistry.skills.sentinel });
 });
 
 test('deleteSkillFromVault leaves a folder whose name differs only by case', async (t) => {
