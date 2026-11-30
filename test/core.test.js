@@ -182,31 +182,45 @@ test('installSkill creates device state and applyLinks creates/removes safe syml
   assert.match(skillStillExists, /# Bog/);
 });
 
-test('device generations distinguish desired assignments from locally applied state', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
-  await rebuildRegistry(vault);
-
-  await addTarget({ vaultPath: vault, deviceId: 'remote-device', name: 'codex', targetPath: target });
-  await installSkill({
-    vaultPath: vault,
+for (const { name, deviceId, directory, apply } of [
+  {
+    name: 'device generations distinguish desired assignments from locally applied state',
     deviceId: 'remote-device',
-    skillName: 'paper-mcp',
-    targets: ['codex'],
+    directory: 'codex-skills',
+    async apply(options) {
+      await applyLinks(options);
+      await markDeviceApplied(options);
+    },
+  },
+  {
+    name: 'sync applies the latest desired generation on the target device',
+    deviceId: 'remote',
+    directory: 'remote-codex',
+    apply: (options) => syncVault({ ...options, pull: false, pushChanges: false }),
+  },
+]) {
+  test(name, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { vaultPath: path.join(root, 'vault'), deviceId };
+    const targetPath = path.join(root, directory);
+    await makeSkill(path.join(options.vaultPath, 'skills'), 'paper-mcp', '# Paper\n');
+    await rebuildRegistry(options.vaultPath);
+    await addTarget({ ...options, name: 'codex', targetPath });
+    await installSkill({ ...options, skillName: 'paper-mcp', targets: ['codex'] });
+
+    const pending = await loadDevice(options.vaultPath, deviceId);
+    assert.equal(pending.desired_generation, 1);
+    assert.equal(pending.applied_generation, 0);
+
+    await apply(options);
+
+    const applied = await loadDevice(options.vaultPath, deviceId);
+    assert.equal(applied.desired_generation, pending.desired_generation);
+    assert.equal(applied.applied_generation, applied.desired_generation);
+    assert.equal((await lstat(path.join(targetPath, 'paper-mcp'))).isSymbolicLink(), true);
   });
-
-  const pending = await loadDevice(vault, 'remote-device');
-  assert.equal(pending.desired_generation, 1);
-  assert.equal(pending.applied_generation, 0);
-
-  await applyLinks({ vaultPath: vault, deviceId: 'remote-device' });
-  await markDeviceApplied({ vaultPath: vault, deviceId: 'remote-device' });
-
-  const applied = await loadDevice(vault, 'remote-device');
-  assert.equal(applied.applied_generation, applied.desired_generation);
-});
+}
 
 test('apply repairs vault-owned dangling projections through physical and aliased targets', async (t) => {
   const root = await tempDir();
@@ -363,50 +377,41 @@ test('installSkill tracks device-global installs without an agent target', async
   assert.deepEqual(uninstalled.global_installed, []);
 });
 
-test('installSkill adds destinations without removing existing assignments', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Shared\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: path.join(root, 'codex') });
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'opencode', targetPath: path.join(root, 'opencode') });
+for (const { name, steps, installed, globalInstalled } of [
+  {
+    name: 'installSkill adds destinations without removing existing assignments',
+    steps: [[installSkill, ['codex']], [installSkill, ['opencode']], [installSkill, ['global']]],
+    installed: ['codex', 'opencode'],
+    globalInstalled: ['shared-skill'],
+  },
+  {
+    name: 'setSkillTargets replaces a skill assignment with exact destinations',
+    steps: [[installSkill, ['codex', 'opencode', 'global']], [setSkillTargets, ['opencode']]],
+    installed: ['opencode'],
+    globalInstalled: [],
+  },
+]) {
+  test(name, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { vaultPath: path.join(root, 'vault'), deviceId: 'macbook' };
+    await makeSkill(path.join(options.vaultPath, 'skills'), 'shared-skill', '# Shared\n');
+    await rebuildRegistry(options.vaultPath);
+    for (const target of ['codex', 'opencode']) {
+      await addTarget({ ...options, name: target, targetPath: path.join(root, target) });
+    }
 
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'shared-skill', targets: ['codex'] });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'shared-skill', targets: ['opencode'] });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'shared-skill', targets: ['global'] });
-
-  const device = await loadDevice(vault, 'macbook');
-  assert.deepEqual(device.installed['shared-skill'], ['codex', 'opencode']);
-  assert.deepEqual(device.global_installed, ['shared-skill']);
-});
-
-test('setSkillTargets replaces a skill assignment with exact destinations', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Shared\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: path.join(root, 'codex') });
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'opencode', targetPath: path.join(root, 'opencode') });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex', 'opencode', 'global'],
+    let device = await loadDevice(options.vaultPath, options.deviceId);
+    for (const [assign, targets] of steps) {
+      await assign({ ...options, skillName: 'shared-skill', targets });
+      const updated = await loadDevice(options.vaultPath, options.deviceId);
+      assert.equal(updated.desired_generation, device.desired_generation + 1);
+      device = updated;
+    }
+    assert.deepEqual(device.installed['shared-skill'], installed);
+    assert.deepEqual(device.global_installed, globalInstalled);
   });
-
-  const before = await loadDevice(vault, 'macbook');
-  await setSkillTargets({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['opencode'],
-  });
-
-  const after = await loadDevice(vault, 'macbook');
-  assert.deepEqual(after.installed['shared-skill'], ['opencode']);
-  assert.deepEqual(after.global_installed, []);
-  assert.equal(after.desired_generation, before.desired_generation + 1);
-});
+}
 
 test('removing a configured target cleans only its projections and unknown targets leave state untouched', async (t) => {
   const root = await tempDir();
@@ -1763,71 +1768,53 @@ test('copy projection ownership requires a matching vault marker', async () => {
   assert.equal(await readFile(path.join(unmanaged, 'SKILL.md'), 'utf8'), '# Keep\n');
 });
 
-test('approved local skill replacement is backed up without weakening unmanaged path protection', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  const destination = await makeSkill(target, 'shared-skill', '# Local\n');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Vault\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex'],
-  });
+for (const { name, directory, aliases, assignedTarget } of [
+  {
+    name: 'approved local skill replacement is backed up without weakening unmanaged path protection',
+    directory: 'codex-skills',
+    aliases: [],
+    assignedTarget: 'codex',
+  },
+  {
+    name: 'replacement approvals for either target alias or the physical path cover the same skill',
+    directory: 'physical-skills',
+    aliases: ['first', 'second'],
+    assignedTarget: 'second',
+  },
+]) {
+  test(name, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { vaultPath: path.join(root, 'vault'), deviceId: 'macbook' };
+    const physicalTarget = path.join(root, directory);
+    const destination = await makeSkill(physicalTarget, 'shared-skill', '# Local\n');
+    const aliasTargets = aliases.map((alias) => [alias, path.join(root, `${alias}-skills`)]);
+    for (const [, targetPath] of aliasTargets) await symlink(physicalTarget, targetPath, 'dir');
+    await makeSkill(path.join(options.vaultPath, 'skills'), 'shared-skill', '# Vault\n');
+    await rebuildRegistry(options.vaultPath);
+    const targets = aliasTargets.length ? aliasTargets : [[assignedTarget, physicalTarget]];
+    for (const [target, targetPath] of targets) await addTarget({ ...options, name: target, targetPath });
+    await installSkill({ ...options, skillName: 'shared-skill', targets: [assignedTarget] });
 
-  await assert.rejects(
-    () => applyLinks({ vaultPath: vault, deviceId: 'macbook' }),
-    /Refusing to overwrite unmanaged target path/,
-  );
-
-  await applyLinks({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    replaceUnmanagedPaths: [destination],
-  });
-  assert.equal(await readFile(path.join(destination, 'SKILL.md'), 'utf8'), '# Vault\n');
-
-  await rollbackLinks({ vaultPath: vault, deviceId: 'macbook' });
-  assert.equal((await lstat(destination)).isDirectory(), true);
-  assert.equal(await readFile(path.join(destination, 'SKILL.md'), 'utf8'), '# Local\n');
-  await assert.rejects(() => lstat(path.join(destination, '.skillsync-owned.json')), { code: 'ENOENT' });
-});
-
-test('replacement approvals for either target alias or the physical path cover the same skill', async (t) => {
-  const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const vault = path.join(root, 'vault');
-  const physicalTarget = path.join(root, 'physical-skills');
-  const firstAlias = path.join(root, 'first-skills');
-  const secondAlias = path.join(root, 'second-skills');
-  await makeSkill(physicalTarget, 'shared-skill', '# Local\n');
-  await symlink(physicalTarget, firstAlias, 'dir');
-  await symlink(physicalTarget, secondAlias, 'dir');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Vault\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'first', targetPath: firstAlias });
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'second', targetPath: secondAlias });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['second'],
-  });
-
-  const contentPath = path.join(physicalTarget, 'shared-skill', 'SKILL.md');
-  for (const approved of [physicalTarget, firstAlias, secondAlias]) {
-    const result = await applyLinks({
-      vaultPath: vault, deviceId: 'macbook', replaceUnmanagedPaths: [path.join(approved, 'shared-skill')],
-    });
-    assert.equal(result.operations.length, 1);
-    assert.equal(await readFile(contentPath, 'utf8'), '# Vault\n');
-    await rollbackLinks({ vaultPath: vault, deviceId: 'macbook' });
+    const contentPath = path.join(destination, 'SKILL.md');
+    await assert.rejects(() => applyLinks(options), /Refusing to overwrite unmanaged target path/);
     assert.equal(await readFile(contentPath, 'utf8'), '# Local\n');
-  }
-});
+
+    for (const approved of [physicalTarget, ...aliasTargets.map(([, targetPath]) => targetPath)]) {
+      const result = await applyLinks({
+        ...options, replaceUnmanagedPaths: [path.join(approved, 'shared-skill')],
+      });
+      assert.equal(result.operations.length, 1);
+      assert.equal((await lstat(destination)).isSymbolicLink(), true);
+      assert.equal(await readFile(contentPath, 'utf8'), '# Vault\n');
+
+      await rollbackLinks(options);
+      assert.equal((await lstat(destination)).isDirectory(), true);
+      assert.equal(await readFile(contentPath, 'utf8'), '# Local\n');
+      await assert.rejects(lstat(path.join(destination, '.skillsync-owned.json')), { code: 'ENOENT' });
+    }
+  });
+}
 
 for (const vaultChanged of [false, true]) {
   for (const copyChanged of [false, true]) {
@@ -2282,35 +2269,6 @@ test('listing and loading devices keep filename identity for swapped and unsafe 
       assert.deepEqual(devices[index], device);
     }
   }
-});
-
-test('sync applies the latest desired generation on the target device', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'remote-codex');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'remote', name: 'codex', targetPath: target });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'remote',
-    skillName: 'paper-mcp',
-    targets: ['codex'],
-  });
-
-  const pending = await loadDevice(vault, 'remote');
-  assert.ok(pending.desired_generation > pending.applied_generation);
-
-  await syncVault({
-    vaultPath: vault,
-    deviceId: 'remote',
-    pull: false,
-    pushChanges: false,
-  });
-
-  const applied = await loadDevice(vault, 'remote');
-  assert.equal(applied.applied_generation, applied.desired_generation);
-  assert.equal((await lstat(path.join(target, 'paper-mcp'))).isSymbolicLink(), true);
 });
 
 test('sync restores projection changes when a later step fails', async () => {
