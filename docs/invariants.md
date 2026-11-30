@@ -24,6 +24,12 @@ Let a completed backup be one whose manifest has state `applied`, `recovered` or
 
 Previously, eleven failed captures could consume all the historical slots. A successful apply then pruned the earlier good snapshot. The regression checks restorability by rolling back twice and reading both versions. A separate test interrupts a twelve-operation plan after each operation and compares the restored directory tree, bytes, permissions and link text. [Capture failures](../test/transaction-backup-retention.test.js) · [Clock changes](../test/transaction-backup-order.test.js) · [Interrupted plans](../test/transaction-roundtrip.test.js)
 
+## Obsolete pack cleanup
+
+Assume successful filesystem operations and no concurrent edits or renames of the files or their parent directories during cleanup. Cleanup removes a regular `packs/<name>.json` when the new pack set omits its name and its parsed manifest has the same name, the `skillsync groups` generator marker and a string array of skills. That marker is the ownership record. It removes the associated `groups/<name>.md` exactly when it is a regular file and its bytes match the current or legacy rendering of that manifest.
+
+Both formats write their rendered strings as UTF-8. The writer and each comparison candidate encode unpaired UTF-16 surrogates as `U+FFFD`, so an untouched page with a matching manifest compares equal. Reading the page as bytes keeps invalid UTF-8 distinct from an encoded `U+FFFD`, even when both decode to the same text. Edits that differ from both candidate byte strings survive. A manually written page with either exact byte string, including an edit that recreates it, has the same content evidence as generated output. [Cleanup and legacy format tests](../test/groups.test.js)
+
 ## Directory hash framing
 
 Consider a sorted sequence of regular files with distinct UTF-8 relative paths containing no NUL. Under the current format, a decoder can read a NUL-terminated path, an optional NUL-terminated executable mask if that format is selected, and a decimal byte count terminated by NUL. It then consumes exactly that many content bytes and one terminator. This recovers the first record and the start of the next record. Induction over the remaining records proves unique decoding for any finite such sequence. The argument concerns framing before SHA-256. Empty directories, ignored entries and filesystem names that cannot round-trip through UTF-8 fall outside this representation.
