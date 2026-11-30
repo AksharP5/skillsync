@@ -21,6 +21,30 @@ test('the package advertises the Node release lines supported by its interactive
   assert.deepEqual(releaseLines(lock.packages['']), supported);
 });
 
+test('npm query matches the declared Node ranges across release boundaries and prereleases', async (t) => {
+  const accepted = ['20.17.0', '20.17.1', '22.13.0', '22.13.1', '23.5.0', '23.5.1', '24.0.0'];
+  const rejected = [
+    '19.9.0', '20.16.0', '21.0.0', '22.12.0', '23.4.0',
+    '20.17.0-rc.1', '22.13.0-rc.1', '23.5.0-rc.1',
+  ];
+  const matchesVersion = (version) => `:semver(${version}, :attr(engines, [node]))`;
+  const engineFilters = accepted.map(matchesVersion).join('')
+    + rejected.map((version) => `:not(${matchesVersion(version)})`).join('');
+  const query = `:root${engineFilters}, :root > [name="@inquirer/prompts"]${engineFilters}`;
+  const npmCli = process.env.npm_config_user_agent?.startsWith('npm/') && process.env.npm_execpath;
+  const [command, ...launcherArgs] = npmCli ? [process.execPath, npmCli] : ['npm'];
+  const result = await execFileAsync(command, [
+    ...launcherArgs, 'query', '--offline', '--package-lock-only', '--logs-max=0', '--no-update-notifier', query,
+  ], { cwd: new URL('..', import.meta.url) }).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!result) return t.skip('npm is unavailable');
+
+  const locations = JSON.parse(result.stdout).map(({ location }) => location).sort();
+  assert.deepEqual(locations, ['', 'node_modules/@inquirer/prompts']);
+});
+
 async function fixture(t, loader) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-startup-'));
   t.after(() => rm(root, { recursive: true, force: true }));
