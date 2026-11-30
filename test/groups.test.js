@@ -134,7 +134,7 @@ test('obsolete pack cleanup handles missing pages and preserves symbolic links',
   assert.equal(await readFile(manifestPath, 'utf8'), manifest);
 });
 
-test('category headings render literal markup and entities in HTML summaries', async (t) => {
+test('category headings capitalize Unicode words and preserve literal markup', async (t) => {
   const vaultPath = await createVault(t, {});
   await saveRegistry(vaultPath, { skills: { example: {}, second: {} } });
   const cases = [
@@ -143,14 +143,24 @@ test('category headings render literal markup and entities in HTML summaries', a
     ['already &#60; encoded', ['second'], 'Already &amp;#60; Encoded (1)'],
     ['</summary> > Cut', [], '&lt;/Summary&gt; &gt; Cut (0)'],
     ['"interview" & Q&A', ['example'], '"Interview" &amp; Q&amp;A (1)'],
+    ['älg', ['example'], 'Älg (1)'],
+    ['e\u0301lan_API-v2 <draft>', ['second'], 'E\u0301lan API V2 &lt;Draft&gt; (1)'],
+    ['3d NASA/Q&A', ['second'], '3d NASA/Q&amp;A (1)'],
+    ['ßeta', [], 'SSeta (0)'],
+    ['\u{10428}word', [], '\u{10400}word (0)'],
+    ['\u0301elan', [], '\u0301Elan (0)'],
   ];
   const categories = Object.fromEntries(cases.map(([name, names]) => [name, names]));
-  await writeJson(path.join(vaultPath, 'groups.json'), { packs: {}, categories });
+  await writeJson(path.join(vaultPath, 'groups.json'), { packs: { älg: ['example'] }, categories });
   await generateGroups({ vaultPath });
 
   const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
   const headings = [...index.matchAll(/^<details><summary>(.*)<\/summary>$/gm)].map(([, title]) => title);
   assert.deepEqual(headings.sort(), cases.map(([, , title]) => title).sort());
+  assert.match(index, /^### \[Älg\]\(groups\/%C3%A4lg\.md\) \(1\)$/m);
+  assert.match(await readFile(path.join(vaultPath, 'groups', 'älg.md'), 'utf8'), /^# Älg\n/);
+  const manifest = JSON.parse(await readFile(path.join(vaultPath, 'packs', 'älg.json'), 'utf8'));
+  assert.equal(manifest.title, 'Älg');
 });
 
 test('group links resolve to the original pack and skill filenames', async (t) => {

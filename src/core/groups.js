@@ -420,5 +420,6 @@ function skillList(names, skillsPrefix = 'skills', legacyLinks = false) {
 function titleCase(value) {
   return String(value)
     .replace(/[-_]+/g, ' ')
-    .replace(/\b\w/g, (char) => char.toUpperCase());
+    .replace(/([\p{Letter}\p{Number}])[\p{Letter}\p{Mark}\p{Number}]*/gu,
+      (word, initial) => initial.toUpperCase() + word.slice(initial.length));
 }
