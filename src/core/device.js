@@ -1461,7 +1461,7 @@ async function findLocalSkills(scanPath, vaultPath) {
     const canonical = await realpathOrResolve(current);
     if (ancestors.has(canonical)) return;
 
-    if (await exists(path.join(current, 'SKILL.md'))) {
+    if ((await scanEntryInfo(path.join(current, 'SKILL.md')))?.isFile()) {
       const linked = path.dirname(canonical) === vaultSkills;
       const marker = !linked && (await lstat(current)).isDirectory()
         ? await ownedCopyMarker(current, vaultPath)
@@ -1482,9 +1482,9 @@ async function findLocalSkills(scanPath, vaultPath) {
     const entries = await readdir(current, { withFileTypes: true });
     const childVendor = vendor ?? (current === root ? undefined : vendorOfFolder(current, entries));
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'SKILL.md') continue;
       const child = path.join(current, entry.name);
-      if (entry.isDirectory() || await symlinkedDirectory(child, entry)) {
+      if (entry.isDirectory() || (entry.isSymbolicLink() && (await scanEntryInfo(child))?.isDirectory())) {
         await walk(child, childVendor);
       }
     }
@@ -1495,14 +1495,11 @@ async function findLocalSkills(scanPath, vaultPath) {
   return skills.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
 }
 
-async function symlinkedDirectory(child, entry) {
-  if (!entry.isSymbolicLink()) return false;
-  try {
-    return (await stat(child)).isDirectory();
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return false;
+async function scanEntryInfo(filePath) {
+  return stat(filePath).catch((error) => {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
     throw error;
-  }
+  });
 }
 
 function copyDriftError(destination) {
