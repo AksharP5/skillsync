@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { makeSkill, writeSkill } from '../test-support/skill.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { addTarget, installSkill, loadLocalDevice } from '../src/core/device.js';
 import { commitAllIfChanged, git, gitPrivatePath } from '../src/core/git.js';
 import { deleteSkillFromVault, ensureVault, rebuildRegistry } from '../src/core/registry.js';
@@ -28,12 +29,10 @@ async function deletionFixture(t, { ignore = 'root', mode = 'symlink', gitDir, e
   await configureUser(local);
   await ensureVault(local);
   await writeFile(path.join(local, '.gitignore'), ignore === 'skill' ? '' : '**/cache.bin\n');
-  await mkdir(skill, { recursive: true });
-  await writeFile(path.join(skill, 'SKILL.md'), '# Demo\n');
+  await writeSkill(skill, '# Demo\n');
   if (ignore === 'skill') await writeFile(path.join(skill, '.gitignore'), 'cache.bin\n');
   for (const name of extraSkills) {
-    await mkdir(path.join(local, 'skills', name));
-    await writeFile(path.join(local, 'skills', name, 'SKILL.md'), `# ${name}\n`);
+    await makeSkill(path.join(local, 'skills'), name, `# ${name}\n`);
   }
   await rebuildRegistry(local);
   await addTarget({ ...options, name: 'codex', targetPath: target, autoImport: false, mode });
@@ -96,6 +95,14 @@ async function preservedSkills(local) {
     .sort(([left], [right]) => left.localeCompare(right));
 }
 
+async function expectedRemnants(skill) {
+  const entries = await remnantEntries(skill);
+  // These two tracked files disappear with the remote deletion.
+  delete entries['SKILL.md'];
+  delete entries['.gitignore'];
+  return entries;
+}
+
 async function configureUser(repo) {
   await git(['config', 'user.name', 'SkillSync Test'], repo);
   await git(['config', 'user.email', 'test@example.invalid'], repo);
@@ -127,19 +134,11 @@ exec git-receive-pack "$@"
 }
 
 async function failSync(t, options, operation, when, code = 'EIO') {
-  const original = fs[operation];
   const failure = Object.assign(new Error(`Injected ${operation} failure`), { code });
-  const mock = t.mock.method(fs, operation, async (...args) => {
+  await scopedMock(t, operation, async (original, ...args) => {
     if (when(...args)) throw failure;
     return original(...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(syncVault(options), (error) => error === failure);
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  }, () => assert.rejects(syncVault(options), (error) => error === failure));
 }
 
 async function assertCachePreserved(local) {
@@ -150,6 +149,15 @@ async function assertCachePreserved(local) {
   assert.equal((await lstat(backup)).mode & 0o777, 0o700);
   assert.deepEqual(await readFile(path.join(backup, 'demo', 'cache.bin')), cache);
   return backup;
+}
+
+async function interruptRemnantRecovery(t, { local, skill, options }, stage, code) {
+  const checkpoint = await gitPrivatePath(local, 'remnant-recovery.json');
+  const checkpointWrite = stage === 'before pull' ? 1 : 2;
+  let writes = 0;
+  await failSync(t, options, 'rename', (source, destination) => stage === 'backup'
+    ? source === skill : destination === checkpoint && ++writes === checkpointWrite, code);
+  return checkpoint;
 }
 
 async function assertDeletionApplied({ remote, local, target, skill, options }, ignore) {
@@ -169,86 +177,66 @@ async function assertDeletionApplied({ remote, local, target, skill, options }, 
   }
 }
 
-for (const timing of ['pull', 'push retry']) {
-  for (const mode of ['copy', 'symlink']) {
-    for (const ignore of ['none', 'root', 'skill']) {
-      test(`remote deletion during ${timing} removes a clean ${mode} projection (cache setting ${ignore})`, async (t) => {
-        const fixture = await deletionFixture(t, { ignore, mode });
-        if (timing === 'pull') await deleteRemotely(fixture);
-        else await raceDeletion(fixture);
+const timings = ['pull', 'push retry'];
+const deletionCases = [
+  ...timings.flatMap((timing) => ['copy', 'symlink'].flatMap((mode) => ['none', 'root', 'skill']
+    .map((ignore) => ({ timing, mode, ignore })))),
+  ...timings.map((timing) => ({ timing, ignore: 'skill', acrossFilesystems: true })),
+];
 
-        const result = await syncVault(fixture.options);
-
-        assert.equal(result.rebasedBeforePush, timing === 'push retry');
-        if (timing === 'push retry') {
-          assert.equal(result.pushed, true);
-          assert.equal(await readFile(path.join(fixture.root, 'push-attempts'), 'utf8'), 'push\npush\n');
-        }
-        await assertDeletionApplied(fixture, ignore);
-        if (ignore === 'none') {
-          await assert.rejects(lstat(await gitPrivatePath(fixture.local, 'deleted-skills')), { code: 'ENOENT' });
-        }
-      });
-    }
-  }
-}
-
-for (const retry of [false, true]) {
-  test(`remote deletion ${retry ? 'during push retry' : 'on pull'} preserves all remnants across filesystems`, async (t) => {
-    const fixture = await crossFilesystemFixture(t);
+for (const { timing, mode, ignore, acrossFilesystems } of deletionCases) {
+  const retry = timing === 'push retry';
+  const title = acrossFilesystems
+    ? `remote deletion ${retry ? 'during push retry' : 'on pull'} preserves all remnants across filesystems`
+    : `remote deletion during ${timing} removes a clean ${mode} projection (cache setting ${ignore})`;
+  test(title, async (t) => {
+    const fixture = acrossFilesystems
+      ? await crossFilesystemFixture(t) : await deletionFixture(t, { ignore, mode });
     if (!fixture) return;
-    if (!retry) await addRemnantEntries(fixture);
-    const expected = await remnantEntries(fixture.skill);
-    // Tracked files disappear with the remote deletion.
-    delete expected['SKILL.md'];
-    delete expected['.gitignore'];
+    if (acrossFilesystems && !retry) await addRemnantEntries(fixture);
+    const expected = acrossFilesystems ? await expectedRemnants(fixture.skill) : null;
     if (retry) await raceDeletion(fixture);
     else await deleteRemotely(fixture);
 
     const result = await syncVault(fixture.options);
 
     assert.equal(result.rebasedBeforePush, retry);
-    const backup = await assertCachePreserved(fixture.local);
-    assert.notEqual((await stat(fixture.local)).dev, (await stat(backup)).dev);
-    assert.deepEqual(await remnantEntries(path.join(backup, 'demo')), expected);
-    if (!retry) assert.deepEqual(await readFile(path.join(fixture.root, 'external.bin')), cache);
+    if (acrossFilesystems) {
+      const backup = await assertCachePreserved(fixture.local);
+      assert.notEqual((await stat(fixture.local)).dev, (await stat(backup)).dev);
+      assert.deepEqual(await remnantEntries(path.join(backup, 'demo')), expected);
+      if (!retry) assert.deepEqual(await readFile(path.join(fixture.root, 'external.bin')), cache);
+    }
     if (retry) {
+      if (!acrossFilesystems) assert.equal(result.pushed, true);
       assert.equal(await readFile(path.join(fixture.root, 'push-attempts'), 'utf8'), 'push\npush\n');
     }
-    await assertDeletionApplied(fixture, 'skill');
+    await assertDeletionApplied(fixture, ignore);
+    if (ignore === 'none') {
+      await assert.rejects(lstat(await gitPrivatePath(fixture.local, 'deleted-skills')), { code: 'ENOENT' });
+    }
   });
 }
 
 test('an incomplete cross-filesystem backup preserves sources and retries on the next sync', async (t) => {
   const fixture = await deletionFixture(t, { ignore: 'skill' });
   await addRemnantEntries(fixture);
-  const expected = await remnantEntries(fixture.skill);
-  delete expected['SKILL.md'];
-  delete expected['.gitignore'];
+  const expected = await expectedRemnants(fixture.skill);
   await deleteRemotely(fixture);
-  const realRename = fs.rename;
-  const realCopy = fs.cp;
   const failure = Object.assign(new Error('Injected incomplete backup'), { code: 'ENOSPC' });
   let copied = false;
-  const renameMock = t.mock.method(fs, 'rename', async (source, destination) => {
+  await scopedMock(t, 'rename', async (original, source, destination) => {
     if (source === fixture.skill) throw Object.assign(new Error('Cross-device rename'), { code: 'EXDEV' });
-    return realRename(source, destination);
+    return original(source, destination);
+  }, async () => {
+    await scopedMock(t, 'cp', async (original, source, destination, options) => {
+      if (source !== fixture.skill) return original(source, destination, options);
+      await mkdir(destination);
+      await writeFile(path.join(destination, 'cache.bin'), cache.subarray(0, 3));
+      copied = true;
+      throw failure;
+    }, () => assert.rejects(syncVault(fixture.options), (error) => error === failure));
   });
-  const copyMock = t.mock.method(fs, 'cp', async (source, destination, options) => {
-    if (source !== fixture.skill) return realCopy(source, destination, options);
-    await mkdir(destination);
-    await writeFile(path.join(destination, 'cache.bin'), cache.subarray(0, 3));
-    copied = true;
-    throw failure;
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(syncVault(fixture.options), (error) => error === failure);
-  } finally {
-    renameMock.mock.restore();
-    copyMock.mock.restore();
-    syncBuiltinESMExports();
-  }
 
   assert.equal(copied, true);
   assert.deepEqual(await remnantEntries(fixture.skill), expected);
@@ -300,126 +288,100 @@ for (const retry of [false, true]) {
   });
 }
 
-for (const birthtime of ['ctime', 'zero']) {
-  for (const replace of [false, true]) {
-    test(`unavailable birthtime reported as ${birthtime} ${replace ? 'protects replacement folders' : 'preserves remote deletion remnants'}`, async (t) => {
-      const fixture = await deletionFixture(t);
-      await deleteRemotely(fixture);
-      const original = fs.lstat;
-      let reusedInode = null;
-      const mock = t.mock.method(fs, 'lstat', async (...args) => {
-        const info = await original(...args);
-        if (args[1]?.bigint) {
-          if (args[0] === fixture.skill && reusedInode !== null) info.ino = reusedInode;
-          info.birthtimeNs = birthtime === 'ctime' ? info.ctimeNs : 0n;
-        }
-        return info;
-      });
-      syncBuiltinESMExports();
-      try {
-        if (!replace) {
-          await syncVault(fixture.options);
-          await assertDeletionApplied(fixture, 'root');
-          return;
-        }
-        await failSync(t, fixture.options, 'rename', (source) => source === fixture.skill);
-        const checkpoint = await gitPrivatePath(fixture.local, 'remnant-recovery.json');
-        const recovery = await readFile(checkpoint, 'utf8');
-        const previousInode = (await original(fixture.skill, { bigint: true })).ino;
-        const saved = path.join(fixture.root, 'saved-remnant');
-        await fs.rename(fixture.skill, saved);
-        await mkdir(fixture.skill, { recursive: true });
-        await writeFile(path.join(fixture.skill, 'notes.txt'), 'replacement local notes\n');
-        reusedInode = previousInode;
-        for (let attempt = 0; attempt < 2; attempt++) {
-          await assert.rejects(syncVault(fixture.options), /Cannot safely resume remote deletion recovery/);
-          assert.equal(await readFile(path.join(fixture.skill, 'notes.txt'), 'utf8'), 'replacement local notes\n');
-          assert.deepEqual(await readFile(path.join(saved, 'cache.bin')), cache);
-          assert.equal(await readFile(checkpoint, 'utf8'), recovery);
-        }
-        const root = await gitPrivatePath(fixture.local, 'deleted-skills');
-        for (const backup of await readdir(root)) assert.deepEqual(await readdir(path.join(root, backup)), []);
-      } finally {
-        mock.mock.restore();
-        syncBuiltinESMExports();
-      }
-    });
-  }
-}
+const uncertainCases = ['ctime', 'zero'].flatMap((birthtime) => [
+  { birthtime, title: `unavailable birthtime reported as ${birthtime} preserves remote deletion remnants` },
+  { birthtime, stage: 'backup', replace: true, title: `unavailable birthtime reported as ${birthtime} protects replacement folders` },
+]);
+for (const stage of ['backup', 'after pull']) uncertainCases.push({
+  birthtime: 'ctime',
+  stage,
+  title: `interrupted recovery with unavailable creation time keeps evidence after ${stage === 'backup' ? 'backup' : 'checkpoint'} failure`,
+});
 
-for (const transition of [false, true]) {
-  test(`interrupted recovery with unavailable creation time keeps evidence after ${transition ? 'checkpoint' : 'backup'} failure`, async (t) => {
+for (const { birthtime, stage, replace, title } of uncertainCases) {
+  test(title, async (t) => {
     const fixture = await deletionFixture(t);
+    const { local, other, options, root, skill, target } = fixture;
     await deleteRemotely(fixture);
-    const original = fs.lstat;
-    const mock = t.mock.method(fs, 'lstat', async (...args) => {
-      const info = await original(...args);
-      if (args[1]?.bigint) info.birthtimeNs = info.ctimeNs;
+    let reusedInode;
+    await scopedMock(t, 'lstat', async (original, file, ...args) => {
+      const info = await original(file, ...args);
+      if (args[0]?.bigint) {
+        if (file === skill && reusedInode !== undefined) info.ino = reusedInode;
+        info.birthtimeNs = birthtime === 'ctime' ? info.ctimeNs : 0n;
+      }
       return info;
-    });
-    syncBuiltinESMExports();
-    try {
-      const checkpoint = await gitPrivatePath(fixture.local, 'remnant-recovery.json');
-      let writes = 0;
-      await failSync(t, fixture.options, 'rename', (source, destination) => transition
-        ? destination === checkpoint && ++writes === 2
-        : source === fixture.skill);
+    }, async () => {
+      if (!stage) {
+        await syncVault(options);
+        await assertDeletionApplied(fixture, 'root');
+        return;
+      }
+      const checkpoint = await interruptRemnantRecovery(t, fixture, stage);
       const recovery = await readFile(checkpoint, 'utf8');
-      const head = (await git(['rev-parse', 'HEAD'], fixture.local)).stdout;
-      await writeFile(path.join(fixture.other, 'notes.txt'), 'later remote change\n');
-      await commitAllIfChanged(fixture.other, 'later remote change');
-      await git(['push'], fixture.other);
-      await assert.rejects(syncVault(fixture.options), /Move this folder outside the vault/);
-      assert.equal(await readFile(checkpoint, 'utf8'), recovery);
-      assert.equal((await git(['rev-parse', 'HEAD'], fixture.local)).stdout, head);
-      assert.deepEqual(await readFile(path.join(fixture.skill, 'cache.bin')), cache);
-      const saved = path.join(fixture.root, 'saved-remnant');
-      await fs.rename(fixture.skill, saved);
-      await syncVault(fixture.options);
-      await syncVault(fixture.options);
+      const previousHead = replace ? null : (await git(['rev-parse', 'HEAD'], local)).stdout;
+      const saved = path.join(root, 'saved-remnant');
+      if (replace) {
+        reusedInode = (await lstat(skill, { bigint: true })).ino;
+        await fs.rename(skill, saved);
+        await mkdir(skill, { recursive: true });
+        await writeFile(path.join(skill, 'notes.txt'), 'replacement local notes\n');
+      } else {
+        await writeFile(path.join(other, 'notes.txt'), 'later remote change\n');
+        await commitAllIfChanged(other, 'later remote change');
+        await git(['push'], other);
+      }
+
+      const error = replace ? /Cannot safely resume remote deletion recovery/ : /Move this folder outside the vault/;
+      for (let attempt = 0; attempt < (replace ? 2 : 1); attempt++) {
+        await assert.rejects(syncVault(options), error);
+        assert.equal(await readFile(checkpoint, 'utf8'), recovery);
+        assert.deepEqual(await readFile(path.join(replace ? saved : skill, 'cache.bin')), cache);
+        if (replace) assert.equal(await readFile(path.join(skill, 'notes.txt'), 'utf8'), 'replacement local notes\n');
+        else assert.equal((await git(['rev-parse', 'HEAD'], local)).stdout, previousHead);
+      }
+      if (replace) {
+        const backups = await gitPrivatePath(local, 'deleted-skills');
+        for (const backup of await readdir(backups)) assert.deepEqual(await readdir(path.join(backups, backup)), []);
+        return;
+      }
+
+      await fs.rename(skill, saved);
+      await syncVault(options);
+      await syncVault(options);
       assert.deepEqual(await readFile(path.join(saved, 'cache.bin')), cache);
       await assert.rejects(lstat(checkpoint), { code: 'ENOENT' });
-      await assert.rejects(lstat(path.join(fixture.target, 'demo')), { code: 'ENOENT' });
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+      await assert.rejects(lstat(path.join(target, 'demo')), { code: 'ENOENT' });
+    });
   });
 }
 
 test('recovery keeps a known creation time when current ctime equals it', async (t) => {
   const fixture = await deletionFixture(t);
   await deleteRemotely(fixture);
-  const original = fs.lstat;
   let ctime = 2n;
-  const mock = t.mock.method(fs, 'lstat', async (...args) => {
-    const info = await original(...args);
-    if (args[1]?.bigint) {
+  await scopedMock(t, 'lstat', async (original, file, ...args) => {
+    const info = await original(file, ...args);
+    if (args[0]?.bigint) {
       info.birthtimeNs = 1n;
       info.ctimeNs = ctime;
     }
     return info;
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     const backupRoot = await gitPrivatePath(fixture.local, 'deleted-skills');
     await failSync(t, fixture.options, 'mkdir', (directory) => directory === backupRoot);
     ctime = 1n;
     await syncVault(fixture.options);
     await assertDeletionApplied(fixture, 'root');
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
 });
 
 test('pending remnant recovery leaves a recreated canonical skill in place', async (t) => {
   const fixture = await deletionFixture(t, { ignore: 'skill' });
   await deleteRemotely(fixture);
-  await failSync(t, fixture.options, 'rename', source => source === fixture.skill);
+  const checkpoint = await interruptRemnantRecovery(t, fixture, 'backup');
   const recreated = path.join(fixture.other, 'skills', 'demo');
-  await mkdir(recreated, { recursive: true });
-  await writeFile(path.join(recreated, 'SKILL.md'), '# Recreated\n');
+  await writeSkill(recreated, '# Recreated\n');
   await writeFile(path.join(recreated, '.gitignore'), 'cache.bin\n');
   await rebuildRegistry(fixture.other);
   await commitAllIfChanged(fixture.other, 'recreate demo');
@@ -429,15 +391,14 @@ test('pending remnant recovery leaves a recreated canonical skill in place', asy
 
   assert.equal(await readFile(path.join(fixture.skill, 'SKILL.md'), 'utf8'), '# Recreated\n');
   assert.deepEqual(await readFile(path.join(fixture.skill, 'cache.bin')), cache);
-  await assert.rejects(lstat(await gitPrivatePath(fixture.local, 'remnant-recovery.json')), { code: 'ENOENT' });
+  await assert.rejects(lstat(checkpoint), { code: 'ENOENT' });
 });
 
 test('failure to save remnant recovery state stops before pulling the deletion', async (t) => {
   const fixture = await deletionFixture(t, { ignore: 'skill' });
   await deleteRemotely(fixture);
   const before = (await git(['rev-parse', 'HEAD'], fixture.local)).stdout;
-  const recoveryPath = await gitPrivatePath(fixture.local, 'remnant-recovery.json');
-  await failSync(t, fixture.options, 'rename', (_, destination) => destination === recoveryPath, 'ENOSPC');
+  await interruptRemnantRecovery(t, fixture, 'before pull', 'ENOSPC');
   assert.equal((await git(['rev-parse', 'HEAD'], fixture.local)).stdout, before);
   assert.equal(await readFile(path.join(fixture.skill, 'SKILL.md'), 'utf8'), '# Demo\n');
 
@@ -449,12 +410,11 @@ test('failure to save remnant recovery state stops before pulling the deletion',
 test('pending backup retains deletions from later pulls', async (t) => {
   const fixture = await deletionFixture(t);
   await deleteSkillFromVault({ vaultPath: fixture.other, skillName: 'demo' });
-  await mkdir(path.join(fixture.other, 'skills', 'new'));
-  await writeFile(path.join(fixture.other, 'skills', 'new', 'SKILL.md'), '# New\n');
+  await makeSkill(path.join(fixture.other, 'skills'), 'new', '# New\n');
   await rebuildRegistry(fixture.other);
   await commitAllIfChanged(fixture.other, 'delete demo and add new');
   await git(['push'], fixture.other);
-  await failSync(t, fixture.options, 'rename', (source) => source === fixture.skill, 'EACCES');
+  await interruptRemnantRecovery(t, fixture, 'backup', 'EACCES');
   const added = path.join(fixture.local, 'skills', 'new');
   assert.equal(await readFile(path.join(added, 'SKILL.md'), 'utf8'), '# New\n');
   const newCache = Buffer.from('new cache');
@@ -506,12 +466,8 @@ for (const transitionFailure of [false, true]) {
     await mkdir(unrelated);
     await writeFile(path.join(unrelated, 'notes.txt'), 'unmanaged local notes\n');
     const before = (await git(['rev-parse', 'HEAD'], fixture.local)).stdout;
-    const checkpoint = await gitPrivatePath(fixture.local, 'remnant-recovery.json');
     await deleteRemotely(fixture);
-    let writes = 0;
-    await failSync(t, fixture.options, 'rename', (source, destination) => transitionFailure
-      ? destination === checkpoint && ++writes === 2
-      : source === fixture.skill);
+    await interruptRemnantRecovery(t, fixture, transitionFailure ? 'after pull' : 'backup');
     assert.notEqual((await git(['rev-parse', 'HEAD'], fixture.local)).stdout, before);
     await git(['push'], fixture.local);
 
@@ -530,10 +486,8 @@ for (const replace of [false, true]) {
   test(`failure to save pending identities ${replace ? 'protects a replacement directory' : 'retains recovery evidence'}`, async (t) => {
     const fixture = await deletionFixture(t);
     await deleteRemotely(fixture);
-    const checkpoint = await gitPrivatePath(fixture.local, 'remnant-recovery.json');
     const before = (await git(['rev-parse', 'HEAD'], fixture.local)).stdout.trim();
-    let writes = 0;
-    await failSync(t, fixture.options, 'rename', (source, destination) => destination === checkpoint && ++writes === 2, 'ENOSPC');
+    const checkpoint = await interruptRemnantRecovery(t, fixture, 'after pull', 'ENOSPC');
     assert.equal(JSON.parse(await readFile(checkpoint, 'utf8')).previous_head, before);
     assert.deepEqual(await readFile(path.join(fixture.skill, 'cache.bin')), cache);
     await assert.rejects(lstat(await gitPrivatePath(fixture.local, 'deleted-skills')), { code: 'ENOENT' });
@@ -561,8 +515,7 @@ for (const replace of [false, true]) {
 test('pending recovery survives no-pull sync and failed transport', async (t) => {
   const fixture = await deletionFixture(t);
   await deleteRemotely(fixture);
-  const checkpoint = await gitPrivatePath(fixture.local, 'remnant-recovery.json');
-  await failSync(t, fixture.options, 'rename', (source) => source === fixture.skill);
+  const checkpoint = await interruptRemnantRecovery(t, fixture, 'backup');
   const before = await readFile(checkpoint, 'utf8');
   await assert.rejects(syncVault({ ...fixture.options, pull: false, pushChanges: false }), /regular SKILL\.md file/);
   assert.equal(await readFile(checkpoint, 'utf8'), before);
@@ -628,9 +581,7 @@ test('remote deletion still rejects unrelated malformed local folders before pro
 
 test('upstream without a locally added skill is not proof of remote deletion', async (t) => {
   const fixture = await deletionFixture(t);
-  const localOnly = path.join(fixture.local, 'skills', 'local-only');
-  await mkdir(localOnly);
-  await writeFile(path.join(localOnly, 'SKILL.md'), '# Local only\n');
+  const localOnly = await makeSkill(path.join(fixture.local, 'skills'), 'local-only', '# Local only\n');
   await rebuildRegistry(fixture.local);
   await commitAllIfChanged(fixture.local, 'add local-only skill');
   await writeFile(path.join(localOnly, 'cache.bin'), cache);

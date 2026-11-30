@@ -8,6 +8,7 @@ import { promisify } from 'node:util';
 
 import { loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
+import { makeSkill } from '../test-support/skill.js';
 
 const execFileAsync = promisify(execFile);
 const cliPath = path.resolve('src/cli.js');
@@ -31,8 +32,7 @@ async function fixture(t) {
   }
   await gitIn(['init', '--bare', '-b', 'main', remote]);
   await clone(a);
-  await mkdir(path.join(a, 'skills', 'demo'), { recursive: true });
-  await writeFile(path.join(a, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
+  await makeSkill(path.join(a, 'skills'), 'demo', '# Demo\n');
   await gitIn(['add', '-A'], a);
   await gitIn(['commit', '-m', 'seed skill'], a);
   await gitIn(['push', '-u', 'origin', 'main'], a);
@@ -96,9 +96,7 @@ for (const interactive of [false, true]) {
     await assert.rejects(lstat(path.join(target, 'demo')), { code: 'ENOENT' });
     assert.deepEqual((await loadDevice(b, 'b')).installed, {});
 
-    const source = path.join(root, 'source');
-    await mkdir(source);
-    await writeFile(path.join(source, 'SKILL.md'), '# Demo\n');
+    const source = await makeSkill(root, 'source', '# Demo\n');
     await cli('a', ['add', source, '--name', 'demo', '--yes']);
     await cli('b', ['sync']);
 

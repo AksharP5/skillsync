@@ -4,6 +4,8 @@ import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+
+import { makeSkill } from '../test-support/skill.js';
 import { promisify } from 'node:util';
 
 import { saveConfig } from '../src/core/config.js';
@@ -18,9 +20,7 @@ async function fixture(t, invalidField = 'installed') {
   t.after(() => rm(root, { recursive: true, force: true }));
   const vaultPath = path.join(root, 'vault');
   for (const name of ['deleted', 'retained']) {
-    const directory = path.join(vaultPath, 'skills', name);
-    await mkdir(directory, { recursive: true });
-    await writeFile(path.join(directory, 'SKILL.md'), `# ${name}\n`);
+    const directory = await makeSkill(path.join(vaultPath, 'skills'), name, `# ${name}\n`);
     await writeFile(path.join(directory, 'notes.md'), `${name} notes\n`);
   }
   await rebuildRegistry(vaultPath);

@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { makeSkill } from '../test-support/skill.js';
 import { loadDevice } from '../src/core/device.js';
 import { deleteSkillFromVault, ensureVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 
@@ -13,8 +14,7 @@ for (const targetAssigned of [false, true]) {
     t.after(() => rm(vaultPath, { recursive: true, force: true }));
     await ensureVault(vaultPath);
     for (const name of ['deleted', 'retained']) {
-      await mkdir(path.join(vaultPath, 'skills', name));
-      await writeFile(path.join(vaultPath, 'skills', name, 'SKILL.md'), `# ${name}\n`);
+      await makeSkill(path.join(vaultPath, 'skills'), name, `# ${name}\n`);
     }
     await rebuildRegistry(vaultPath);
     const desiredPath = path.join(vaultPath, 'devices', 'legacy.json');

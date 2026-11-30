@@ -4,6 +4,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, sy
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { makeSkill } from '../test-support/skill.js';
 import { checkVault } from '../src/core/check.js';
 import { sweepUnusedSkills } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
@@ -29,9 +30,8 @@ async function fixture(t, kind = 'git') {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-vault-delete-'));
   t.after(() => cleanup(root));
   const vaultPath = path.join(root, 'vault');
-  const sourcePath = path.join(root, 'source');
-  await mkdir(path.join(sourcePath, 'assets'), { recursive: true });
-  await writeFile(path.join(sourcePath, 'SKILL.md'), '# Demo\n');
+  const sourcePath = await makeSkill(root, 'source', '# Demo\n');
+  await mkdir(path.join(sourcePath, 'assets'));
   await writeFile(path.join(sourcePath, 'notes.md'), '# User notes\n');
   await writeFile(path.join(sourcePath, 'assets', 'data.txt'), 'original asset\n');
   await chmod(path.join(sourcePath, 'assets'), 0o555);
