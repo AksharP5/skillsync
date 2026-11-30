@@ -4,8 +4,8 @@ import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { seedSharedPluginProfile } from '../test-support/plugin-profile.js';
 import {
-  assignPluginProfile,
   importablePluginSelectors,
   listPluginAssignments,
   listPluginProfiles,
@@ -118,9 +118,7 @@ test('a Claude plugin installed on one device reaches the others without touchin
   const settingsPath = path.join(claudeConfigDir, 'settings.json');
   const settings = '{\n  "theme": "dark",\n  "permissions": { "deny": ["Bash(rm:*)"] }\n}\n';
   await writeFile(settingsPath, settings, { mode: 0o600 });
-  await savePluginProfile({ vaultPath: macVault, name: 'shared', plugins: [], autoAdopt: true, agent: 'claude' });
-  await assignPluginProfile({ vaultPath: macVault, deviceId: 'mac', profile: 'shared', agent: 'claude' });
-  await assignPluginProfile({ vaultPath: macVault, deviceId: 'vps', profile: 'shared', agent: 'claude' });
+  await seedSharedPluginProfile(macVault, ['mac', 'vps'], { plugins: [], autoAdopt: true, agent: 'claude' });
   const mac = fakeClaude({
     plugins: JSON.parse(listOutput),
     marketplaces: JSON.parse(marketplaceOutput),
@@ -148,14 +146,11 @@ test('a Claude plugin installed on one device reaches the others without touchin
 for (const installation of ['unneeded', 'successful', 'failed']) {
   test(`Claude daily updates run after ${installation} plugin installation`, async (t) => {
     const vaultPath = await tempDir(t);
-    await savePluginProfile({
-      vaultPath,
-      name: 'shared',
+    await seedSharedPluginProfile(vaultPath, ['vps'], {
       plugins: ['hyperframes@hyperframes', 'vercel@anthropic-plugin-directory'],
       marketplaces: { hyperframes: 'heygen-com/hyperframes' },
       agent: 'claude',
     });
-    await assignPluginProfile({ vaultPath, deviceId: 'vps', profile: 'shared', agent: 'claude' });
     const claude = fakeClaude({
       plugins: installation === 'unneeded'
         ? ['hyperframes@hyperframes', 'vercel@anthropic-plugin-directory']
@@ -214,14 +209,11 @@ test('a plugin update stops at its time limit and never runs twice at once', asy
 
 test('installed plugins from local marketplaces are never reinstalled, and source conflicts are reported', async (t) => {
   const vaultPath = await tempDir(t);
-  await savePluginProfile({
-    vaultPath,
-    name: 'shared',
+  await seedSharedPluginProfile(vaultPath, ['mac'], {
     plugins: ['wip@dev-plugins', 'other@dev-plugins'],
     marketplaces: { 'dev-plugins': 'acme/dev-plugins' },
     agent: 'claude',
   });
-  await assignPluginProfile({ vaultPath, deviceId: 'mac', profile: 'shared', agent: 'claude' });
   const claude = fakeClaude({
     plugins: [{ id: 'wip@dev-plugins', version: '0.1.0', scope: 'user', enabled: false }],
     marketplaces: [{ name: 'dev-plugins', source: 'directory', path: '/home/user/dev-plugins' }],
@@ -240,8 +232,7 @@ test('installed plugins from local marketplaces are never reinstalled, and sourc
 
 test('a failed install waits for a manual sync instead of repeating every daemon cycle', async (t) => {
   const vaultPath = await tempDir(t);
-  await savePluginProfile({ vaultPath, name: 'shared', plugins: ['deploy@anthropic-plugin-directory'], agent: 'claude' });
-  await assignPluginProfile({ vaultPath, deviceId: 'vps', profile: 'shared', agent: 'claude' });
+  await seedSharedPluginProfile(vaultPath, ['vps'], { plugins: ['deploy@anthropic-plugin-directory'], agent: 'claude' });
   const approval = Object.assign(new Error('claude plugin install failed (1)\n✘ needs confirmation'), {
     stdout: '{"command":"install","outcome":"failed","failureCode":"command_source_refused","shownCommand":{"sha256":"abc"}}\n',
   });
@@ -278,9 +269,9 @@ test('a failed install waits for a manual sync instead of repeating every daemon
 
 test('a removed plugin stays out of an auto-adopting profile while another device still has it', async (t) => {
   const vaultPath = await tempDir(t);
-  await savePluginProfile({ vaultPath, name: 'shared', plugins: ['hyperframes@hyperframes'], autoAdopt: true, agent: 'claude' });
-  await assignPluginProfile({ vaultPath, deviceId: 'mac', profile: 'shared', agent: 'claude' });
-  await assignPluginProfile({ vaultPath, deviceId: 'vps', profile: 'shared', agent: 'claude' });
+  await seedSharedPluginProfile(vaultPath, ['mac', 'vps'], {
+    plugins: ['hyperframes@hyperframes'], autoAdopt: true, agent: 'claude',
+  });
   const mac = fakeClaude({ plugins: JSON.parse(listOutput), marketplaces: JSON.parse(marketplaceOutput) });
   await syncPlugins({ vaultPath, deviceId: 'mac', agent: 'claude', ...mac });
 
@@ -314,9 +305,9 @@ test('remote Claude report damage preserves valid fields and permits removal', a
   for (let mask = 0; mask < 8; mask++) {
     const [badInstall, badMarketplace, badMissing] = [1, 2, 4].map((bit) => Boolean(mask & bit));
     const vaultPath = await tempDir(t);
-    const options = { vaultPath, agent: 'claude' };
-    await savePluginProfile({ ...options, name: 'shared', plugins: [selector], autoAdopt: true });
-    for (const deviceId of ['mac', 'vps']) await assignPluginProfile({ ...options, deviceId, profile: 'shared' });
+    await seedSharedPluginProfile(vaultPath, ['mac', 'vps'], {
+      plugins: [selector], autoAdopt: true, agent: 'claude',
+    });
     const file = pluginStatePath(vaultPath, 'mac', 'claude');
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file, JSON.stringify({
@@ -346,8 +337,7 @@ test('remote Claude report damage preserves valid fields and permits removal', a
 
 test('plugin updates run after skill sync releases the apply lock', async (t) => {
   const vaultPath = await tempDir(t);
-  await savePluginProfile({ vaultPath, name: 'shared', plugins: ['vercel@anthropic-plugin-directory'], agent: 'claude' });
-  await assignPluginProfile({ vaultPath, deviceId: 'vps', profile: 'shared', agent: 'claude' });
+  await seedSharedPluginProfile(vaultPath, ['vps'], { plugins: ['vercel@anthropic-plugin-directory'], agent: 'claude' });
   const claude = fakeClaude({
     plugins: ['vercel@anthropic-plugin-directory'],
     fail: (call) => (call.startsWith('plugin update') ? new Error('network down') : null),
@@ -409,8 +399,7 @@ test('plugin updates run after skill sync releases the apply lock', async (t) =>
 
 test("an unreadable report of this device's own is replaced through the report writer, never deleted", async (t) => {
   const vaultPath = await tempDir(t);
-  await savePluginProfile({ vaultPath, name: 'shared', plugins: ['vercel@anthropic-plugin-directory'], agent: 'claude' });
-  await assignPluginProfile({ vaultPath, deviceId: 'vps', profile: 'shared', agent: 'claude' });
+  await seedSharedPluginProfile(vaultPath, ['vps'], { plugins: ['vercel@anthropic-plugin-directory'], agent: 'claude' });
   const reportPath = pluginStatePath(vaultPath, 'vps', 'claude');
   const corrupt = () => mkdir(path.dirname(reportPath), { recursive: true }).then(() => writeFile(reportPath, '{'));
   const sync = (options) => syncPlugins({ vaultPath, deviceId: 'vps', agent: 'claude', ...options });
@@ -457,8 +446,7 @@ test('Claude plugin sync never runs claude without an assignment or the claude b
   assert.equal(await syncPlugins(options), null);
   assert.deepEqual(calls, []);
 
-  await savePluginProfile({ vaultPath, name: 'shared', plugins: ['vercel@anthropic-plugin-directory'], agent: 'claude' });
-  await assignPluginProfile({ vaultPath, deviceId: 'vps', profile: 'shared', agent: 'claude' });
+  await seedSharedPluginProfile(vaultPath, ['vps'], { plugins: ['vercel@anthropic-plugin-directory'], agent: 'claude' });
   const state = await syncPlugins(options);
 
   assert.deepEqual(calls, ['which claude']);
@@ -469,8 +457,7 @@ test('Claude plugin sync never runs claude without an assignment or the claude b
 test('Claude plugin files and removals stay out of the Codex paths that 0.14.0 clients read', async (t) => {
   const vaultPath = await tempDir(t);
   for (const agent of ['codex', 'claude']) {
-    await savePluginProfile({ vaultPath, name: 'shared', plugins: [`demo@${agent}-market`], agent });
-    await assignPluginProfile({ vaultPath, deviceId: 'mac', profile: 'shared', agent });
+    await seedSharedPluginProfile(vaultPath, ['mac'], { plugins: [`demo@${agent}-market`], agent });
     await saveRemovedPlugins({ vaultPath, profile: 'shared', plugins: [`gone@${agent}-market`], agent });
     await syncPlugins({
       vaultPath,
