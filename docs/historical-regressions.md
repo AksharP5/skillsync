@@ -1,11 +1,12 @@
 # Historical regression coverage
 
-This index covers the 137 first-parent commits with subjects starting with `fix` through [`f4779c4`](https://github.com/AksharP5/skillsync/commit/f4779c4). The original diff records what went wrong. The tests exercise the behavior that callers still rely on. A commit that bundled several fixes can have different coverage for each one.
+This index covers the 138 first-parent commits with subjects starting with `fix` through [`27fdfaf`](https://github.com/AksharP5/skillsync/commit/27fdfaf). The original diff records what went wrong. The tests exercise the behavior that callers still rely on. A commit that bundled several fixes can have different coverage for each one.
 
 The last column gives the domain actually checked. **Varied** means the test changes a bug-relevant input or order of events. **Exact** compares a declared value or output with a fixed contract. These checks do not exhaust operating system behavior or every concurrent schedule. [Proofs and counterexamples](invariants.md)
 
 | Original fix | Invariant | Tests | Cases checked |
 | --- | --- | --- | --- |
+| [`27fdfaf`](https://github.com/AksharP5/skillsync/commit/27fdfaf) | Plugin import rejects malformed explicit selectors before initializing the vault. | [Plugin import arguments](../test/cli-arguments.test.js) | **Varied.** Both command aliases and providers reject a mixed list with a selector missing its marketplace via `--plugin` and a dot-dot marketplace via `--plugins`. The empty Git checkout gains no vault files or private SkillSync metadata. |
 | [`f4779c4`](https://github.com/AksharP5/skillsync/commit/f4779c4) | Install, uninstall and delete treat the operand after `--` as the literal skill name. Explicit deletion confirmation flags precede the marker. | [Single-skill CLI commands](https://github.com/AksharP5/skillsync/blob/f4779c4dec71d0ca02f92b599ac3154279bca189/test/cli.test.js#L108-L148) | **Varied.** Eight option-shaped names pass through install, targeted uninstall and confirmed deletion. Help before the marker still works, options after the name are rejected, and the skill names `--yes` and `-y` cannot confirm their own deletion. |
 | [`ef899df`](https://github.com/AksharP5/skillsync/commit/ef899df) | Generated links and install commands identify the original pack or skill, including names that resemble command options. | [Generated links and commands](../test/groups.test.js), [CLI pack installation](../test/cli.test.js) | **Varied.** Whitespace, punctuation, Unicode, newlines and leading dashes in names. Legacy generated pages remain eligible for cleanup. |
 | [`ae348d0`](https://github.com/AksharP5/skillsync/commit/ae348d0) | The selected Git ref survives shorthand and URL parsing, including a hash in a branch name. | [Source parsing](../test/source.test.js), [local Git clone](../test/import-behavior.test.js) | **Varied.** Repository spellings, refs with embedded hashes and a real branch checkout. |
@@ -146,7 +147,7 @@ The last column gives the domain actually checked. **Varied** means the test cha
 
 ## Fixes under other commit titles
 
-The first-parent history through `f4779c4` also contains 91 commits whose titles start with something other than `fix`. This section covers 29 of them, including fixes to commands and test fixtures and corrections included in squashed features. The initial CLI commit, `a330ab1`, is the first implementation available for comparison.
+The first-parent history through `27fdfaf` also contains 92 commits whose titles start with something other than `fix`. This section covers 29 of them, including fixes to commands and test fixtures and corrections included in squashed features. The initial CLI commit, `a330ab1`, is the first implementation available for comparison.
 
 | Commit | What went wrong | Current checks and coverage |
 | --- | --- | --- |
