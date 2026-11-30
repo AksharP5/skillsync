@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { makeSkill } from '../test-support/skill.js';
 import {
   addSkillToVault,
@@ -178,17 +179,8 @@ test('installSkill creates device state and applyLinks creates/removes safe syml
 
 test('device generations distinguish desired assignments from locally applied state', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
-  await rebuildRegistry(vault);
-
-  await addTarget({ vaultPath: vault, deviceId: 'remote-device', name: 'codex', targetPath: target });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'remote-device',
-    skillName: 'paper-mcp',
-    targets: ['codex'],
+  const { vaultPath: vault } = await seedAssignedTarget(root, {
+    deviceId: 'remote-device', targetDirectory: 'codex-skills', skills: { 'paper-mcp': '# Paper\n' },
   });
 
   const pending = await loadDevice(vault, 'remote-device');
@@ -375,12 +367,9 @@ test('setSkillTargets replaces a skill assignment with exact destinations', asyn
 
 test('removing a target cleans SkillSync-owned projections but preserves unmanaged folders', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Shared\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'shared-skill', targets: ['codex'] });
+  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
+    deviceId: 'macbook', targetDirectory: 'codex', skills: { 'shared-skill': '# Shared\n' },
+  });
   await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
   await makeSkill(target, 'local-only', '# Local\n');
 
@@ -527,11 +516,9 @@ test('legacy device manifests migrate into controller-owned desired state and de
 
 test('desired assignment edits and reported device scans do not overwrite each other', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'linux', name: 'codex', targetPath: target });
+  const { vaultPath: vault } = await seedAssignedTarget(root, {
+    deviceId: 'linux', targetDirectory: 'codex', skills: { 'paper-mcp': '# Paper\n' }, assigned: [],
+  });
 
   const reportedBeforeInstall = await readFile(path.join(vault, 'state', 'linux.json'), 'utf8');
   await installSkill({ vaultPath: vault, deviceId: 'linux', skillName: 'paper-mcp', targets: ['codex'] });
@@ -1839,22 +1826,8 @@ test('approved local replacement works through equivalent target aliases', async
 
 test('copy projections refuse local edits unless discarding them is explicit', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Vault\n');
-  await rebuildRegistry(vault);
-  await addTarget({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    targetPath: target,
-    mode: 'copy',
-  });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex'],
+  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
+    deviceId: 'macbook', targetDirectory: 'codex-skills', mode: 'copy', skills: { 'shared-skill': '# Vault\n' },
   });
   await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
 
@@ -1877,23 +1850,10 @@ test('copy projections refuse local edits unless discarding them is explicit', a
 
 test('copy projections update when the vault changes without local drift', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  const vaultSkill = await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# First\n');
-  await rebuildRegistry(vault);
-  await addTarget({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    targetPath: target,
-    mode: 'copy',
+  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
+    deviceId: 'macbook', targetDirectory: 'codex-skills', mode: 'copy', skills: { 'shared-skill': '# First\n' },
   });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex'],
-  });
+  const vaultSkill = path.join(vault, 'skills', 'shared-skill');
   await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
 
   await writeFile(path.join(vaultSkill, 'SKILL.md'), '# Second\n');
@@ -1908,14 +1868,9 @@ test('copy projections update when the vault changes without local drift', async
 
 test('projection apply restores every destination after a write failure', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'alpha', '# Alpha\n');
-  await makeSkill(path.join(vault, 'skills'), 'beta', '# Beta\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'alpha', targets: ['codex'] });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'beta', targets: ['codex'] });
+  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
+    deviceId: 'macbook', targetDirectory: 'codex-skills', skills: { alpha: '# Alpha\n', beta: '# Beta\n' },
+  });
 
   await assert.rejects(
     () => applyLinks({
@@ -1933,14 +1888,9 @@ test('projection apply restores every destination after a write failure', async 
 
 test('projection apply refuses concurrent writers', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'alpha', '# Alpha\n');
-  await makeSkill(path.join(vault, 'skills'), 'beta', '# Beta\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'alpha', targets: ['codex'] });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'beta', targets: ['codex'] });
+  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
+    deviceId: 'macbook', targetDirectory: 'codex-skills', skills: { alpha: '# Alpha\n', beta: '# Beta\n' },
+  });
 
   let releaseFirst;
   let firstOperationApplied;
@@ -1969,12 +1919,9 @@ test('projection apply refuses concurrent writers', async () => {
 
 test('projection planning runs after interrupted apply recovery', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'alpha', '# Alpha\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'alpha', targets: ['codex'] });
+  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
+    deviceId: 'macbook', targetDirectory: 'codex-skills', skills: { alpha: '# Alpha\n' },
+  });
   const first = await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
 
   const transactionRoot = path.join(vault, '.skillsync-local', 'transactions');
@@ -2144,12 +2091,9 @@ test('unused-skill sweep removes fully absent skills and protects assigned or de
 
 test('remote uninstall defers cleanup until that device applies and reports the removal', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const remoteTarget = path.join(root, 'remote');
-  await makeSkill(path.join(vault, 'skills'), 'temporary-skill', '# Temporary\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'remote', name: 'codex', targetPath: remoteTarget });
-  await installSkill({ vaultPath: vault, deviceId: 'remote', skillName: 'temporary-skill', targets: ['codex'] });
+  const { vaultPath: vault } = await seedAssignedTarget(root, {
+    deviceId: 'remote', targetDirectory: 'remote', skills: { 'temporary-skill': '# Temporary\n' },
+  });
   await applyLinks({ vaultPath: vault, deviceId: 'remote' });
   await markDeviceApplied({ vaultPath: vault, deviceId: 'remote' });
   await scanTargets({ vaultPath: vault, deviceId: 'remote' });
@@ -2190,11 +2134,9 @@ test('background sync does not persist heartbeat timestamps', async () => {
 
 test('deleteSkillFromVault removes the skill from registry and every device manifest', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await makeSkill(path.join(vault, 'skills'), 'bog-hyperframes', '# Bog\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: path.join(root, 'codex'), mode: 'symlink' });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'bog-hyperframes', targets: ['codex'] });
+  const { vaultPath: vault } = await seedAssignedTarget(root, {
+    deviceId: 'macbook', targetDirectory: 'codex', mode: 'symlink', skills: { 'bog-hyperframes': '# Bog\n' },
+  });
 
   await deleteSkillFromVault({ vaultPath: vault, skillName: 'bog-hyperframes' });
 
@@ -2313,16 +2255,8 @@ test('device manifest payload cannot override its filename identity', async () =
 
 test('sync applies the latest desired generation on the target device', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'remote-codex');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'remote', name: 'codex', targetPath: target });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'remote',
-    skillName: 'paper-mcp',
-    targets: ['codex'],
+  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
+    deviceId: 'remote', targetDirectory: 'remote-codex', skills: { 'paper-mcp': '# Paper\n' },
   });
 
   const pending = await loadDevice(vault, 'remote');
@@ -2342,18 +2276,10 @@ test('sync applies the latest desired generation on the target device', async ()
 
 test('sync restores projection changes when a later step fails', async () => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  const instructions = path.join(root, 'AGENTS.md');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'paper-mcp',
-    targets: ['codex'],
+  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
+    deviceId: 'macbook', targetDirectory: 'codex-skills', skills: { 'paper-mcp': '# Paper\n' },
   });
+  const instructions = path.join(root, 'AGENTS.md');
   await setGlobalInstructionsProfile({
     vaultPath: vault,
     deviceId: 'macbook',

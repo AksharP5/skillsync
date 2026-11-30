@@ -4,6 +4,7 @@ import { lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import {
   addTarget,
   applyLinks,
@@ -17,15 +18,9 @@ import { rebuildRegistry } from '../src/core/registry.js';
 async function pendingUninstall(t, mode = 'symlink') {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-target-cleanup-'));
   t.after(() => rm(root, { recursive: true, force: true }));
-  const vaultPath = path.join(root, 'vault');
-  const targetPath = path.join(root, 'target');
-  const options = { vaultPath, deviceId: 'test-device' };
-  const source = path.join(vaultPath, 'skills', 'example');
-  await mkdir(source, { recursive: true });
-  await writeFile(path.join(source, 'SKILL.md'), '# Example\n');
-  await rebuildRegistry(vaultPath);
-  await addTarget({ ...options, name: 'codex', targetPath, mode });
-  await installSkill({ ...options, skillName: 'example', targets: ['codex'] });
+  const { targetPath, options } = await seedAssignedTarget(root, {
+    deviceId: 'test-device', mode, skills: { example: '# Example\n' },
+  });
   await applyLinks(options);
   await uninstallSkill({ ...options, skillName: 'example' });
   return { root, targetPath, options };
