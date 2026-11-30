@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir } from 'node:fs/promises';
+import { chmod, mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
 import { assertSafePathSegment, exists, hashDirectory, readJson, writePrivateJson } from './fs.js';
@@ -117,6 +117,14 @@ export async function gh(args, cwd, options = {}) {
 
 export async function isGitRepo(repoPath) {
   return exists(path.join(repoPath, '.git'));
+}
+
+export async function assertGitWorktreeRoot(repoPath) {
+  const { stdout } = await git(['rev-parse', '--show-toplevel'], repoPath);
+  const root = stdout.replace(/\n$/, '');
+  if (await realpath(repoPath) !== await realpath(root)) {
+    throw new Error(`Vault path must be the Git worktree root. Git uses ${root} for ${repoPath}. Choose the checkout root when rerunning setup or connect.`);
+  }
 }
 
 export async function ignoredGitPaths(repoPath) {
