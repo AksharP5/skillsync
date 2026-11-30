@@ -353,8 +353,9 @@ async function removeObsoletePacks(vaultPath, packs) {
     const page = await pathInfo(pagePath);
     // Group pages have no ownership marker, so preserve anything the user changed.
     if (page?.isFile()) {
-      const contents = await readFile(pagePath, 'utf8');
-      if (contents === packPage(pack) || contents === packPage(pack, true)) await unlink(pagePath);
+      const contents = await readFile(pagePath);
+      if (contents.equals(Buffer.from(packPage(pack)))
+        || contents.equals(Buffer.from(packPage(pack, true)))) await unlink(pagePath);
     }
     await unlink(manifestPath);
   }
