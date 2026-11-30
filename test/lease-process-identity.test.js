@@ -33,9 +33,14 @@ test('a worker cannot replace a live lease held by another worker in the same pr
     }
   `;
   const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), { workerData: root });
-  t.after(() => worker.terminate());
+  const exited = once(worker, 'exit');
+  let message;
+  worker.once('message', (result) => { message = result; });
 
-  const [message] = await once(worker, 'message');
+  // The worker delivers all messages before its final exit event.
+  const [exitCode] = await exited;
+  assert.equal(exitCode, 0, 'Lease worker exited unsuccessfully');
+  assert.equal(typeof message, 'string', 'Lease worker exited without a result');
   assert.match(message, /Another SkillSync apply is already running/);
 });
 
