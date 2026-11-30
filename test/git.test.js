@@ -21,7 +21,10 @@ import {
   selectGlobalInstructionsProfile,
 } from '../src/core/instructions.js';
 import { exists } from '../src/core/fs.js';
-import { commitAllIfChanged, git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, pullRebase, pushWithPullRebaseRetry, run } from '../src/core/git.js';
+import {
+  commandExists, commitAllIfChanged, git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths,
+  pullRebase, pushWithPullRebaseRetry, run,
+} from '../src/core/git.js';
 import { addSkillToVault, ensureVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 import { checkVault, checkVaultForPush } from '../src/core/check.js';
@@ -830,8 +833,8 @@ test('synced detected state cannot reset the local auto-adoption baseline', asyn
   assert.equal(registry.skills.existing, undefined);
 });
 
-for (const directory of ['devices', 'state']) {
-  test(`legacy instruction paths in ${directory}/ are pinned before pulling a changed report`, async (t) => {
+for (const directory of ['devices', 'state']) for (const callerHasClaude of [false, true]) {
+  test(`legacy instruction paths in ${directory}/ are pinned before pulling a changed report ${callerHasClaude ? 'with' : 'without'} Claude on the caller's PATH`, async (t) => {
     const root = await tempDir();
     t.after(() => rm(root, { recursive: true, force: true }));
     const remote = path.join(root, 'remote.git');
@@ -872,28 +875,46 @@ for (const directory of ['devices', 'state']) {
     await git(['add', historicalManifest], other);
     await git(['commit', '-m', 'change reported path'], other);
     await git(['push'], other);
-    // Sync links the profile into ~/.claude/CLAUDE.md when a claude CLI is on PATH, so hide it
-    // and keep any agent paths inside the test root.
     const bin = path.join(root, 'bin');
     await mkdir(bin);
     for (const command of ['git', 'sh']) {
       await symlink((await run('sh', ['-c', `command -v ${command}`])).stdout.trim(), path.join(bin, command));
     }
-    const { PATH, HOME } = process.env;
-    Object.assign(process.env, { PATH: bin, HOME: root });
+    const callerBin = path.join(root, 'caller-bin');
+    const callerHome = path.join(root, 'caller-home');
+    const callerInstructions = path.join(callerHome, '.claude', 'CLAUDE.md');
+    await mkdir(callerBin);
+    await mkdir(path.dirname(callerInstructions), { recursive: true });
+    // Matching contents would allow a Claude-enabled sync to replace the file with a profile link.
+    await writeFile(callerInstructions, '# Shared\n');
+    if (callerHasClaude) {
+      await writeFile(path.join(callerBin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    }
+    const originalEnv = { PATH: process.env.PATH, HOME: process.env.HOME };
+    try {
+      Object.assign(process.env, { PATH: [callerBin, bin].join(path.delimiter), HOME: callerHome });
+      assert.equal(await commandExists('claude'), callerHasClaude);
 
-    await syncVault({
-      vaultPath: victim,
-      deviceId,
-      pull: true,
-      pushChanges: false,
-    }).finally(() => Object.assign(process.env, { PATH, HOME }));
+      // Only Git and sh should be visible during the legacy-path sync.
+      Object.assign(process.env, { PATH: bin, HOME: root });
+      await syncVault({
+        vaultPath: victim,
+        deviceId,
+        pull: true,
+        pushChanges: false,
+      });
+    } finally {
+      Object.assign(process.env, originalEnv);
+    }
     const local = await loadLocalDevice(victim, deviceId);
 
     assert.deepEqual(local.instructions.agents.paths, [safe]);
     assert.equal((await lstat(safe)).isSymbolicLink(), true);
     assert.equal(await readFile(safe, 'utf8'), '# Shared\n');
     assert.equal(await exists(forged), false);
+    assert.equal(await exists(path.join(root, '.claude', 'CLAUDE.md')), false);
+    assert.equal((await lstat(callerInstructions)).isFile(), true);
+    assert.equal(await readFile(callerInstructions, 'utf8'), '# Shared\n');
   });
 }
 
