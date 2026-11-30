@@ -10,6 +10,7 @@ import { promisify } from 'node:util';
 import { addTarget, applyLinks, devicePath, installSkill, loadDevice, loadLocalDevice, setTargetAutoImport } from '../src/core/device.js';
 import { exists } from '../src/core/fs.js';
 import { git } from '../src/core/git.js';
+import { globalInstructionsVaultPath } from '../src/core/instructions.js';
 import { savePluginProfile } from '../src/core/plugins.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
@@ -350,8 +351,37 @@ test('an omitted plugin subcommand is equivalent to status for either alias and 
   assert.deepEqual(await snapshot(), before);
 });
 
-test('the TUI treats paths named like command options as literal paths', async (t) => {
-  const { home, vault, run } = await fixture(t);
+async function writePromptPreload(home, prompts) {
+  await writeFile(path.join(home, 'prompts.mjs'), prompts);
+  await writeFile(path.join(home, 'loader.mjs'), `export function resolve(id, context, next) {
+  return id === '@inquirer/prompts' ? {url:new URL('./prompts.mjs', import.meta.url).href,shortCircuit:true} : next(id, context);
+}`);
+  const preload = path.join(home, 'preload.mjs');
+  await writeFile(preload, `import {register} from 'node:module';
+register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
+  return preload;
+}
+
+async function runMenu({ home, run }, choices, inputs = [], confirmations = []) {
+  const preload = await writePromptPreload(home, `const choices = ${JSON.stringify(choices)};
+const inputs = ${JSON.stringify(inputs)};
+const confirmations = ${JSON.stringify(confirmations)};
+export async function select({ choices: offered }) {
+  const next = choices.shift();
+  if (!offered.some(({ value }) => value === next)) throw new Error('Unexpected menu choice: ' + next);
+  return next;
+}
+export async function input() { return inputs.shift(); }
+export async function confirm() { return confirmations.shift() ?? false; }
+`);
+  return run([], ['--import', preload]);
+}
+
+test('the TUI treats paths, target names and profile names as literal values', async (t) => {
+  const fixtureState = await fixture(t);
+  const { home, vault, snapshot } = fixtureState;
+  const remote = path.join(home, 'remote.git');
+  const reported = async () => JSON.parse((await git(['show', 'main:state/local.json'], remote)).stdout);
   const paths = ['-h', '--help', '--no-install', '--name'];
   for (const [i, name] of paths.entries()) {
     await mkdir(path.join(home, name));
@@ -360,31 +390,55 @@ test('the TUI treats paths named like command options as literal paths', async (
   await writeFile(path.join(home, '--from'), '# Alternate instructions\n');
   const choices = [...paths.map(() => 'add'), 'targets', 'add', 'settings', 'toggle-instructions', 'import',
     'settings', 'toggle-instructions', 'link', 'quit'];
-  const inputs = [...paths, 'extra', '--global', '-t', '--from', 'menu-profile', '--link'];
-  await writeFile(path.join(home, 'prompts.mjs'), `const choices = ${JSON.stringify(choices)};
-const inputs = ${JSON.stringify(inputs)};
-export async function select() { return choices.shift(); }
-export async function input() { return inputs.shift(); }
-export async function confirm() { return false; }
-`);
-  await writeFile(path.join(home, 'loader.mjs'), `export function resolve(id, context, next) {
-  return id === '@inquirer/prompts' ? {url:new URL('./prompts.mjs', import.meta.url).href,shortCircuit:true} : next(id, context);
-}`);
-  const preload = path.join(home, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
-  const { stdout } = await run([], ['--import', preload]);
+  const inputs = [...paths, '--help', '--global', '-t', '--from', '--from', '--link'];
+  const { stdout } = await runMenu(fixtureState, choices, inputs);
   for (const [i, name] of paths.entries()) {
     assert.equal(await readFile(path.join(vault, 'skills', `local-${i}`, 'SKILL.md'), 'utf8'),
       await readFile(path.join(home, name, 'SKILL.md'), 'utf8'));
   }
-  const device = await loadLocalDevice(vault, 'local');
+  let device = await loadLocalDevice(vault, 'local');
   const cwd = await realpath(home);
-  assert.equal(device.targets.extra.path, path.join(cwd, '--global'));
-  assert.equal(device.targets.extra.scan_path, path.join(cwd, '-t'));
-  assert.equal(device.instructions.agents.profile, 'menu-profile');
+  assert.equal(device.targets['--help'].path, path.join(cwd, '--global'));
+  assert.equal(device.targets['--help'].scan_path, path.join(cwd, '-t'));
+  assert.equal((await reported()).targets['--help'].auto_adopt, false);
+  assert.equal(device.instructions.agents.profile, '--from');
   assert.equal(await readFile(path.join(home, '--link'), 'utf8'), '# Alternate instructions\n');
   assert.doesNotMatch(stdout, /Usage:/);
+  const profile = globalInstructionsVaultPath(vault, '--path');
+  await writeFile(profile, '# Selected instructions\n');
+  const updated = await runMenu(fixtureState, [
+    'settings', 'toggle-instructions', 'use:--path', 'targets', 'target:--help', 'auto-adopt', 'quit',
+  ]);
+  assert.doesNotMatch(updated.stdout, /Usage:/);
+  device = await loadLocalDevice(vault, 'local');
+  assert.equal(device.targets['--help'].auto_import, true);
+  assert.equal((await reported()).targets['--help'].auto_adopt, true);
+  assert.equal(device.instructions.agents.applied_profile, '--path');
+  assert.equal(await realpath(path.join(home, '--link')), await realpath(profile));
+
+  const removed = await runMenu(fixtureState, [
+    'settings', 'toggle-instructions', 'fork', 'targets', 'target:--help', 'remove', 'quit',
+  ], ['-h'], [true]);
+  assert.doesNotMatch(removed.stdout, /Usage:/);
+  device = await loadLocalDevice(vault, 'local');
+  assert.equal(Object.hasOwn(device.targets, '--help'), false);
+  assert.equal(device.instructions.agents.applied_profile, '-h');
+  assert.equal(await realpath(path.join(home, '--link')), await realpath(globalInstructionsVaultPath(vault, '-h')));
+  const report = await reported();
+  assert.equal(Object.hasOwn(report.targets, '--help'), false);
+  assert.equal(report.instructions.agents.applied_profile, '-h');
+  assert.equal((await git(['show', 'main:globals/agents/-h.md'], remote)).stdout, '# Selected instructions\n');
+
+  const before = await snapshot();
+  for (const [choices, inputs, error] of [
+    [['targets', 'add'], ['', 'extra-target', ''], /Target name must be one non-empty path segment/],
+    [['targets', 'add'], ['../outside', 'extra-target', ''], /Target name must be one non-empty path segment/],
+    [['settings', 'toggle-instructions', 'import'], ['--from', ''], /Missing value for --name/],
+    [['settings', 'toggle-instructions', 'fork'], ['../outside'], /Instruction profile must be one non-empty path segment/],
+  ]) {
+    await assert.rejects(runMenu(fixtureState, choices, inputs), error);
+    assert.deepEqual(await snapshot(), before, JSON.stringify(inputs));
+  }
 });
 
 test('documented aliases, option order and dashed paths keep working', async (t) => {
