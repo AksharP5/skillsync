@@ -59,7 +59,7 @@ test('OpenCode import follows absolute XDG config paths and ignores invalid over
 test('repository shorthand expands to HTTPS and explicit Git transports keep their URLs', () => {
   for (const repository of ['team/skill', 'example-org/Demo_2.0']) {
     for (const input of [repository, `https://github.com/${repository}`, `git@github.com:${repository}.git`]) {
-      for (const ref of [undefined, 'main', 'release/v1.2']) {
+      for (const ref of [undefined, 'main', 'release/v1.2', 'bug#42']) {
         const source = ref ? `${input}#${ref}` : input;
         assert.equal(isRemoteSkillSource(source), true);
         assert.deepEqual(splitSourceRef(source), { source: input, ref });
@@ -68,8 +68,17 @@ test('repository shorthand expands to HTTPS and explicit Git transports keep the
         });
       }
     }
+    assert.deepEqual(cloneUrlForSource(`${repository}.git#fix#42`), {
+      cloneUrl: `https://github.com/${repository}.git`, ref: 'fix#42',
+    });
     assert.equal(isRemoteSkillSource(`./${repository}`), false);
   }
+});
+
+test('scp sources retain literal hashes in custom repository paths', () => {
+  assert.deepEqual(splitSourceRef('git@internal:repos/tools#v2.git#main'), {
+    source: 'git@internal:repos/tools#v2.git', ref: 'main',
+  });
 });
 
 test('discovers skill folders and respects root SKILL.md stopping behavior', async () => {
