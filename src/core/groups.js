@@ -1,7 +1,7 @@
 import { readFile, readdir, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { assertSafePathSegment, ensureDir, exists, pathInfo, readJson, writeJson } from './fs.js';
+import { assertSafePathSegment, ensureDir, pathInfo, readJson, writeJson } from './fs.js';
 import { loadRegistry } from './registry.js';
 
 const GROUPS_CONFIG_FILE = 'groups.json';
@@ -155,7 +155,7 @@ export async function generateGroups({ vaultPath, write = true } = {}) {
 
 export async function loadGroupsConfig(vaultPath) {
   const configPath = path.join(vaultPath, GROUPS_CONFIG_FILE);
-  if (!await exists(configPath)) return {};
+  if (!await pathInfo(configPath)) return {};
   try {
     const value = await readJson(configPath);
     const object = (candidate) => candidate !== null && typeof candidate === 'object' && !Array.isArray(candidate);
