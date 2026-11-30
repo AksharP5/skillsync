@@ -177,39 +177,63 @@ async function canonicalDestination(targetPath) {
   return parent ? path.join(parent, path.basename(destination)) : destination;
 }
 
-function asciiLowercaseBasename(filePath) {
-  return path.basename(filePath).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+function isAscii(name) {
+  return !/[^\x00-\x7F]/.test(name);
+}
+
+function possiblySameInstructionName(left, right) {
+  return !isAscii(left) || !isAscii(right) || left.toLowerCase() === right.toLowerCase();
+}
+
+async function hasUniqueEntryIdentity(directory, entries, identity) {
+  if (identity.ino <= 0n) return false;
+  let found = false;
+  for (const entry of entries) {
+    const info = await pathInfo(path.join(directory, entry), { bigint: true });
+    if (!info || info.dev !== identity.dev || info.ino !== identity.ino) continue;
+    if (found) return false;
+    found = true;
+  }
+  return found;
 }
 
 // Compare canonical parents without following the instruction links themselves.
 async function sameInstructionEntry(left, right) {
   if (left === right) return true;
   const directory = path.dirname(left);
-  const name = asciiLowercaseBasename(left);
-  if (directory !== path.dirname(right) || name !== asciiLowercaseBasename(right)) return false;
+  if (directory !== path.dirname(right)) return false;
+  const leftName = path.basename(left);
+  const rightName = path.basename(right);
+  const ascii = isAscii(leftName) && isAscii(rightName);
+  const lowercaseName = ascii ? leftName.toLowerCase() : null;
+  if (ascii && lowercaseName !== rightName.toLowerCase()) return false;
 
   const [first, second] = await Promise.all([left, right].map((file) => pathInfo(file, { bigint: true })));
   if (!first || !second || first.dev !== second.dev || first.ino !== second.ino) return false;
 
+  // The filesystem decides which non-ASCII names reach an entry.
+  if (!ascii && first.ino > 0n && first.nlink === 1n && second.nlink === 1n) return true;
+
   const entries = await readdir(directory);
   // Distinct directory entries can share an inode through hard links.
-  if (entries.includes(path.basename(left)) && entries.includes(path.basename(right))) return false;
-  const matches = entries.filter((entry) => asciiLowercaseBasename(entry) === name);
-  const observed = matches.length === 1
-    ? await pathInfo(path.join(directory, matches[0]), { bigint: true })
-    : null;
-  if (observed?.ino && observed.dev === first.dev && observed.ino === first.ino) return true;
+  if (entries.includes(leftName) && entries.includes(rightName)) return false;
+  const candidates = ascii
+    ? entries.filter((entry) => isAscii(entry) && entry.toLowerCase() === lowercaseName)
+    : entries;
+  if ((!ascii || candidates.length === 1) && await hasUniqueEntryIdentity(directory, candidates, first)) {
+    return true;
+  }
   throw new Error(`Cannot verify that these instruction paths reach the same entry: ${left} and ${right}`);
 }
 
 async function instructionPathsAt(paths, targetPath) {
   const destination = resolvedDestination(targetPath);
-  const name = asciiLowercaseBasename(destination);
+  const name = path.basename(destination);
   const matching = [];
   let canonical;
   for (const resolved of new Set(paths.map(resolvedDestination))) {
     if (resolved === destination) matching.push(resolved);
-    else if (asciiLowercaseBasename(resolved) === name) {
+    else if (possiblySameInstructionName(path.basename(resolved), name)) {
       canonical ??= await canonicalDestination(destination);
       if (await sameInstructionEntry(await canonicalDestination(resolved), canonical)) matching.push(resolved);
     }
@@ -282,8 +306,8 @@ export async function deviceHasClaude({
 }
 
 export async function unlinkableGlobalInstructionsPaths(paths) {
-  const name = asciiLowercaseBasename(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
-  if (!paths.some((targetPath) => asciiLowercaseBasename(resolvedDestination(targetPath)) === name)
+  const name = path.basename(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
+  if (!paths.some((targetPath) => possiblySameInstructionName(path.basename(resolvedDestination(targetPath)), name))
     || !await deviceHasClaude()) return paths;
   const managed = new Set(await instructionPathsAt(paths, DEFAULT_CLAUDE_INSTRUCTIONS_PATH));
   return managed.size ? paths.filter((targetPath) => !managed.has(resolvedDestination(targetPath))) : paths;
