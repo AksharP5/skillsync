@@ -44,6 +44,17 @@ test('failed backup attempts leave the last successful snapshot available', asyn
       await fs.writeFile(path.join(unfinished, 'manifest.json'), JSON.stringify({ state: 'in-progress' }));
     }
   }
+  // Damaged metadata can still contain a completed state left from a previous run.
+  for (const state of ['rolled-back', 'recovered']) {
+    for (const field of ['id', 'version', 'device_id', 'roots', 'entries']) {
+      const id = `20990201000000000-${state}-${field}`;
+      const directory = path.join(backups, id);
+      await fs.mkdir(directory);
+      const manifest = { id, version: 1, device_id: 'local', roots: [target], state, entries: [{ destination, type: 'missing' }] };
+      delete manifest[field];
+      await fs.writeFile(path.join(directory, 'manifest.json'), JSON.stringify(manifest));
+    }
+  }
   const corrupt = path.join(backups, '20000101000000000-damaged');
   await fs.mkdir(corrupt);
   await fs.writeFile(path.join(corrupt, 'manifest.json'), '{');
