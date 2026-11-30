@@ -326,6 +326,8 @@ skillsync add https://github.com/example-org/example-skill --skill example-skill
 
 Use `--name` to override the name of one selected remote skill. For repositories containing multiple skills, select one with `--skill` first. A root skill without a frontmatter name uses the repository name.
 
+Append `#branch` or `#tag` to select a Git ref. For example, `skillsync add team/tools#fix#42` imports the branch named `fix#42`.
+
 Use `--list` to preview the skills in a Git source without adding anything to your vault. Use `--no-install` to skip choosing an install destination as part of `add`.
 
 Install a vaulted skill on this device:
