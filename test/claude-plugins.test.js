@@ -4,6 +4,8 @@ import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'nod
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { saveConfig } from '../src/core/config.js';
+import { git, run } from '../src/core/git.js';
 import {
   assignPluginProfile,
   importablePluginSelectors,
@@ -266,6 +268,115 @@ test('installed plugins from local marketplaces are never reinstalled, and sourc
   assert.deepEqual(state.errors, [
     'Could not install other@dev-plugins; the dev-plugins marketplace on this device comes from a local folder, not acme/dev-plugins',
   ]);
+});
+
+test('Claude profile display and installs use only recorded portable marketplace sources', async (t) => {
+  const home = await tempDir(t);
+  const vaultPath = path.join(home, 'vault');
+  await git(['init', '--quiet', vaultPath], home);
+  await saveConfig({ repoPath: vaultPath, deviceId: 'vps' }, path.join(home, '.config', 'skillsync', 'config.json'));
+  const plugins = [
+    'notes@anthropic-plugin-directory', 'notes@hasOwnProperty', 'notes@local',
+    'notes@matching', 'notes@skills-dir', 'notes@toString',
+  ];
+  await savePluginProfile({
+    vaultPath, name: 'shared', agent: 'claude', plugins, marketplaces: { matching: 'acme/matching' },
+  });
+  await assignPluginProfile({ vaultPath, deviceId: 'vps', profile: 'shared', agent: 'claude' });
+  const claude = fakeClaude({
+    plugins: [],
+    marketplaces: [
+      { name: 'hasOwnProperty', source: 'github', repo: 'acme/own' },
+      { name: 'local', source: 'directory', path: path.join(home, 'local-marketplace') },
+      { name: 'matching', source: 'github', repo: 'acme/matching' },
+      { name: 'toString', source: 'github', repo: 'acme/string' },
+    ],
+  });
+
+  const { stdout } = await run(process.execPath, ['src/cli.js', 'plugins', 'show', 'shared', '--agent', 'claude'], {
+    env: { HOME: home },
+  });
+  const state = await syncPlugins({
+    vaultPath, deviceId: 'vps', agent: 'claude', claudeConfigDir: path.join(home, '.claude'), ...claude,
+  });
+
+  assert.deepEqual(stdout.trimEnd().split('\n'), [
+    'shared (6 plugins; auto-adopt off)',
+    '- notes@anthropic-plugin-directory',
+    '- notes@hasOwnProperty',
+    '- notes@local',
+    '- notes@matching (from acme/matching)',
+    '- notes@skills-dir',
+    '- notes@toString',
+  ]);
+  assert.deepEqual(changes(claude.calls), [
+    'plugin install notes@anthropic-plugin-directory --scope user --json',
+    'plugin install notes@hasOwnProperty --scope user --json',
+    'plugin install notes@matching --scope user --json',
+    'plugin install notes@toString --scope user --json',
+  ]);
+  assert.deepEqual(state.missing, ['notes@local', 'notes@skills-dir']);
+  assert.match(state.failed['notes@local'].reason, /configure a portable source for local in Claude Code/);
+  assert.match(state.failed['notes@skills-dir'].reason, /remove this plugin from the shared profile/);
+});
+
+test('Claude checkout metadata must be readable before syncing plugins', async (t) => {
+  const vaultPath = await tempDir(t);
+  const deviceId = 'vps';
+  const agent = 'claude';
+  const claudeConfigDir = path.join(vaultPath, '.claude');
+  const metadata = path.join(claudeConfigDir, 'plugins', 'known_marketplaces.json');
+  await mkdir(path.dirname(metadata), { recursive: true });
+  const plugins = ['notes@team', 'official@anthropic-plugin-directory'];
+  await savePluginProfile({
+    vaultPath, name: 'shared', agent, plugins: ['official@anthropic-plugin-directory'], autoAdopt: true,
+  });
+  await assignPluginProfile({ vaultPath, deviceId, profile: 'shared', agent });
+  const claude = fakeClaude({ plugins, marketplaces: [{ name: 'team', source: 'github', repo: 'acme/team' }] });
+  let now = Date.now();
+  const sync = async () => {
+    claude.calls.length = 0;
+    const state = await syncPlugins({ vaultPath, deviceId, agent, claudeConfigDir, ...claude });
+    await updatePlugins({ vaultPath, agent, targets: state.updateTargets, runCommand: claude.runCommand, now });
+    now += DAY;
+    return state;
+  };
+
+  assert.equal((await sync()).available, true);
+  const officialUpdate = 'plugin update official@anthropic-plugin-directory --scope user --json';
+  assert.deepEqual(changes(claude.calls), [
+    'plugin marketplace update team --json',
+    'plugin update notes@team --scope user --json',
+    officialUpdate,
+  ]);
+
+  const sparse = JSON.stringify({ team: { source: { source: 'github', repo: 'acme/team', sparsePaths: ['tools'] } } });
+  await writeFile(metadata, sparse);
+  assert.equal((await sync()).available, true);
+  assert.deepEqual(changes(claude.calls), [officialUpdate]);
+  const stateFile = pluginStatePath(vaultPath, deviceId, agent);
+  const report = await readFile(stateFile, 'utf8');
+  const assertInspectionFailure = async () => {
+    const state = await sync();
+    assert.equal(state.available, false);
+    assert.deepEqual(state.errors, ['Could not inspect Claude Code plugins on this device']);
+    assert.deepEqual(changes(claude.calls), []);
+    assert.equal(await readFile(stateFile, 'utf8'), report);
+  };
+  for (const invalid of ['{', 'null']) {
+    await writeFile(metadata, invalid);
+    await assertInspectionFailure();
+  }
+  await rm(metadata);
+  await mkdir(metadata);
+  await assertInspectionFailure();
+
+  await rm(metadata, { recursive: true });
+  await writeFile(metadata, sparse);
+  const repaired = await sync();
+  assert.equal(repaired.available, true);
+  assert.deepEqual(repaired.errors, []);
+  assert.deepEqual(changes(claude.calls), [officialUpdate]);
 });
 
 test('a failed install waits for a manual sync instead of repeating every daemon cycle', async (t) => {

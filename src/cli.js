@@ -1029,9 +1029,10 @@ async function pluginsCommand(rest = []) {
       loadRemovedPlugins(config.repoPath, name, agent),
     ]);
     const profile = effectivePluginProfile(storedProfile, { assignments, states, removed });
+    const marketplaceSources = new Map(Object.entries(profile.marketplaces || {}));
     console.log(`${profile.name} (${profile.plugins.length} plugins; auto-adopt ${profile.auto_adopt ? 'on' : 'off'})`);
     for (const selector of profile.plugins) {
-      const source = profile.marketplaces?.[selector.slice(selector.lastIndexOf('@') + 1)];
+      const source = marketplaceSources.get(selector.slice(selector.lastIndexOf('@') + 1));
       console.log(source ? `- ${selector} (from ${source})` : `- ${selector}`);
     }
     if (removed.length) console.log(`removed: ${removed.join(', ')}`);
