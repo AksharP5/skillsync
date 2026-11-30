@@ -8,6 +8,9 @@ import {
   addTarget,
   installSkill,
   loadDevice,
+  loadLocalDevice,
+  migrateLegacyLocalPathState,
+  saveDevice,
   sweepUnusedSkills,
 } from '../src/core/device.js';
 import { listUnusedGlobalInstructionProfiles } from '../src/core/instructions.js';
@@ -163,4 +166,34 @@ test('device loading retains optional defaults and legacy global assignments', a
   assert.equal(device.desired_generation, 0);
   assert.equal(device.applied_generation, 0);
   assert.deepEqual(device.detected, {});
+});
+
+test('instruction paths keep their list order across legacy migration and repeated saves', async (t) => {
+  const { vaultPath } = await tempVault(t);
+  const deviceId = 'legacy';
+  const first = '/first/AGENTS.md';
+  const second = '/second/AGENTS.md';
+  const missing = '/missing/AGENTS.md';
+  await writeFile(path.join(vaultPath, 'devices', `${deviceId}.json`), JSON.stringify({
+    version: 1,
+    display_name: 'Legacy workstation',
+    instructions: { version: 1, agents: { path: first, auto_paths: [missing, first, first], enabled: true } },
+  }));
+
+  await migrateLegacyLocalPathState({ vaultPath, deviceId });
+  const device = await loadLocalDevice(vaultPath, deviceId);
+  assert.deepEqual(device.instructions.agents.paths, [first]);
+  assert.deepEqual(device.instructions.agents.auto_paths, [first]);
+
+  device.instructions.agents.paths = [first, '', second, first, null];
+  device.instructions.agents.auto_paths = [second, missing, first, second];
+  await saveDevice(vaultPath, device);
+  const reloaded = await loadLocalDevice(vaultPath, deviceId);
+  assert.deepEqual(reloaded.instructions.agents.paths, [first, second]);
+  assert.deepEqual(reloaded.instructions.agents.auto_paths, [second, first]);
+  assert.equal(reloaded.instructions.agents.path, first);
+  assert.equal(reloaded.instructions.agents.applied_profile, 'shared');
+
+  await saveDevice(vaultPath, reloaded);
+  assert.deepEqual(await loadLocalDevice(vaultPath, deviceId), reloaded);
 });
