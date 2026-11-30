@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -102,9 +102,11 @@ export async function input() { throw Error('Unexpected input'); }
   return nextResolve(specifier, context);
 }`);
   const preload = path.join(root, 'preload.mjs');
+  // Match canonical matrix writes and Git lock paths that still use the configured vault.
+  const hooks = extraPreload?.({ root, vaultPath, canonicalVaultPath: await realpath(vaultPath) }) ?? '';
   await writeFile(preload, `import { register } from 'node:module';
 register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;
-${extraPreload?.({ root, vaultPath }) ?? ''}`);
+${hooks}`);
 
   const cli = (...args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], { env, timeout: 15000 });
   const edit = () => execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), 'matrix', '--edit'], { env, timeout: 15000 });
@@ -196,13 +198,14 @@ test('matrix accepts destination reordering when applying a staged removal', asy
 test('matrix isolates staged assignments from projection planning and another CLI writer', async (t) => {
   const { edit, root, git, remote } = await fixture(t, {
     workers: ['worker', 'worker-b'],
-    preload: ({ root, vaultPath }) => `
+    preload: ({ root, vaultPath, canonicalVaultPath }) => `
 import fs from 'node:fs/promises';
 import { execFile as callback } from 'node:child_process';
 import { promisify } from 'node:util';
 import { syncBuiltinESMExports } from 'node:module';
 const execFile = promisify(callback);
 const vault = ${JSON.stringify(vaultPath)};
+const firstDevice = ${JSON.stringify(path.join(canonicalVaultPath, 'devices', 'worker.json'))};
 const gitState = vault + '/.git/skillsync';
 const references = gitState + '/references/lock';
 const publication = gitState + '/matrix-publication/lock';
@@ -210,7 +213,7 @@ const originalRename = fs.rename;
 let checkedProjection = false;
 fs.rename = async (source, destination) => {
   await originalRename.call(fs, source, destination);
-  if (checkedProjection || destination !== vault + '/devices/worker.json') return;
+  if (checkedProjection || destination !== firstDevice) return;
   const first = JSON.parse(await fs.readFile(destination, 'utf8'));
   if (!first.installed.demo?.length) return;
   checkedProjection = true;
@@ -273,11 +276,11 @@ for (const { shape, manualEdit } of [
         await chmod(desired, 0o600);
         await rm(state);
       },
-      preload: ({ root, vaultPath }) => `
+      preload: ({ root, canonicalVaultPath }) => `
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
-const directory = ${JSON.stringify(path.join(vaultPath, 'devices'))};
+const directory = ${JSON.stringify(path.join(canonicalVaultPath, 'devices'))};
 const injected = ${JSON.stringify(path.join(root, 'write-denied'))};
 const original = fs.writeFile;
 fs.writeFile = async (file, ...args) => {
