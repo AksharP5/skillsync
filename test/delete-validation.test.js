@@ -258,6 +258,51 @@ test('deletion declines when approval adds a registry alias for the requested fo
   }
 });
 
+for (const [first, second] of [['café', 'cafe\u0301'], ['K', '\u212a']]) {
+  for (const preexisting of [true, false]) {
+    test(`sweep handles ${preexisting ? 'preexisting' : 'hook-introduced'} aliases for ${first}`, async (t) => {
+      const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-sweep-alias-'));
+      t.after(() => rm(vaultPath, { recursive: true, force: true }));
+      const skills = path.join(vaultPath, 'skills');
+      await mkdir(path.join(skills, first), { recursive: true });
+      await writeFile(path.join(skills, first, 'SKILL.md'), '# Keep these bytes\n');
+      const registry = await rebuildRegistry(vaultPath);
+      const [name] = Object.keys(registry.skills);
+      const alias = name === first ? second : first;
+      const canonicalPath = path.join(skills, name);
+      const aliasPath = path.join(skills, alias);
+      async function addAlias() {
+        registry.skills[alias] = { ...registry.skills[name], path: `skills/${alias}` };
+        await writeFile(path.join(vaultPath, 'registry.json'), JSON.stringify(registry));
+      }
+      if (preexisting) await addAlias();
+
+      // Model a volume where these lookup spellings identify the same listed entry.
+      const nativeLstat = fs.lstat;
+      const mocked = t.mock.method(fs, 'lstat', (file, ...args) =>
+        nativeLstat(file === aliasPath ? canonicalPath : file, ...args));
+      syncBuiltinESMExports();
+      const calls = [];
+      try {
+        assert.deepEqual(await listUnusedSkills(vaultPath), preexisting ? [name, alias].sort() : [name]);
+        assert.deepEqual(await sweepUnusedSkills({
+          vaultPath, requirePolicy: false,
+          async beforeDelete(skillName) {
+            calls.push(skillName);
+            await addAlias();
+          },
+        }), []);
+        assert.deepEqual(calls, preexisting ? [] : [name]);
+        assert.deepEqual(await loadRegistry(vaultPath), registry);
+        assert.equal(await readFile(path.join(canonicalPath, 'SKILL.md'), 'utf8'), '# Keep these bytes\n');
+      } finally {
+        mocked.mock.restore();
+        syncBuiltinESMExports();
+      }
+    });
+  }
+}
+
 test('deletion and cleanup preserve independently named Unicode twins across disk, assignments and registry', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-unicode-delete-'));
   t.after(() => rm(root, { recursive: true, force: true }));
