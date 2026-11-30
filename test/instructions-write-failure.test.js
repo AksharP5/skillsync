@@ -4,6 +4,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { assertPartialInstructionWriteFails } from '../test-support/instruction-write-failure.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
@@ -30,16 +31,8 @@ for (const action of ['import', 'fork']) {
     const operation = () => action === 'import'
       ? importGlobalInstructionsProfile({ ...options, profile: 'new-profile', sourcePath: source })
       : forkGlobalInstructionsProfile({ ...options, profile: 'new-profile' });
-    let injected = false;
-    await scopedMock(t, 'writeFile', async (originalWrite, file, data, ...args) => {
-      if (!injected && path.dirname(file) === path.dirname(destination)) {
-        injected = true;
-        await originalWrite(file, Buffer.from(data).subarray(0, 7), ...args);
-        throw Object.assign(new Error('Simulated full profile filesystem'), { code: 'ENOSPC' });
-      }
-      return originalWrite(file, data, ...args);
-    }, () => assert.rejects(operation, { code: 'ENOSPC' }));
-    assert.equal(injected, true);
+    const directory = path.dirname(destination);
+    await assertPartialInstructionWriteFails(t, (file) => path.dirname(file) === directory, operation);
     assert.equal(await readFile(source, 'utf8'), content);
     await assert.rejects(() => lstat(destination), { code: 'ENOENT' });
     assert.deepEqual(await readdir(path.dirname(destination)), action === 'fork' ? ['original.md'] : []);
@@ -89,16 +82,7 @@ for (const transition of ['disable', 'unlink', 'replace']) {
       return selectGlobalInstructionsProfile({ ...options, profile: 'next', targetPaths: [nextDestination] });
     };
     const entries = await readdir(directory);
-    let injected = false;
-    await scopedMock(t, 'writeFile', async (originalWrite, file, data, ...args) => {
-      if (!injected && path.dirname(file) === directory) {
-        injected = true;
-        await originalWrite(file, Buffer.from(data).subarray(0, 7), ...args);
-        throw Object.assign(new Error('Simulated full destination filesystem'), { code: 'ENOSPC' });
-      }
-      return originalWrite(file, data, ...args);
-    }, () => assert.rejects(operation, { code: 'ENOSPC' }));
-    assert.equal(injected, true);
+    await assertPartialInstructionWriteFails(t, (file) => path.dirname(file) === directory, operation);
     assert.equal((await lstat(destination)).isSymbolicLink(), true);
     assert.equal(await readFile(canonical, 'utf8'), content);
     assert.deepEqual(await readdir(directory), entries);

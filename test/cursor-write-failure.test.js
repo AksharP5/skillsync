@@ -9,7 +9,7 @@ import {
   globalInstructionsVaultPath,
   importGlobalInstructionsProfile,
 } from '../src/core/instructions.js';
-import { scopedMock } from '../test-support/scoped-fs-mock.js';
+import { assertPartialInstructionWriteFails } from '../test-support/instruction-write-failure.js';
 
 test('a failed Cursor refresh preserves the complete rule until retry succeeds', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-cursor-write-'));
@@ -33,17 +33,10 @@ test('a failed Cursor refresh preserves the complete rule until retry succeeds',
   await writeFile(canonical, content);
 
   const expected = `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`;
+  const matchesRuleWrite = async (file) => await realpath(path.dirname(file)) === generatedDirectory;
+  const apply = () => applyGlobalInstructions(options);
   for (const writeLimit of [0, 7, Buffer.byteLength(expected) - 1]) {
-    let injected = false;
-    await scopedMock(t, 'writeFile', async (originalWrite, file, data, ...args) => {
-      if (!injected && await realpath(path.dirname(file)) === generatedDirectory) {
-        injected = true;
-        await originalWrite(file, Buffer.from(data).subarray(0, writeLimit), ...args);
-        throw Object.assign(new Error('Simulated full Cursor filesystem'), { code: 'ENOSPC' });
-      }
-      return originalWrite(file, data, ...args);
-    }, () => assert.rejects(() => applyGlobalInstructions(options), { code: 'ENOSPC' }));
-    assert.equal(injected, true);
+    await assertPartialInstructionWriteFails(t, matchesRuleWrite, apply, writeLimit);
     assert.equal((await lstat(cursor)).isSymbolicLink(), true);
     assert.equal(await readlink(cursor), link);
     assert.deepEqual(await readFile(cursor), original);
@@ -52,7 +45,7 @@ test('a failed Cursor refresh preserves the complete rule until retry succeeds',
     assert.deepEqual(await readdir(generatedDirectory), entries);
   }
 
-  await applyGlobalInstructions(options);
+  await apply();
 
   assert.equal(await readFile(cursor, 'utf8'), expected);
   assert.equal(await readlink(cursor), link);
