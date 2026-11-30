@@ -89,3 +89,51 @@ test('rollback reports a corrupt latest backup before changing the live projecti
   await assert.rejects(rollbackLatestFilesystemBackup(options), new RegExp(`Could not read projection backup ${backupId}`));
   assert.equal(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8'), 'Second update\n');
 });
+
+test('a failed capture preserves live files and earlier rollback even when its cleanup fails', async (t) => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-capture-cleanup-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const target = path.join(root, 'target');
+  await fs.mkdir(target);
+  const files = ['a', 'b'].map((name) => path.join(target, name));
+  const options = {
+    vaultPath: path.join(root, 'vault'), deviceId: 'local', roots: [target],
+    operations: files.map((destination) => ({ type: 'remove', destination })),
+  };
+  for (const failedFile of files) {
+    for (const file of files) await fs.writeFile(file, 'before');
+    const previous = await applyFilesystemPlan(options);
+    for (const file of files) await fs.writeFile(file, 'edited');
+
+    const capture = new Error('Backup volume full');
+    const cleanup = new Error('Backup directory became read-only');
+    const backups = path.join(options.vaultPath, '.skillsync-local', 'transactions', 'backups', 'local');
+    const copyFile = fs.copyFile;
+    const remove = fs.rm;
+    const copyMock = t.mock.method(fs, 'copyFile', (source, ...args) => {
+      if (source === failedFile) throw capture;
+      return copyFile(source, ...args);
+    });
+    const removeMock = t.mock.method(fs, 'rm', (directory, ...args) => {
+      if (path.dirname(directory) === backups) throw cleanup;
+      return remove(directory, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(applyFilesystemPlan(options), (error) => {
+        assert.ok(error.message.includes(capture.message));
+        assert.ok(error.message.includes(cleanup.message));
+        assert.deepEqual(error.errors, [capture, cleanup]);
+        assert.equal(error.cause, capture);
+        return true;
+      });
+    } finally {
+      copyMock.mock.restore();
+      removeMock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    for (const file of files) assert.equal(await fs.readFile(file, 'utf8'), 'edited');
+    assert.equal((await rollbackLatestFilesystemBackup(options)).backupId, previous.backupId);
+    for (const file of files) assert.equal(await fs.readFile(file, 'utf8'), 'before');
+  }
+});

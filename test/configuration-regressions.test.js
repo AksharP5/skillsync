@@ -64,13 +64,13 @@ test('automatic cleanup requires a boolean policy opt-in', async (t) => {
   await mkdir(sourcePath);
   await writeFile(path.join(sourcePath, 'SKILL.md'), '# Demo');
   await addSkillToVault({ vaultPath, sourcePath });
-  await writeJson(path.join(vaultPath, 'vault.json'), {
-    version: 1,
-    policies: { delete_unassigned_skills: 'false' },
-  });
-
-  assert.deepEqual(await sweepUnusedSkills({ vaultPath }), []);
-  assert.equal(await readFile(path.join(vaultPath, 'skills', 'demo', 'SKILL.md'), 'utf8'), '# Demo');
+  for (const value of [undefined, null, false, 0, 1, 'false', 'true', [], {}, true]) {
+    await writeJson(path.join(vaultPath, 'vault.json'), { version: 1, policies: { delete_unassigned_skills: value } });
+    const skill = path.join(vaultPath, 'skills', 'demo', 'SKILL.md');
+    assert.deepEqual(await sweepUnusedSkills({ vaultPath }), value === true ? ['demo'] : []);
+    if (value === true) await assert.rejects(readFile(skill), { code: 'ENOENT' });
+    else assert.equal(await readFile(skill, 'utf8'), '# Demo');
+  }
 });
 
 test('a failed registry write restores assignments and removes the provisional legacy report', {
@@ -108,15 +108,24 @@ test('a failed registry write restores assignments and removes the provisional l
 
 test('the ungrouped category includes configured skills and skills without a category', async (t) => {
   const vaultPath = await fixture(t);
-  await saveRegistry(vaultPath, { skills: { configured: {}, uncategorized: {} } });
-  await writeJson(path.join(vaultPath, 'groups.json'), {
-    categories: { ungrouped: ['configured', 'configured'] },
-  });
-
-  await generateGroups({ vaultPath });
-
-  const page = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
-  assert.match(page, /Ungrouped \(2\)<\/summary>\n\n- \[configured\].*\n- \[uncategorized\]/);
+  const names = ['first', 'second', 'third'];
+  await saveRegistry(vaultPath, { skills: Object.fromEntries(names.map((name) => [name, {}])) });
+  const select = (bits) => names.filter((_, i) => bits & (1 << i));
+  for (let grouped = 0; grouped < 8; grouped++) {
+    for (let explicit = 0; explicit < 8; explicit++) {
+      const listed = select(explicit);
+      await writeJson(path.join(vaultPath, 'groups.json'), {
+        categories: { named: select(grouped), ungrouped: [...listed, ...listed] },
+      });
+      await generateGroups({ vaultPath });
+      const page = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+      const section = page.match(/<summary>Ungrouped \((\d+)\)<\/summary>([\s\S]*?)<\/details>/);
+      assert.ok(section);
+      const expected = select(explicit | ~grouped);
+      assert.equal(Number(section[1]), expected.length);
+      assert.deepEqual([...section[2].matchAll(/^- \[([^\]]+)\]/gm)].map((match) => match[1]), expected);
+    }
+  }
 });
 
 test('automatic Claude link changes roll back if local configuration cannot be saved', async (t) => {
@@ -160,14 +169,19 @@ test('automatic Claude link changes roll back if local configuration cannot be s
 });
 
 test('a long skill and device name fit the matrix table on a narrow terminal', () => {
-  const output = renderSkillDeviceMatrix({
-    skills: ['a-skill-with-a-name-longer-than-the-whole-terminal'],
-    devices: [{ device_id: 'a-device-with-a-long-name' }],
-    maxWidth: 40,
-  });
-  const rows = output.split('\n\n')[0].split('\n');
-  assert.ok(rows.every((row) => row.length <= 40), output);
-  assert.match(rows[0], /\| a-device-with-a…$/);
+  const devices = ['a-device-with-a-long-name', 'b-device-with-a-long-name', 'short'];
+  for (const maxWidth of [40, 41, 58, 60, 80, 120]) {
+    const output = renderSkillDeviceMatrix({
+      skills: ['a-skill-with-a-name-longer-than-the-whole-terminal', 'short'],
+      devices: devices.map((device_id) => ({ device_id })),
+      maxWidth,
+    });
+    const table = output.split('\n\n✓ assigned')[0];
+    assert.ok(table.split('\n').every((row) => row.length <= maxWidth), output);
+    for (const header of ['a-device-with-a…', 'b-device-with-a…', 'short']) {
+      assert.ok(table.split('\n').some((row) => row.startsWith('Skill') && row.includes(header)), output);
+    }
+  }
 });
 
 test('a skill whose name matches an inherited object method can be installed and removed', async (t) => {

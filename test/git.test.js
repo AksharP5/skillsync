@@ -561,8 +561,9 @@ test('sync merges registry conflicts from skills added on two devices at once', 
   assert.equal(registry.skills.alpha.updated_at, alphaUpdated);
 });
 
-test('sync aborts a rebase it cannot resolve and leaves the branch usable', async () => {
+test('an unresolved rebase preserves the primary failure and supports recovery after a blocked abort', async (t) => {
   const root = await tempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
   const remote = path.join(root, 'remote.git');
   const local = path.join(root, 'local');
   const other = path.join(root, 'other');
@@ -592,11 +593,32 @@ test('sync aborts a rebase it cannot resolve and leaves the branch usable', asyn
   await git(['merge-base', '--is-ancestor', localHead.trim(), 'HEAD'], local);
   const beforePull = (await git(['rev-parse', 'HEAD'], local)).stdout;
   await writeFile(path.join(local, 'notes.txt'), 'uncommitted notes\n');
-  for (const resolveConflicts of [
-    () => false,
-    () => { throw new Error('cannot rebuild registry'); },
-  ]) {
-    await assert.rejects(pullRebase(local, { resolveConflicts }), /skills\/demo|cannot rebuild registry/);
+  const indexLock = path.join(local, '.git', 'index.lock');
+  const resolverFailure = new Error('cannot rebuild registry');
+  for (const [resolution, lockIndex] of [['decline', false], ['throw', false], ['throw', true], ['stage', true]]) {
+    const resolveConflicts = async () => {
+      if (lockIndex) await writeFile(indexLock, 'held by another Git operation', { flag: 'wx' });
+      if (resolution === 'throw') throw resolverFailure;
+      return resolution === 'stage';
+    };
+    await assert.rejects(pullRebase(local, { resolveConflicts }), (error) => {
+      if (lockIndex) assert.ok(error instanceof AggregateError);
+      const primary = lockIndex ? error.errors[0] : error;
+      if (resolution === 'throw') assert.equal(primary, resolverFailure);
+      if (resolution === 'decline') assert.match(primary.message, /skills\/demo/);
+      if (resolution === 'stage') assert.match(primary.message, /git add .*failed/);
+      if (lockIndex) {
+        assert.match(error.errors[1].message, /git rebase --abort failed/);
+        assert.ok(error.message.includes(primary.message));
+        assert.ok(error.message.includes(error.errors[1].message));
+      }
+      return true;
+    });
+    if (lockIndex) {
+      await assert.rejects(pullRebase(local), /rebase is already in progress/);
+      await unlink(indexLock);
+      await git(['rebase', '--abort'], local);
+    }
     assert.equal((await git(['symbolic-ref', '--short', 'HEAD'], local)).stdout.trim(), 'main');
     assert.equal((await git(['rev-parse', 'HEAD'], local)).stdout, beforePull);
     assert.equal((await git(['ls-files', '--unmerged'], local)).stdout, '');

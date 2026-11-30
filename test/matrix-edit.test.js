@@ -12,7 +12,7 @@ import { rebuildRegistry } from '../src/core/registry.js';
 
 const execFileAsync = promisify(execFile);
 
-async function fixture(t, { initialTargets = [], staged = { demo: ['codex'] }, upstream }) {
+async function fixture(t, { initialTargets = [], staged = { demo: ['codex'] }, upstream, prompts }) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-matrix-edit-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const vaultPath = path.join(root, 'vault');
@@ -54,7 +54,7 @@ async function fixture(t, { initialTargets = [], staged = { demo: ['codex'] }, u
   const configDir = path.join(root, '.config', 'skillsync');
   await mkdir(configDir, { recursive: true });
   await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId: 'controller' }));
-  await writeFile(path.join(root, 'prompts.mjs'), `import assert from 'node:assert/strict';
+  await writeFile(path.join(root, 'prompts.mjs'), prompts ?? `import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { setSkillTargets } from ${JSON.stringify(pathToFileURL(path.resolve('src/core/device.js')).href)};
 import { git } from ${JSON.stringify(pathToFileURL(path.resolve('src/core/git.js')).href)};
@@ -95,14 +95,35 @@ export async function input() { throw Error('Unexpected input'); }
   await writeFile(preload, `import { register } from 'node:module';
 register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
 
-  const edit = () => execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), 'matrix', '--edit'], { env, timeout: 15000 });
+  const run = (...args) => execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), ...args], { env, timeout: 15000 });
   const manifests = async () => ({
     local: JSON.parse(await readFile(path.join(vaultPath, 'devices', 'worker.json'), 'utf8')),
     upstream: JSON.parse(await readFile(path.join(other, 'devices', 'worker.json'), 'utf8')),
     published: JSON.parse((await git(['show', 'main:devices/worker.json'], remote)).stdout),
   });
-  return { edit, manifests };
+  return { edit: () => run('matrix', '--edit'), manifests, run, vaultPath };
 }
+
+test('the Devices menu opens each selected device, including one named back, and Back returns to the main menu', async (t) => {
+  const prompts = `import assert from 'node:assert/strict';
+const steps = [
+  ['SkillSync', /^Devices$/], ['Devices', /[(]back[)]/], ['back —', /^Back$/],
+  ['SkillSync', /^Devices$/], ['Devices', /^Back$/],
+  ['SkillSync', /^Devices$/], ['Devices', /[(]worker[)]/], ['worker —', /^Back$/],
+  ['SkillSync', /^Quit$/],
+];
+export async function select({ message, choices }) {
+  const [screen, label] = steps.shift();
+  assert.ok(message.startsWith(screen), 'Expected ' + screen + ', saw ' + message);
+  return choices.find((choice) => label.test(choice.name)).value;
+}
+process.on('beforeExit', () => assert.equal(steps.length, 0));
+`;
+  const { run, vaultPath } = await fixture(t, { prompts });
+  await saveDevice(vaultPath, newDevice('back'));
+
+  await run('ui');
+});
 
 for (const { name, initialTargets, staged, upstreamTargets } of [
   { name: 'install', initialTargets: [], staged: { demo: ['codex'] }, upstreamTargets: ['claude'] },

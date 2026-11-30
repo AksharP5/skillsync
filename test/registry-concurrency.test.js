@@ -6,7 +6,11 @@ import fs, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { addSkillToVault, ensureVault, loadRegistry, loadVaultConfig, rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
+import { checkVault } from '../src/core/check.js';
+import {
+  addSkillToVault, deleteSkillFromVault, ensureVault, loadRegistry, loadVaultConfig,
+  rebuildRegistry, refreshChangedRegistryEntries, setVaultPolicy,
+} from '../src/core/registry.js';
 
 test('concurrent imports publish exactly the successful skills and allow the rest to retry', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-concurrent-add-'));
@@ -36,6 +40,50 @@ test('concurrent imports publish exactly the successful skills and allow the res
     assert.deepEqual(Object.keys(saved.skills).sort(), names);
     assert.deepEqual(await rebuildRegistry(vaultPath), saved);
     for (const name of names) assert.equal(await readFile(path.join(vaultPath, 'skills', name, 'SKILL.md'), 'utf8'), name);
+  }
+});
+
+test('refresh cannot undo an import or deletion completed while it was hashing a changed skill', async (t) => {
+  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-refresh-race-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sourcePath = path.join(root, 'source');
+  await mkdir(sourcePath);
+  await writeFile(path.join(sourcePath, 'SKILL.md'), '# Example\n');
+  for (const operation of ['import', 'delete']) {
+    const vaultPath = path.join(root, operation);
+    await addSkillToVault({ vaultPath, sourcePath, name: 'first' });
+    const changed = path.join(vaultPath, 'skills', 'first', 'z.txt');
+    await writeFile(changed, 'updated content');
+    const writer = () => operation === 'import'
+      ? addSkillToVault({ vaultPath, sourcePath, name: 'second' })
+      : deleteSkillFromVault({ vaultPath, skillName: 'first' });
+    const read = fs.readFile;
+    let competed = false;
+    let retry = false;
+    const mock = t.mock.method(fs, 'readFile', async (file, ...args) => {
+      const bytes = await read(file, ...args);
+      if (!competed && file === changed) {
+        competed = true;
+        await writer().catch((error) => {
+          if (error.code !== 'SKILLSYNC_LEASE_BUSY') throw error;
+          retry = true;
+        });
+      }
+      return bytes;
+    });
+    syncBuiltinESMExports();
+    try {
+      await refreshChangedRegistryEntries(vaultPath);
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.ok(competed);
+    if (retry) await writer();
+    const expected = operation === 'import' ? ['first', 'second'] : [];
+    assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills).sort(), expected);
+    assert.deepEqual((await readdir(path.join(vaultPath, 'skills'))).sort(), expected);
+    await checkVault(vaultPath);
   }
 });
 

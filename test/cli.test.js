@@ -800,38 +800,44 @@ test('check validates the vault without rewriting a stale registry', async (t) =
   assert.equal(await readFile(path.join(vault, 'registry.json'), 'utf8'), registryBefore);
 });
 
-test('check does not initialize private device state', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
-  const deviceId = 'test-device';
+for (const localState of ['available', 'absent', 'invalid']) {
+  test(`check, scan and sync preview leave ${localState} private state untouched`, async (t) => {
+    const home = await tempDir(t);
+    const vault = path.join(home, 'vault');
+    const target = path.join(home, 'agent');
+    const deviceId = 'test-device';
+    const options = { vaultPath: vault, deviceId };
+    await writeConfig(home, vault, deviceId);
+    await makeSkill(path.join(vault, 'skills'), 'wanted');
+    await rebuildRegistry(vault);
+    await addTarget({ ...options, name: 'agent', targetPath: target, autoImport: false });
+    await installSkill({ ...options, skillName: 'wanted', targets: ['agent'] });
+    await makeSkill(target, 'standalone', '# Preserve me\n');
+    await git(['add', '-A'], vault);
+    await git(['commit', '-m', 'assigned skill awaiting sync'], vault);
 
-  await writeConfig(home, vault, deviceId);
-  await rebuildRegistry(vault);
-  const privateState = await gitPrivatePath(vault, 'local', 'devices', `${deviceId}.json`);
-  assert.equal(await exists(privateState), false);
+    const privatePath = await gitPrivatePath(vault, 'local', 'devices', deviceId + '.json');
+    if (localState === 'absent') await unlink(privatePath);
+    if (localState === 'invalid') await writeFile(privatePath, 'invalid json');
+    const readPrivate = async () => (await exists(privatePath)) ? readFile(privatePath, 'utf8') : null;
+    const before = await readPrivate();
+    const head = await git(['rev-parse', 'HEAD'], vault);
+    for (const args of [['check'], ['scan', '--json'], ['sync', '--dry-run']]) {
+      const command = runCli(home, args);
+      if (args[0] === 'check') assert.match((await command).stdout, /Vault check passed/);
+      else if (localState === 'absent') await assert.rejects(command, /Local paths for test-device are not initialized/);
+      else if (localState === 'invalid') await assert.rejects(command, { code: 1 });
+      else if (args[0] === 'scan') assert.deepEqual(JSON.parse((await command).stdout).skills.map((entry) => entry.name), ['standalone']);
+      else assert.match((await command).stdout, /create symlink: .*wanted/);
 
-  await runCli(home, ['check']);
-
-  assert.equal(await exists(privateState), false);
-});
-
-test('scan and dry-run do not migrate missing local state', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
-  const deviceId = 'test-device';
-
-  await writeConfig(home, vault, deviceId);
-  await rebuildRegistry(vault);
-  const privateState = await gitPrivatePath(vault, 'local', 'devices', `${deviceId}.json`);
-
-  for (const args of [['scan'], ['sync', '--dry-run']]) {
-    await assert.rejects(
-      () => runCli(home, args),
-      /Local paths for test-device are not initialized/,
-    );
-    assert.equal(await exists(privateState), false);
-  }
-});
+      assert.deepEqual(await git(['rev-parse', 'HEAD'], vault), head);
+      assert.equal((await git(['status', '--porcelain'], vault)).stdout, '');
+      assert.equal(await readPrivate(), before);
+      assert.equal(await exists(path.join(target, 'wanted')), false);
+      assert.equal(await readFile(path.join(target, 'standalone', 'SKILL.md'), 'utf8'), '# Preserve me\n');
+    }
+  });
+}
 
 test('matrix shows cross-device assignments and device auto-adoption can be disabled', async (t) => {
   const home = await tempDir(t);

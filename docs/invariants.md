@@ -50,6 +50,10 @@ For one selector under a valid profile, membership requires that the selector ha
 
 The initial set contains the stored selectors. By induction over assignments and their installed entries, each eligible entry adds precisely its selector. All other entries leave the set unchanged. The final removal loop subtracts exactly its input set. Normalization sorts and deduplicates without changing membership. This proves the rule for any finite inventory under the provider's portability rules. Marketplace source selection and the behavior of external provider CLIs fall outside that argument. [Profile membership and provider integration tests](../test/plugins.test.js)
 
+## Supported Node versions
+
+SkillSync and its locked prompt dependency declare their Node versions as alternatives separated by `||`. For any Node version, membership means at least one alternative accepts that version. Reordering alternatives preserves that result. Comparing the sorted alternatives in the manifest and lockfile therefore establishes that the three declarations accept the same versions under the same semver rules. Runtime behavior has separate evidence at four Node versions on two operating systems. [Package declarations](../test/cli-startup.test.js) · [CI matrix](../.github/workflows/ci.yml)
+
 ## Git recovery
 
 A rebase started by sync must leave the user on the original branch if conflict resolution fails and Git can abort. The previous implementation aborted when the resolver declined a conflict but left HEAD detached when it threw. Both cases now use Git's abort operation. The test verifies the exact branch, commit, index, conflicted file and unrelated autostashed local edit in an actual checkout. A separate test starts a rebase outside SkillSync and checks that sync preserves its staged resolution. [Sync-started rebase](../test/git.test.js) · [User-started rebase](../test/provider-regressions.test.js)

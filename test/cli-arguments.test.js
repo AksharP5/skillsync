@@ -219,12 +219,24 @@ test('failures that depend on vault state commit and push nothing', async (t) =>
   assert.match((await git(['status', '--porcelain'], vault)).stdout, /skills\/demo\/SKILL\.md/);
 });
 
-test('add rejects an unknown target before copying a skill into the vault', async (t) => {
+test('add and empty-pack install validate the entire target selection before changing the vault', async (t) => {
   const { vault, run, snapshot } = await fixture(t);
+  await writeFile(path.join(vault, 'packs', 'empty.json'), JSON.stringify({ name: 'empty', skills: [] }));
   const before = await snapshot();
-  await assert.rejects(run(['add', 'new-source', '--target', 'missing']), /Unknown target on this device: missing/);
-  assert.deepEqual(await snapshot(), before);
-  assert.equal(await exists(path.join(vault, 'skills', 'new-source')), false);
+  for (const command of [['add', 'new-source'], ['pack', 'install', 'empty']]) {
+    for (const selection of [
+      ['--target', 'missing'], ['--target', 'codex,missing'],
+      ['-t', 'missing', '--target', 'codex'], ['--global', '--target', 'missing'],
+    ]) {
+      await assert.rejects(run([...command, ...selection]), /Unknown target on this device: missing/);
+      assert.deepEqual(await snapshot(), before);
+      assert.equal(await exists(path.join(vault, 'skills', 'new-source')), false);
+    }
+  }
+  for (const selection of [[], ['--target', 'codex'], ['--global']]) {
+    assert.match((await run(['pack', 'install', 'empty', ...selection])).stdout, /Pack empty has no skills/);
+    assert.deepEqual(await snapshot(), before);
+  }
 });
 
 test('invalid remote and plugin edits leave newly detected local skills alone', async (t) => {
@@ -246,15 +258,6 @@ test('invalid remote and plugin edits leave newly detected local skills alone', 
   assert.deepEqual(await snapshot(), before);
   assert.equal(await exists(path.join(vault, 'skills', 'new')), false);
   assert.equal(await readFile(path.join(folder, 'SKILL.md'), 'utf8'), '# New local skill\n');
-});
-
-test('installing an empty pack validates explicit targets and leaves pending edits alone', async (t) => {
-  const { vault, run, snapshot } = await fixture(t);
-  await writeFile(path.join(vault, 'packs', 'empty.json'), JSON.stringify({ name: 'empty', skills: [] }));
-  const before = await snapshot();
-  await assert.rejects(run(['pack', 'install', 'empty', '--target', 'missing']), /Unknown target on this device: missing/);
-  assert.match((await run(['pack', 'install', 'empty'])).stdout, /Pack empty has no skills/);
-  assert.deepEqual(await snapshot(), before);
 });
 
 test('instruction assignments reject local path options for remote devices', async (t) => {

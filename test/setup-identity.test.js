@@ -83,19 +83,25 @@ esac
   return { root, vaultPath, targetPath, deviceId, configPath, cli, git, remote };
 }
 
-test('setup retries publishing an initialized vault even when the checkout is clean', async (t) => {
-  const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote: true });
-  const args = ['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'];
+test('setup republishes a clean checkout after the initial push fails', async (t) => {
+  for (const emptyRemote of [false, true]) for (const pushDefault of ['current', 'simple']) {
+    const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote });
+    if (!emptyRemote) await git(['branch', '--unset-upstream'], vaultPath);
+    await git(['config', 'push.default', pushDefault], vaultPath);
+    const args = ['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'];
+    const refs = () => git(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], remote);
+    const before = (await refs()).stdout;
 
-  await assert.rejects(cli(args, { SKILLSYNC_TEST_FAIL_PUSH: '1' }), /test push unavailable/);
-  assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
-  await assert.rejects(git(['rev-parse', '--verify', 'refs/heads/main'], remote));
+    await assert.rejects(cli(args, { SKILLSYNC_TEST_FAIL_PUSH: '1' }), /test push unavailable/);
+    assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
+    assert.equal((await refs()).stdout, before);
+    await assert.rejects(git(['rev-parse', '--verify', '@{u}'], vaultPath));
 
-  await git(['config', 'push.default', 'current'], vaultPath);
-  assert.match((await cli(args)).stdout, /SkillSync setup complete/);
-  const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
-  assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout, localHead);
-  assert.equal((await git(['rev-parse', '@{u}'], vaultPath)).stdout, localHead);
+    assert.match((await cli(args)).stdout, /SkillSync setup complete/);
+    const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+    assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout, localHead);
+    assert.equal((await git(['rev-parse', '@{u}'], vaultPath)).stdout, localHead);
+  }
 });
 
 for (const command of ['setup', 'connect']) {
