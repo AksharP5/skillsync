@@ -7,8 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, loadLocalDevice, scanTargets } from '../src/core/device.js';
-import { git } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
 const execFileAsync = promisify(execFile);
@@ -22,8 +22,7 @@ async function fixture(t, confirmed) {
   const remote = path.join(root, 'remote.git');
   const targetPath = path.join(root, 'target');
   const options = { vaultPath, deviceId: 'local' };
-  await git(['init', '--bare', '-b', 'main', remote]);
-  await git(['init', '-b', 'main', vaultPath]);
+  await initGitVault(vaultPath, remote);
   for (const [directory, body] of [
     [path.join(vaultPath, 'skills', 'existing'), '# Existing vault skill\n'],
     [path.join(vaultPath, 'skills', 'new-skill'), '# New vault skill\n'],
@@ -35,10 +34,7 @@ async function fixture(t, confirmed) {
   await rebuildRegistry(vaultPath);
   await addTarget({ ...options, name: 'codex', targetPath, autoImport: false });
   await scanTargets(options);
-  await git(['add', '-A'], vaultPath);
-  await git(['commit', '-m', 'seed fixture'], vaultPath);
-  await git(['remote', 'add', 'origin', remote], vaultPath);
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
+  await publishGitVault(vaultPath, remote, 'seed fixture');
 
   const configDir = path.join(home, '.config', 'skillsync');
   await mkdir(configDir, { recursive: true });

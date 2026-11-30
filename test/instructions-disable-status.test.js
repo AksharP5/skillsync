@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { initializeLocalPathState, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { applyGlobalInstructions, importGlobalInstructionsProfile } from '../src/core/instructions.js';
@@ -24,8 +25,8 @@ async function fixture(t, deviceId = 'controller') {
     HOME: root,
     XDG_CONFIG_HOME: path.join(root, '.config'),
   };
-  await git(['init', '--bare', '-b', 'main', remote], undefined, { env });
-  await git(['init', '-b', 'main', vaultPath], undefined, { env });
+  const fixtureGit = (args, cwd) => git(args, cwd, { env });
+  await initGitVault(vaultPath, remote, fixtureGit);
   await mkdir(path.dirname(destination), { recursive: true });
   await writeFile(destination, '# Laptop instructions\n');
   await importGlobalInstructionsProfile({
@@ -35,10 +36,7 @@ async function fixture(t, deviceId = 'controller') {
   const configDir = path.join(root, '.config', 'skillsync');
   await mkdir(configDir, { recursive: true });
   await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId }));
-  await git(['add', '-A'], vaultPath, { env });
-  await git(['commit', '-m', 'seed instructions'], vaultPath, { env });
-  await git(['remote', 'add', 'origin', remote], vaultPath, { env });
-  await git(['push', '-u', 'origin', 'main'], vaultPath, { env });
+  await publishGitVault(vaultPath, remote, 'seed instructions', fixtureGit);
   const cli = (args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), 'instructions', ...args], { env, timeout: 15000 });
   return { vaultPath, destination, cli };
 }

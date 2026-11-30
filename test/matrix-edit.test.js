@@ -8,6 +8,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, newDevice, saveDevice, setSkillTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
@@ -25,8 +26,7 @@ async function fixture(t, { initialTargets = [], staged = { demo: ['codex'] }, u
     XDG_CONFIG_HOME: path.join(root, '.config'),
   };
   const git = (args, cwd) => execFileAsync('git', args, { cwd, env });
-  await git(['init', '--bare', '-b', 'main', remote]);
-  await git(['init', '-b', 'main', vaultPath]);
+  await initGitVault(vaultPath, remote, git);
   for (const name of ['demo', 'another']) {
     const directory = path.join(vaultPath, 'skills', name);
     await mkdir(directory, { recursive: true });
@@ -40,10 +40,7 @@ async function fixture(t, { initialTargets = [], staged = { demo: ['codex'] }, u
   if (initialTargets.length) {
     await setSkillTargets({ vaultPath, deviceId: 'worker', skillName: 'demo', targets: initialTargets });
   }
-  await git(['add', '-A'], vaultPath);
-  await git(['commit', '-m', 'seed fixture'], vaultPath);
-  await git(['remote', 'add', 'origin', remote], vaultPath);
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
+  await publishGitVault(vaultPath, remote, 'seed fixture', git);
   await git(['clone', remote, other]);
 
   const configDir = path.join(root, '.config', 'skillsync');

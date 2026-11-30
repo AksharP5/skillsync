@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
@@ -32,8 +33,7 @@ test('repeated targeted adds preserve the registry and Git heads while real chan
   });
   await mkdir(source);
   await writeFile(path.join(source, 'SKILL.md'), '# Original\n');
-  await runGit(['init', '--bare', '-b', 'main', remote]);
-  await runGit(['init', '-b', 'main', vault]);
+  await initGitVault(vault, remote, runGit);
   await ensureVault(vault);
   for (const name of ['codex', 'claude']) {
     await addTarget({
@@ -41,10 +41,7 @@ test('repeated targeted adds preserve the registry and Git heads while real chan
       targetPath: path.join(root, name), autoImport: false,
     });
   }
-  await runGit(['add', '-A'], vault);
-  await runGit(['commit', '-m', 'configured targets'], vault);
-  await runGit(['remote', 'add', 'origin', remote], vault);
-  await runGit(['push', '-u', 'origin', 'main'], vault);
+  await publishGitVault(vault, remote, 'configured targets', runGit);
   await saveConfig({ version: 1, repoPath: vault, deviceId: 'local' }, path.join(root, '.config', 'skillsync', 'config.json'));
   const args = ['add', source, '--target', 'codex'];
   await cli(args);

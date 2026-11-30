@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { publishGitVault } from '../test-support/git-vault.js';
 import {
   addTarget,
   applyLinks,
@@ -57,10 +58,7 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   await installSkill({ ...options, skillName: 'demo', targets: ['codex'] });
   if (pendingConflict) await assert.rejects(applyLinks(options), /Refusing to overwrite unmanaged target path/);
   else await applyLinks(options);
-  await git(['add', '-A'], vaultPath);
-  await git(['commit', '-m', 'seed fixture'], vaultPath);
-  await git(['remote', 'add', 'origin', remote], vaultPath);
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
+  await publishGitVault(vaultPath, remote, 'seed fixture');
 
   const configDir = path.join(home, '.config', 'skillsync');
   await mkdir(configDir, { recursive: true });

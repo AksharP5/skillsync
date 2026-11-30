@@ -7,8 +7,8 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symli
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { loadLocalDevice } from '../src/core/device.js';
-import { git } from '../src/core/git.js';
 
 const execFileAsync = promisify(execFile);
 const content = '# Shared instructions\n';
@@ -26,13 +26,9 @@ async function fixture(t, { installed = true, manual = false, claudeOnly = false
     await mkdir(path.dirname(claude), { recursive: true });
     await symlink(codex, claude);
   }
-  await git(['init', '--bare', '--initial-branch=main', remote]);
-  await git(['init', '--initial-branch=main', vault]);
+  await initGitVault(vault, remote);
   await writeFile(path.join(vault, 'README.md'), '# Test vault\n');
-  await git(['add', '.'], vault);
-  await git(['commit', '-m', 'initial vault'], vault);
-  await git(['remote', 'add', 'origin', remote], vault);
-  await git(['push', '-u', 'origin', 'main'], vault);
+  await publishGitVault(vault, remote, 'initial vault');
   const configHome = path.join(home, '.config');
   await mkdir(path.join(configHome, 'skillsync'), { recursive: true });
   await writeFile(path.join(configHome, 'skillsync', 'config.json'), JSON.stringify({

@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, applyLinks, devicePath, installSkill, loadDevice, loadLocalDevice, setTargetAutoImport } from '../src/core/device.js';
 import { exists } from '../src/core/fs.js';
 import { git } from '../src/core/git.js';
@@ -36,8 +37,7 @@ if [ "$1 $2" = "plugin list" ]; then echo '{"installed":[{"pluginId":"demo@test"
 exit 1
 `, { mode: 0o755 });
 
-  await git(['init', '--bare', '-b', 'main', remote]);
-  await git(['init', '-b', 'main', vault]);
+  await initGitVault(vault, remote);
   await mkdir(path.join(vault, 'skills', 'demo'), { recursive: true });
   await writeFile(path.join(vault, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
   await rebuildRegistry(vault);
@@ -49,10 +49,7 @@ exit 1
   await savePluginProfile({ vaultPath: vault, name: 'shared', plugins: ['demo@test'] });
   await mkdir(path.join(vault, 'packs'));
   await writeFile(path.join(vault, 'packs', 'demo.json'), JSON.stringify({ name: 'demo', skills: ['demo'] }));
-  await git(['add', '-A'], vault);
-  await git(['commit', '-m', 'seed'], vault);
-  await git(['remote', 'add', 'origin', remote], vault);
-  await git(['push', '-u', 'origin', 'main'], vault);
+  await publishGitVault(vault, remote, 'seed');
   await mkdir(path.join(home, '.config', 'skillsync'), { recursive: true });
   await writeFile(path.join(home, '.config', 'skillsync', 'config.json'), JSON.stringify({ version: 1, repoPath: vault, deviceId: 'local' }));
   await mkdir(path.dirname(instructions), { recursive: true });

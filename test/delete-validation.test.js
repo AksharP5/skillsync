@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { saveConfig } from '../src/core/config.js';
 import { loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
@@ -89,12 +90,8 @@ test('CLI deletion preserves malformed remote assignments and succeeds after rep
   };
   const runGit = (args, cwd) => git(args, cwd, { env });
   const head = async (cwd) => (await runGit(['rev-parse', 'HEAD'], cwd)).stdout.trim();
-  await runGit(['init', '--bare', '-b', 'main', remote]);
-  await runGit(['init', '-b', 'main', vaultPath]);
-  await runGit(['add', '-A'], vaultPath);
-  await runGit(['commit', '-m', 'manually edited remote assignments'], vaultPath);
-  await runGit(['remote', 'add', 'origin', remote], vaultPath);
-  await runGit(['push', '-u', 'origin', 'main'], vaultPath);
+  await initGitVault(vaultPath, remote, runGit);
+  await publishGitVault(vaultPath, remote, 'manually edited remote assignments', runGit);
   await saveConfig({ version: 1, repoPath: vaultPath, deviceId: 'local' }, path.join(root, '.config', 'skillsync', 'config.json'));
   const initialHead = await head(vaultPath);
   const cliPath = path.resolve('src/cli.js');
