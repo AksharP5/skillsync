@@ -132,3 +132,38 @@ test('obsolete pack cleanup handles missing pages and preserves symbolic links',
   assert.equal(await readFile(pagePath, 'utf8'), page);
   assert.equal(await readFile(manifestPath, 'utf8'), manifest);
 });
+
+test('group links resolve to the original pack and skill filenames', async (t) => {
+  const vaultPath = await createVault(t, {});
+  const names = ['has space', 'before#after', 'percent%20', 'open(', ']label', 'café'];
+  for (const name of names) {
+    await saveRegistry(vaultPath, { skills: { [name]: {} } });
+    await writeJson(path.join(vaultPath, 'groups.json'), { packs: { [name]: [name] } });
+    await generateGroups({ vaultPath });
+    const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+    const page = await readFile(path.join(vaultPath, 'groups', name + '.md'), 'utf8');
+    for (const [doc, prefix, tail] of [[index, 'groups', '.md'], [index, 'skills', '/SKILL.md'], [page, '../skills', '/SKILL.md']]) {
+      const line = doc.split('\n').find((candidate) => candidate.includes('](' + prefix + '/'));
+      assert.ok(line, `missing link to ${name} in ${prefix}`);
+      const href = line.slice(line.lastIndexOf('](') + 2).split(')')[0];
+      assert.doesNotMatch(href, /[\s#()]/);
+      assert.equal(decodeURIComponent(href), prefix + '/' + name + tail);
+      if (name.startsWith(']')) assert.ok(line.includes('\\]'), line);
+    }
+  }
+});
+
+test('cleanup recognizes group pages produced before filename escaping', async (t) => {
+  const vaultPath = await createVault(t, { 'pack #1': ['example'] });
+  await saveRegistry(vaultPath, { skills: { 'skill #1': {} } });
+  await writeJson(path.join(vaultPath, 'groups.json'), { packs: { 'pack #1': ['skill #1'] } });
+  await generateGroups({ vaultPath });
+  const page = path.join(vaultPath, 'groups', 'pack #1.md');
+  await writeFile(page, [
+    '# Pack #1', '', '', '', 'Skills: **1**', '', '```bash', 'skillsync pack install pack #1 --target codex',
+    '```', '', '- [skill #1](../skills/skill #1/SKILL.md)', '',
+  ].join('\n'));
+  await writeJson(path.join(vaultPath, 'groups.json'), { packs: {} });
+  await generateGroups({ vaultPath });
+  assert.deepEqual(await readdir(path.join(vaultPath, 'groups')), []);
+});
