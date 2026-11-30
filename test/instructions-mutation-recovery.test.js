@@ -82,9 +82,10 @@ test('profile selection preserves named, shared and generated rule sources throu
   }
 });
 
-test('import chooses and deploys the same snapshot when the source changes during deduplication', async (t) => {
-  for (const initiallyMatches of [false, true]) {
-    const { root, options } = await fixture(t);
+for (const profile of ['original', 'requested']) for (const initiallyMatches of [false, true]) {
+  const direction = initiallyMatches ? 'away from' : 'toward';
+  test(`importing as ${profile} uses the snapshot captured before an edit ${direction} matching bytes`, async (t) => {
+    const { root, options, destination } = await fixture(t);
     const sourcePath = path.join(root, 'incoming.md');
     const projection = path.join(root, 'second', 'AGENTS.md');
     const captured = initiallyMatches ? '# Original\n' : '# New\n';
@@ -101,22 +102,28 @@ test('import chooses and deploys the same snapshot when the source changes durin
       return contents;
     });
     syncBuiltinESMExports();
-    let result;
     try {
-      result = await importGlobalInstructionsProfile({
-        ...options, deviceId: 'second', profile: 'requested', sourcePath, targetPaths: [projection],
+      const importing = importGlobalInstructionsProfile({
+        ...options, deviceId: 'second', profile, sourcePath, targetPaths: [projection],
       });
+      if (profile === 'original' && !initiallyMatches) {
+        await assert.rejects(importing, /Instruction profile already exists with different content: original/);
+        await assert.rejects(lstat(projection), { code: 'ENOENT' });
+      } else {
+        const result = await importing;
+        assert.equal(result.profile, initiallyMatches ? 'original' : 'requested');
+        assert.equal(result.deduplicated, initiallyMatches && profile === 'requested');
+        assert.equal(await readFile(result.source, 'utf8'), captured);
+        assert.equal(await readFile(projection, 'utf8'), captured);
+      }
     } finally {
       mock.mock.restore();
       syncBuiltinESMExports();
     }
-    assert.equal(result.profile, initiallyMatches ? 'original' : 'requested');
-    assert.equal(result.deduplicated, initiallyMatches);
-    assert.equal(await readFile(result.source, 'utf8'), captured);
-    assert.equal(await readFile(projection, 'utf8'), captured);
+    assert.equal(await readFile(destination, 'utf8'), '# Original\n');
     assert.equal(await readFile(sourcePath, 'utf8'), edited);
-  }
-});
+  });
+}
 
 for (const operation of ['import', 'fork']) {
   test(`a sweep cannot prune a profile between ${operation} and assignment`, async (t) => {
