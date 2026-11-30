@@ -26,6 +26,7 @@ import {
   expandHome,
   pathInfo,
   readJson,
+  readOptionalFile,
   removePath,
   writeAtomic,
   writePrivateJson,
@@ -158,13 +159,6 @@ async function sameContents(left, right) {
     readOptionalFile(right),
   ]);
   return Boolean(contents[0] && contents[1] && contents[0].equals(contents[1]));
-}
-
-async function readOptionalFile(filePath) {
-  return readFile(filePath).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
 }
 
 function resolvedDestination(targetPath) {

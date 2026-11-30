@@ -40,10 +40,12 @@ async function fixture(t, mode = 'symlink', gitBacked = false) {
     reported: path.join(vaultPath, 'state', 'local.json'),
     desired: path.join(vaultPath, 'devices', 'local.json'),
   };
-  // Failed saves must restore stored fields, rather than reconstructing a normalized device.
+  // Failed saves preserve extension fields, whitespace and line endings.
   for (const [name, file] of Object.entries(files)) {
     const value = JSON.parse(await readFile(file, 'utf8'));
-    await writeJson(file, { ...value, extension: { retained: name } });
+    const stored = { ...value, extension: { retained: name } };
+    const content = JSON.stringify(stored, null, mode === 'copy' ? '\t' : undefined);
+    await writeFile(file, content + '\r\n');
   }
   const unmanaged = path.join(targetPath, 'local-only.txt');
   await writeFile(unmanaged, 'Keep local\n');
@@ -159,6 +161,7 @@ for (const phase of ['before-rename', 'after-rename']) {
 
     assert.deepEqual(await state(f.files), before);
     assert.deepEqual(await projection(f.targetPath, f.mode), deployed);
+    if (process.platform !== 'win32') assert.equal((await lstat(f.files.local)).mode & 0o777, 0o600);
     await syncVault(f.options);
     assert.deepEqual(await projection(f.targetPath, f.mode), deployed);
     await removeTarget({ ...f.options, name: 'codex' });

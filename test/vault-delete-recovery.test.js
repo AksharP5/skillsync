@@ -127,9 +127,13 @@ for (const failure of ['device', 'registry']) {
       const { vaultPath, skillPath } = options;
       const devicesDir = path.join(vaultPath, 'devices');
       const devicePath = path.join(devicesDir, 'assigned.json');
-      await writeFile(devicePath, JSON.stringify({
+      const assignment = JSON.stringify({
         version: 1, device_id: 'assigned', generation: 2, installed: { demo: ['codex'] }, global_installed: ['demo'],
-      }));
+      }, null, kind === 'separate' ? 4 : undefined);
+      await writeFile(devicePath, assignment);
+      const mode = kind === 'separate' ? 0o755 : 0o600;
+      await chmod(devicePath, mode);
+      await git(['add', '--', 'devices/assigned.json', 'registry.json'], vaultPath);
       const registry = await readFile(path.join(vaultPath, 'registry.json'), 'utf8');
       const blocked = failure === 'device' ? devicesDir : vaultPath;
       await chmod(blocked, 0o500);
@@ -145,10 +149,14 @@ for (const failure of ['device', 'registry']) {
 
       await assertOriginal(skillPath);
       assert.equal(await readFile(path.join(vaultPath, 'registry.json'), 'utf8'), registry);
+      assert.equal(await readFile(devicePath, 'utf8'), assignment);
+      assert.equal((await stat(devicePath)).mode & 0o777, mode);
+      assert.equal((await git(['diff', '--name-only'], vaultPath)).stdout, '');
       assert.equal((await checkVault(vaultPath)).skills, 1);
       assert.deepEqual(await backups(vaultPath), []);
       await deleteSkillFromVault({ vaultPath, skillName: 'demo' });
       assert.equal((await checkVault(vaultPath)).skills, 0);
+      assert.equal((await stat(devicePath)).mode & 0o777, mode);
       assert.deepEqual(JSON.parse(await readFile(devicePath, 'utf8')), {
         version: 1, device_id: 'assigned', generation: 3, installed: {}, global_installed: [],
       });

@@ -2,7 +2,7 @@ import { chmod, lstat, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { assertSafePathSegment, readJson, writePrivateJson } from './fs.js';
+import { assertSafePathSegment, readJson, readOptionalFile, writeAtomic, writePrivateJson } from './fs.js';
 import { beginInventoryUpdate, recordInventoryPublication } from './git.js';
 
 export const GLOBAL_INSTALL_TARGET = 'global';
@@ -86,15 +86,22 @@ export async function readDeviceState(filePath) {
 
 // Callers hold the vault reference lock through publication and rollback.
 export async function writeDeviceState(vaultPath, updates, { publishesInventory = true } = {}) {
-  const snapshots = await Promise.all(updates.map(async (update) => ({
-    ...update,
-    previous: await readJson(update.filePath, null),
-  })));
+  const snapshots = await Promise.all(updates.map(async (update) => {
+    const previous = await readOptionalFile(update.filePath);
+    const previousValue = previous === null ? null : JSON.parse(previous.toString('utf8'));
+    const unchanged = isDeepStrictEqual(previousValue, update.value);
+    let mode;
+    if (!unchanged && previous !== null && update.write !== writePrivateJson) {
+      const info = await lstat(update.filePath);
+      if (info.isFile()) mode = info.mode & 0o777;
+    }
+    return { ...update, previous, unchanged, mode };
+  }));
   const attempted = [];
   if (publishesInventory) await beginInventoryUpdate(vaultPath);
   try {
     for (const update of snapshots) {
-      if (isDeepStrictEqual(update.previous, update.value)) {
+      if (update.unchanged) {
         if (update.write !== writePrivateJson) continue;
         const info = await lstat(update.filePath);
         if (info.isFile() && info.nlink === 1) {
@@ -105,7 +112,7 @@ export async function writeDeviceState(vaultPath, updates, { publishesInventory 
       }
       // A private write can fail its permission check after replacing the file.
       attempted.push(update);
-      await update.write(update.filePath, update.value);
+      await update.write(update.filePath, update.value, { mode: update.mode });
     }
     if (publishesInventory) await recordInventoryPublication(vaultPath);
   } catch (error) {
@@ -114,11 +121,11 @@ export async function writeDeviceState(vaultPath, updates, { publishesInventory 
     if (publishesInventory) {
       await beginInventoryUpdate(vaultPath).catch((failure) => rollbackErrors.push(failure));
     }
-    for (const { filePath, previous, write } of attempted.reverse()) {
+    for (const { filePath, previous, write, mode } of attempted.reverse()) {
       try {
-        if (isDeepStrictEqual(await readJson(filePath, null), previous)) continue;
+        if (isDeepStrictEqual(await readOptionalFile(filePath), previous)) continue;
         if (previous === null) await rm(filePath, { force: true });
-        else await write(filePath, previous);
+        else await writeAtomic(filePath, previous, { mode, private: write === writePrivateJson });
       } catch (rollbackError) {
         rollbackErrors.push(rollbackError);
       }
