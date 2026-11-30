@@ -220,7 +220,7 @@ After a profile switch, the old profile remains available while any device still
 
 Disabling leaves standalone local copies, including links left by an interrupted profile switch. Replacing managed paths with an explicit `--path` or `--from` also leaves the old linked files as standalone copies, except `~/.claude/CLAUDE.md` while Claude Code is installed, which follows the newly selected profile. Project-specific `AGENTS.md` and `CLAUDE.md` files are not affected.
 
-Unlinking a path leaves a standalone local copy unless another configured path reaches the same directory entry. A directory symlink or alternate ASCII casing on a case-insensitive filesystem can make two paths reach one entry. The remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
+Unlinking a managed file leaves a standalone local copy unless another configured path reaches the same directory entry. A directory symlink or alternate casing on a case-insensitive filesystem can make two paths reach one entry. The remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
 
 ## Sync Codex and Claude Code plugins
 

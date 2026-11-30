@@ -220,15 +220,20 @@ test('case-insensitive spellings preserve managed Claude and retained instructio
 
   const upper = path.join(home, 'notes', 'NOTES.md');
   const lower = path.join(home, 'notes', 'notes.md');
-  await cli(['instructions', 'link', upper]);
-  const inode = (await lstat(upper)).ino;
-  await cli(['instructions', 'link', lower]);
-  const retained = await cli(['instructions', 'unlink', lower]);
-  assert.match(retained.stdout, /Unlinked .* from this device's configuration\./);
-  assert.doesNotMatch(retained.stdout, /standalone local copy remains/);
-  assert.equal((await lstat(upper)).ino, inode);
-  assert.equal(await readFile(upper, 'utf8'), content);
-  assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(upper));
+  const unicode = path.join(home, 'notes', 'RÉSUMÉ.md');
+  const alternateUnicode = path.join(home, 'notes', 'résumé.md');
+  for (const [stored, alternate] of [[upper, lower], [unicode, alternateUnicode]]) {
+    await cli(['instructions', 'link', stored]);
+    const inode = (await lstat(stored)).ino;
+    assert.equal((await lstat(alternate)).ino, inode);
+    await cli(['instructions', 'link', alternate]);
+    const retained = await cli(['instructions', 'unlink', alternate]);
+    assert.match(retained.stdout, /Unlinked .* from this device's configuration\./);
+    assert.doesNotMatch(retained.stdout, /standalone local copy remains/);
+    assert.equal((await lstat(stored)).ino, inode);
+    assert.equal(await readFile(stored, 'utf8'), content);
+    assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(stored));
+  }
 
   await unlink(upper);
   await assert.rejects(() => cli(['instructions', 'unlink', lower]), /path is not linked/);
