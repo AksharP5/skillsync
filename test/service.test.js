@@ -58,32 +58,20 @@ test('daemonInvocation selects the first executable file on PATH, including syml
   }
 });
 
-test('service definitions execute the stable CLI directly', () => {
-  const invocation = {
-    command: '/home/user/.local/bin/skillsync',
-    args: ['daemon'],
-  };
-  const plist = renderLaunchAgent({
-    label: 'dev.skillsync.daemon',
-    pathValue: '/usr/bin:/bin',
-    ...invocation,
-  });
-  const unit = renderSystemdUserService({
-    pathValue: '/usr/bin:/bin',
-    ...invocation,
-  });
-
-  assert.match(plist, /<string>\/home\/user\/\.local\/bin\/skillsync<\/string><string>daemon<\/string>/);
-  assert.match(
-    plist,
-    /<key>PATH<\/key><string>\/home\/user\/\.local\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/,
-  );
-  assert.match(
-    unit,
-    /Environment="PATH=\/home\/user\/\.local\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin"/,
-  );
-  assert.match(unit, /ExecStart="\/home\/user\/\.local\/bin\/skillsync" "daemon"/);
-  assert.doesNotMatch(unit, /content-addressed/);
+test('both service formats launch the stable CLI and put its directory first on PATH', () => {
+  const directory = '/home/user/.local/bin';
+  const command = directory + '/skillsync';
+  for (const pathValue of ['/usr/bin:/bin', directory + ':/usr/bin:/bin', '/usr/bin:' + directory + ':/bin:' + directory]) {
+    const invocation = { command, args: ['daemon'], pathValue };
+    const plist = renderLaunchAgent({ label: 'dev.skillsync.daemon', ...invocation });
+    const unit = renderSystemdUserService(invocation);
+    const environment = directory + ':/usr/bin:/bin:/usr/sbin:/sbin';
+    assert.ok(plist.includes(`<string>${command}</string><string>daemon</string>`));
+    assert.ok(plist.includes(`<key>PATH</key><string>${environment}</string>`));
+    assert.ok(unit.includes(`Environment="PATH=${environment}"`));
+    assert.ok(unit.includes(`ExecStart="${command}" "daemon"`));
+    assert.doesNotMatch(unit, /content-addressed/);
+  }
 });
 
 test('systemd preserves pairs of literal path fragments in executables, arguments and PATH', () => {

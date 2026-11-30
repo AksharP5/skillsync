@@ -48,7 +48,7 @@ A rebase started by sync must leave the user on the original branch if conflict 
 
 ## Historical coverage
 
-The following regression families have executable properties with explicit domains. Each row names what varies and what a user should observe.
+The [historical coverage index](historical-regressions.md) maps each original fix to its current regression tests. The following families have executable properties with explicit domains. Each row names what varies and what a user should observe.
 
 | Historical fixes | Domain checked | Observable result |
 | --- | --- | --- |
@@ -68,11 +68,4 @@ The following regression families have executable properties with explicit domai
 | #177, #194, #64 | Inherited and login-only executable locations, equivalent add requests, combinations of provider package versions, authentication policy and bundled plugins | Tool detection follows the inherited environment. Repeated adds leave Git history intact. Provider-only metadata changes preserve the durable report. [Executable lookup](../test/command-exists.test.js), [repeated adds](../test/repeated-add.test.js), [plugins](../test/plugins.test.js) |
 | #195 | Every single byte split of a string containing one-, two-, three- and four-byte UTF-8 characters, with two exit statuses | Captured stdout and stderr preserve the original bytes as text on success and failure. [Child processes](../test/subprocess-utf8.test.js) |
 
-The first-parent history ending at `45c4166` contains 133 commits with a `fix` subject. A single commit can address several bugs. To find the test files changed by each original fix, including commits that changed none, run the following command from a clone with that history.
-
-```sh
-git log 45c4166 --first-parent --grep='^fix' --format='%h %s' --name-only |
-  awk '/^[0-9a-f]+ / {print "\n" $0} /^test\/.*\.test\.js$/ {print "  " $0}'
-```
-
-The original diff identifies the failing examples. Many remain specific to one fixture or process schedule. For instance, the Linux service path escaping checks use specific percent and dollar strings. The two-clone cleanup race tests exercise particular orders of events. The eight CI jobs exercise the supported Node and operating system combinations. Power loss during storage writes and arbitrary schedules between Git, other processes and the filesystem remain outside these proofs.
+Several different faults can share a fix commit. The historical index records where those faults still have individual regression examples. CI exercises the supported Node and operating system combinations. Power loss during storage writes and arbitrary schedules between Git, other processes and the filesystem remain outside these proofs.
