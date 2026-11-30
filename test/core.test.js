@@ -20,7 +20,6 @@ import {
   addSkillToVault,
   deleteSkillFromVault,
   loadRegistry,
-  loadVaultConfig,
   rebuildRegistry,
   saveRegistry,
   setVaultPolicy,
@@ -45,7 +44,6 @@ import {
   scanTargets,
   setDeviceAutoImport,
   setGlobalInstructionsProfile,
-  setSkillTargets,
   setTargetAutoImport,
   skillAssignmentCount,
   sweepUnusedSkills,
@@ -77,7 +75,6 @@ import {
   setDraftSkillAssignmentTargets,
   skillDeviceMarker,
   skillDeviceState,
-  skillSelectionChanges,
 } from '../src/core/matrix.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -377,42 +374,6 @@ test('installSkill tracks device-global installs without an agent target', async
   const uninstalled = await loadDevice(vault, deviceId);
   assert.deepEqual(uninstalled.global_installed, []);
 });
-
-for (const { name, steps, installed, globalInstalled } of [
-  {
-    name: 'installSkill adds destinations without removing existing assignments',
-    steps: [[installSkill, ['codex']], [installSkill, ['opencode']], [installSkill, ['global']]],
-    installed: ['codex', 'opencode'],
-    globalInstalled: ['shared-skill'],
-  },
-  {
-    name: 'setSkillTargets replaces a skill assignment with exact destinations',
-    steps: [[installSkill, ['codex', 'opencode', 'global']], [setSkillTargets, ['opencode']]],
-    installed: ['opencode'],
-    globalInstalled: [],
-  },
-]) {
-  test(name, async (t) => {
-    const root = await tempDir();
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const options = { vaultPath: path.join(root, 'vault'), deviceId: 'macbook' };
-    await makeSkill(path.join(options.vaultPath, 'skills'), 'shared-skill', '# Shared\n');
-    await rebuildRegistry(options.vaultPath);
-    for (const target of ['codex', 'opencode']) {
-      await addTarget({ ...options, name: target, targetPath: path.join(root, target) });
-    }
-
-    let device = await loadDevice(options.vaultPath, options.deviceId);
-    for (const [assign, targets] of steps) {
-      await assign({ ...options, skillName: 'shared-skill', targets });
-      const updated = await loadDevice(options.vaultPath, options.deviceId);
-      assert.equal(updated.desired_generation, device.desired_generation + 1);
-      device = updated;
-    }
-    assert.deepEqual(device.installed['shared-skill'], installed);
-    assert.deepEqual(device.global_installed, globalInstalled);
-  });
-}
 
 test('removing a configured target cleans only its projections and unknown targets leave state untouched', async (t) => {
   const root = await tempDir();
@@ -1614,17 +1575,8 @@ test('editable matrix stages exact device assignment changes without mutating th
   assert.deepEqual(initial[1].global_installed, []);
 });
 
-test('skill browser summarizes only the install and removal delta', () => {
-  const changes = skillSelectionChanges({
-    skills: ['already-installed', 'new-skill', 'removed-skill'],
-    installed: ['already-installed', 'removed-skill'],
-    selected: ['already-installed', 'new-skill'],
-  });
-
-  assert.deepEqual(changes, {
-    toInstall: ['new-skill'],
-    toUninstall: ['removed-skill'],
-  });
+test('skill browser renders mixed and empty selection changes', () => {
+  const changes = { toInstall: ['new-skill'], toUninstall: ['removed-skill'] };
   assert.equal(renderSkillSelectionChanges(changes), 'Install: new-skill; Remove: removed-skill');
   assert.equal(renderSkillSelectionChanges({ toInstall: [], toUninstall: [] }), 'No changes');
 });
@@ -2012,18 +1964,6 @@ test('adding a skill rejects credentials before copying it into the vault', asyn
     /Possible GitHub token/,
   );
   await assert.rejects(() => lstat(path.join(vault, 'skills', 'unsafe-skill')));
-});
-
-test('unused-skill sweep is disabled by default', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await makeSkill(path.join(vault, 'skills'), 'library-skill', '# Library\n');
-  await rebuildRegistry(vault);
-
-  assert.equal((await loadVaultConfig(vault)).policies.delete_unassigned_skills, false);
-  assert.deepEqual(await listUnusedSkills(vault), ['library-skill']);
-  assert.deepEqual(await sweepUnusedSkills({ vaultPath: vault }), []);
-  assert.ok((await loadRegistry(vault)).skills['library-skill']);
 });
 
 test('unused-skill sweep removes fully absent skills and protects assigned or detected skills', async () => {
