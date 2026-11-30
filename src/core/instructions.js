@@ -377,10 +377,14 @@ async function reconcileProviders({
   };
 }
 
-export async function listGlobalInstructionProfiles(vaultPath) {
+export function listGlobalInstructionProfiles(vaultPath) {
+  return readInstructionProfiles(vaultPath);
+}
+
+async function readInstructionProfiles(vaultPath, retained = new Set()) {
   const profiles = [];
   const legacy = globalInstructionsVaultPath(vaultPath);
-  if ((await pathInfo(legacy))?.isFile()) {
+  if ((await pathInfo(legacy))?.isFile() && !retained.has(LEGACY_GLOBAL_INSTRUCTIONS_PROFILE)) {
     profiles.push({
       id: LEGACY_GLOBAL_INSTRUCTIONS_PROFILE,
       path: legacy,
@@ -395,6 +399,7 @@ export async function listGlobalInstructionProfiles(vaultPath) {
   for (const entry of entries) {
     if (!entry.isFile() || path.extname(entry.name) !== '.md') continue;
     const id = profileId(path.basename(entry.name, '.md'));
+    if (retained.has(id)) continue;
     const profilePath = globalInstructionsVaultPath(vaultPath, id);
     profiles.push({
       id,
@@ -431,7 +436,8 @@ const SWEPT_PROFILES_FILE = 'swept-instruction-profiles.json';
 
 async function sweepUnusedProfiles(vaultPath) {
   return withVaultReferences(vaultPath, async () => {
-    const unused = await listUnusedGlobalInstructionProfiles(vaultPath);
+    const used = await referencedInstructionProfiles(vaultPath);
+    const unused = await readInstructionProfiles(vaultPath, used);
     if (!unused.length) return [];
     const journal = await gitPrivatePath(vaultPath, SWEPT_PROFILES_FILE);
     if (journal) {
