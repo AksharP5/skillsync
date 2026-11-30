@@ -534,41 +534,84 @@ for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, tr
   });
 }
 
-test('sync merges registry conflicts from skills added on two devices at once', async () => {
-  const root = await tempDir();
-  const remote = path.join(root, 'remote.git');
-  const local = path.join(root, 'local');
-  const other = path.join(root, 'other');
-  const addSkill = async (vaultPath, name) => {
-    await mkdir(path.join(vaultPath, 'skills', name), { recursive: true });
-    await writeFile(path.join(vaultPath, 'skills', name, 'SKILL.md'), `# ${name}\n`);
-    await rebuildRegistry(vaultPath);
-    await commitAllIfChanged(vaultPath, `add ${name}`);
-  };
+for (const { name, pull, commits } of [
+  {
+    name: 'upstream publishes before the local addition',
+    pull: false,
+    commits: [['upstream', { beta: '# beta\n' }], ['local', { gamma: '# gamma\n' }]],
+  },
+  {
+    name: 'local commits first and then pulls',
+    pull: true,
+    commits: [['local', { gamma: '# gamma\n' }], ['upstream', { beta: '# beta\n' }]],
+  },
+  {
+    name: 'a stale push replays interleaved additions and edits',
+    pull: false,
+    commits: [
+      ['local', { gamma: '# gamma\n' }],
+      ['upstream', { beta: '# beta\n' }],
+      ['local', { gamma: '# Edited gamma\n', delta: '# delta\n' }],
+      ['upstream', { beta: '# Edited beta\n', epsilon: '# epsilon\n' }],
+    ],
+  },
+]) {
+  test(`sync merges registry conflicts when ${name}`, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const remote = path.join(root, 'remote.git');
+    const local = path.join(root, 'local');
+    const upstream = path.join(root, 'upstream');
+    const expected = new Map();
+    const commitSkills = async (vaultPath, skills) => {
+      const changes = Object.entries(skills);
+      for (const [skill, content] of changes) {
+        const folder = path.join(vaultPath, 'skills', skill);
+        await mkdir(folder, { recursive: true });
+        await writeFile(path.join(folder, 'SKILL.md'), content);
+      }
+      const registry = await rebuildRegistry(vaultPath);
+      assert.equal(await commitAllIfChanged(vaultPath, `write ${changes.map(([skill]) => skill).join(', ')}`), true);
+      for (const [skill, content] of changes) {
+        const { hash, updated_at } = registry.skills[skill];
+        expected.set(skill, { content, hash, updated_at });
+      }
+    };
 
-  await git(['init', '--bare', remote]);
-  await git(['clone', remote, local]);
-  await git(['checkout', '-b', 'main'], local);
-  await configureUser(local);
-  await ensureVault(local);
-  await addSkill(local, 'alpha');
-  await git(['push', '-u', 'origin', 'main'], local);
-  await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
-  await git(['clone', remote, other]);
-  await configureUser(other);
-  await addSkill(other, 'beta');
-  await git(['push'], other);
-  const { updated_at: alphaUpdated } = JSON.parse(await readFile(path.join(local, 'registry.json'), 'utf8')).skills.alpha;
-  await addSkill(local, 'gamma');
+    await git(['init', '--bare', remote]);
+    await git(['clone', remote, local]);
+    await git(['checkout', '-b', 'main'], local);
+    await configureUser(local);
+    await commitSkills(local, { alpha: '# alpha\n' });
+    await git(['push', '-u', 'origin', 'main'], local);
+    await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
+    await git(['clone', remote, upstream]);
+    await configureUser(upstream);
 
-  const result = await syncVault({ vaultPath: local, pull: false });
+    for (const [side, changes] of commits) {
+      await commitSkills(side === 'local' ? local : upstream, changes);
+      if (side === 'upstream') await git(['push'], upstream);
+    }
 
-  assert.equal(result.pushed, true);
-  assert.equal((await git(['status', '--porcelain', '--branch'], local)).stdout.trim(), '## main...origin/main');
-  const registry = JSON.parse((await git(['show', 'main:registry.json'], remote)).stdout);
-  assert.deepEqual(Object.keys(registry.skills), ['alpha', 'beta', 'gamma']);
-  assert.equal(registry.skills.alpha.updated_at, alphaUpdated);
-});
+    const result = await syncVault({ vaultPath: local, pull });
+
+    assert.equal(result.pushed, true);
+    assert.equal(Boolean(result.rebasedBeforePush), !pull);
+    assert.equal((await git(['status', '--porcelain', '--branch'], local)).stdout.trim(), '## main...origin/main');
+    assert.equal((await git(['rev-parse', 'HEAD'], local)).stdout, (await git(['rev-parse', 'main'], remote)).stdout);
+    const registry = JSON.parse((await git(['show', 'main:registry.json'], remote)).stdout);
+    const names = [...expected.keys()].sort();
+    assert.deepEqual(Object.keys(registry.skills), names);
+    assert.deepEqual((await git(['ls-tree', '--name-only', 'main:skills'], remote)).stdout.trim().split('\n'), names);
+    assert.equal(registry.skills.alpha.updated_at, expected.get('alpha').updated_at);
+    for (const [skill, { content, hash }] of expected) {
+      const skillPath = `skills/${skill}`;
+      assert.equal(registry.skills[skill].path, skillPath);
+      assert.equal(registry.skills[skill].hash, hash);
+      assert.equal(await readFile(path.join(local, skillPath, 'SKILL.md'), 'utf8'), content);
+    }
+  });
+}
 
 test('an unresolved rebase preserves the primary failure and supports recovery after a blocked abort', async (t) => {
   const root = await tempDir();
