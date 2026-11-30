@@ -588,13 +588,12 @@ export async function configureGlobalInstructions({
   const autoPaths = automaticPaths || device.instructions.agents?.auto_paths || [];
   device.instructions.agents = {
     ...(device.instructions.agents || {}),
-    paths: [...new Set(paths)],
-    auto_paths: [...new Set(autoPaths)].filter((value) => paths.includes(value)),
+    paths: [...paths],
+    auto_paths: [...autoPaths],
     applied_profile: normalizeInstructionProfile(appliedProfile),
   };
   device.instructions.version = 1;
-  await saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
-  return device;
+  return saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
 }
 
 export async function addTarget({
