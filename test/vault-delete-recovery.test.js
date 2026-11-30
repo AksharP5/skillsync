@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -48,7 +49,7 @@ async function fixture(t, kind = 'git') {
   } else if (kind === 'worktree') {
     const repo = path.join(root, 'repo');
     await git(['init', repo]);
-    await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'Initial'], repo);
+    await git(['commit', '--allow-empty', '-m', 'Initial'], repo);
     await git(['worktree', 'add', '-b', 'vault', vaultPath], repo);
   } else if (kind === 'git') {
     await git(['init', vaultPath]);

@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -27,8 +28,6 @@ async function fixture(t, { installed = true, manual = false, claudeOnly = false
   }
   await git(['init', '--bare', '--initial-branch=main', remote]);
   await git(['init', '--initial-branch=main', vault]);
-  await git(['config', 'user.name', 'SkillSync Test'], vault);
-  await git(['config', 'user.email', 'test@example.invalid'], vault);
   await writeFile(path.join(vault, 'README.md'), '# Test vault\n');
   await git(['add', '.'], vault);
   await git(['commit', '-m', 'initial vault'], vault);

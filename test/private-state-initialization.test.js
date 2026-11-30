@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -23,8 +24,6 @@ async function fixture(t) {
   const remote = path.join(root, 'remote');
   await git(['init', '--bare', '--quiet', remote]);
   await git(['clone', '--quiet', remote, vaultPath]);
-  await git(['config', 'user.name', 'Test'], vaultPath);
-  await git(['config', 'user.email', 'test@example.invalid'], vaultPath);
   const canonical = path.join(vaultPath, 'skills', 'victim');
   const targetPath = path.join(root, 'target');
   await fs.mkdir(canonical, { recursive: true });

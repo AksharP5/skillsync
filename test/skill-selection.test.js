@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -23,12 +24,6 @@ async function fixture(t, confirmed) {
   const options = { vaultPath, deviceId: 'local' };
   await git(['init', '--bare', '-b', 'main', remote]);
   await git(['init', '-b', 'main', vaultPath]);
-  for (const [name, value] of [
-    ['user.name', 'SkillSync Test'],
-    ['user.email', 'test@example.invalid'],
-    ['commit.gpgsign', 'false'],
-    ['core.hooksPath', '/dev/null'],
-  ]) await git(['config', name, value], vaultPath);
   for (const [directory, body] of [
     [path.join(vaultPath, 'skills', 'existing'), '# Existing vault skill\n'],
     [path.join(vaultPath, 'skills', 'new-skill'), '# New vault skill\n'],

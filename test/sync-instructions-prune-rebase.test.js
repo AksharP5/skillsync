@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -14,14 +15,6 @@ import {
 import { ensureVault } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
-async function cloneVault(remote, destination) {
-  await git(['clone', remote, destination]);
-  await git(['config', 'user.name', 'SkillSync Test'], destination);
-  await git(['config', 'user.email', 'test@example.invalid'], destination);
-  await git(['config', 'commit.gpgsign', 'false'], destination);
-  await git(['config', 'core.hooksPath', '.git/hooks'], destination);
-}
-
 for (const [selected, applied] of [['shared', 'team'], ['team', 'shared']]) {
   test(`a rejected sync push preserves selected ${selected} and applied ${applied} profiles`, async (t) => {
     const root = await mkdtemp(path.join(tmpdir(), 'skillsync-profile-rebase-'));
@@ -34,7 +27,7 @@ for (const [selected, applied] of [['shared', 'team'], ['team', 'shared']]) {
     const cursorBody = '---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n' + body;
     const cursorPath = path.join('globals', 'cursor', `${applied}.mdc`);
     await git(['init', '--bare', '-b', 'main', remote]);
-    await cloneVault(remote, vaultPath);
+    await git(['clone', remote, vaultPath]);
     await ensureVault(vaultPath);
     const source = globalInstructionsVaultPath(vaultPath, 'team');
     await mkdir(path.dirname(source), { recursive: true });
@@ -46,7 +39,7 @@ for (const [selected, applied] of [['shared', 'team'], ['team', 'shared']]) {
     await saveDevice(vaultPath, newDevice('sweeper'));
     await commitAllIfChanged(vaultPath, 'seed instruction profiles');
     await git(['push', '-u', 'origin', 'main'], vaultPath);
-    await cloneVault(remote, other);
+    await git(['clone', remote, other]);
 
     const destination = path.join(root, 'other-config', 'AGENTS.md');
     const cursor = path.join(root, 'other-config', 'skillsync.mdc');
@@ -91,7 +84,7 @@ test('sync cannot publish a new assignment whose instructions profile was alread
   const cleaner = path.join(root, 'cleaner');
   const controller = path.join(root, 'controller');
   await git(['init', '--bare', '-b', 'main', remote]);
-  await cloneVault(remote, cleaner);
+  await git(['clone', remote, cleaner]);
   await ensureVault(cleaner);
   await saveDevice(cleaner, { ...newDevice('reader'), instructions: { version: 1 } });
   const source = globalInstructionsVaultPath(cleaner, 'team');
@@ -99,7 +92,7 @@ test('sync cannot publish a new assignment whose instructions profile was alread
   await writeFile(source, '# Team instructions\n');
   await commitAllIfChanged(cleaner, 'seed unused team instructions');
   await git(['push', '-u', 'origin', 'main'], cleaner);
-  await cloneVault(remote, controller);
+  await git(['clone', remote, controller]);
 
   await assignGlobalInstructionsProfile({ vaultPath: controller, deviceId: 'reader', profile: 'team' });
   await syncVault({ vaultPath: cleaner, deviceId: 'cleaner' });

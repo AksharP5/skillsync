@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -25,12 +26,6 @@ async function fixture(t, { emptyRemote = false } = {}) {
     ...process.env,
     HOME: root,
     XDG_CONFIG_HOME: path.join(root, '.config'),
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'SkillSync Test',
-    GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'SkillSync Test',
-    GIT_COMMITTER_EMAIL: 'test@example.invalid',
   };
   const realGit = (await execFileAsync('/bin/sh', ['-c', 'command -v git'], { env })).stdout.trim();
   const git = (args, cwd) => execFileAsync(realGit, args, { cwd, env });

@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -43,8 +44,6 @@ test('sync Git operations leave a user-started rebase and staged resolution inta
   const vault = await fixture(t);
   const file = path.join(vault, 'notes.txt');
   await git(['init', '-b', 'main'], vault);
-  await git(['config', 'user.email', 'test@example.invalid'], vault);
-  await git(['config', 'user.name', 'SkillSync Test'], vault);
   await writeFile(file, 'original\n');
   await commitAllIfChanged(vault, 'original');
   await git(['switch', '-c', 'topic'], vault);

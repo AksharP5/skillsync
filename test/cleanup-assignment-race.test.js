@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
@@ -9,12 +10,6 @@ import { git } from '../src/core/git.js';
 import { ensureVault, loadRegistry, rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
-async function clone(remote, vaultPath) {
-  await git(['clone', '--quiet', remote, vaultPath]);
-  await git(['config', 'user.name', 'SkillSync Test'], vaultPath);
-  await git(['config', 'user.email', 'test@example.invalid'], vaultPath);
-}
-
 test('a skill removed by cleanup comes back if another device assigns it before the removal is pushed', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-cleanup-race-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -23,7 +18,7 @@ test('a skill removed by cleanup comes back if another device assigns it before 
   const assigner = path.join(root, 'assigner');
   const target = path.join(root, 'assigner-codex');
   await git(['init', '--bare', '--quiet', '--initial-branch=main', remote]);
-  await clone(remote, cleaner);
+  await git(['clone', '--quiet', remote, cleaner]);
   await git(['checkout', '-q', '-b', 'main'], cleaner);
   await ensureVault(cleaner);
   await mkdir(path.join(cleaner, 'skills', 'foo'), { recursive: true });
@@ -33,7 +28,7 @@ test('a skill removed by cleanup comes back if another device assigns it before 
   await git(['add', '-A'], cleaner);
   await git(['commit', '-qm', 'initial vault'], cleaner);
   await git(['push', '-qu', 'origin', 'main'], cleaner);
-  await clone(remote, assigner);
+  await git(['clone', '--quiet', remote, assigner]);
   await initializeLocalPathState({ vaultPath: assigner, deviceId: 'assigner' });
   await addTarget({ vaultPath: assigner, deviceId: 'assigner', name: 'codex', targetPath: target });
   await syncVault({ vaultPath: assigner, deviceId: 'assigner' });

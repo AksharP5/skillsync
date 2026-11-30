@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -37,8 +38,6 @@ exit 1
 
   await git(['init', '--bare', '-b', 'main', remote]);
   await git(['init', '-b', 'main', vault]);
-  await git(['config', 'user.email', 'test@example.invalid'], vault);
-  await git(['config', 'user.name', 'SkillSync Test'], vault);
   await mkdir(path.join(vault, 'skills', 'demo'), { recursive: true });
   await writeFile(path.join(vault, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
   await rebuildRegistry(vault);

@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
@@ -171,8 +172,6 @@ async function writeConfig(home, vault, deviceId = 'test-device') {
   await mkdir(path.dirname(vault), { recursive: true });
   await git(['init', '--bare', remote]);
   await git(['init', vault]);
-  await git(['config', 'user.email', 'test@example.invalid'], vault);
-  await git(['config', 'user.name', 'SkillSync Test'], vault);
   await writeFile(path.join(vault, 'README.md'), '# Test vault\n');
   await git(['add', 'README.md'], vault);
   await git(['commit', '-m', 'initial vault'], vault);
@@ -207,10 +206,6 @@ exit 1
     ...cliEnv(home),
     PATH: `${bin}:${process.env.PATH}`,
     SKILLSYNC_TEST_REPO_VIEW: JSON.stringify({ isPrivate: true, url: repoUrl }),
-    GIT_AUTHOR_NAME: 'SkillSync Test',
-    GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'SkillSync Test',
-    GIT_COMMITTER_EMAIL: 'test@example.invalid',
   };
 }
 
@@ -1281,8 +1276,6 @@ for (const repairConfig of [false, true]) {
     await git(['commit', '-m', 'first device'], first);
     await git(['push'], first);
     await git(['clone', '--branch', 'main', path.join(home, '.skillsync', 'test-remote.git'), second]);
-    await git(['config', 'user.email', 'test@example.invalid'], second);
-    await git(['config', 'user.name', 'SkillSync Test'], second);
     const nextTarget = path.join(home, 'second-target');
     await addTarget({ vaultPath: second, deviceId: 'next-device', name: 'codex', targetPath: nextTarget, autoImport: false });
     await installSkill({ vaultPath: second, deviceId: 'next-device', skillName: 'demo', targets: ['codex'] });

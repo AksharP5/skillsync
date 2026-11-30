@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -22,8 +23,6 @@ async function makeSkill(root, name, body) {
 
 async function commitFixture(repo) {
   await git(['init', repo]);
-  await git(['config', 'user.email', 'test@example.invalid'], repo);
-  await git(['config', 'user.name', 'SkillSync Test'], repo);
   await git(['add', '.'], repo);
   await git(['commit', '-m', 'fixture'], repo);
   await git(['branch', '-M', 'main'], repo);

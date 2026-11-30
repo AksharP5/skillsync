@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -17,14 +18,7 @@ async function fixture(t) {
   const vaultPath = path.join(root, 'vault');
   const observer = path.join(root, 'observer');
   await git(['init', '--bare', '-b', 'main', remote]);
-  const configure = async (repo) => {
-    await git(['clone', '--quiet', remote, repo]);
-    await git(['config', 'user.name', 'SkillSync Test'], repo);
-    await git(['config', 'user.email', 'test@example.invalid'], repo);
-    await git(['config', 'commit.gpgsign', 'false'], repo);
-    await git(['config', 'core.hooksPath', '/dev/null'], repo);
-  };
-  await configure(vaultPath);
+  await git(['clone', '--quiet', remote, vaultPath]);
   const first = path.join(vaultPath, 'skills', 'first');
   const second = path.join(vaultPath, 'skills', 'second');
   for (const skill of [first, second]) {
@@ -36,7 +30,7 @@ async function fixture(t) {
   await saveDevice(vaultPath, newDevice('local'));
   await commitAllIfChanged(vaultPath, 'seed vault');
   await git(['push', '-u', 'origin', 'main'], vaultPath);
-  await configure(observer);
+  await git(['clone', '--quiet', remote, observer]);
   return { root, vaultPath, observer, first, second };
 }
 
