@@ -1,3 +1,4 @@
+import './git-environment.js';
 import { git } from '../src/core/git.js';
 
 export async function initGitVault(vaultPath, remote, runGit = git) {
