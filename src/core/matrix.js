@@ -1,3 +1,5 @@
+import stringWidth from 'fast-string-width';
+
 import { assignedTargets } from './device-assignments.js';
 
 export function assignedSkillNames(device) {
@@ -94,38 +96,45 @@ export function renderSkillSelectionChanges({ toInstall, toUninstall }) {
   return changes.join('; ') || 'No changes';
 }
 
-function truncate(value, width) {
-  const text = String(value);
-  if (text.length <= width) return text;
-  return `${text.slice(0, Math.max(1, width - 1))}…`;
+function cellText(value) {
+  return value.replace(/[\p{Cc}\p{Bidi_Control}\u200b\u2028\u2029\u2060\ufeff]/gu,
+    (char) => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0'));
 }
 
-function pad(value, width) {
-  return truncate(value, width).padEnd(width);
+// Decomposed Hangul and its precomposed syllable occupy the same terminal cells.
+function cellWidth(text) {
+  return stringWidth(text.normalize('NFC'));
 }
 
-function deviceColumnWidth(device) {
-  return Math.min(16, Math.max(3, device.device_id.length));
+let graphemes;
+function padCell(label, width) {
+  const size = cellWidth(label);
+  if (size <= width) return label + ' '.repeat(width - size);
+
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  let remaining = width - 1;
+  let prefix = '';
+  for (const { segment } of graphemes.segment(label)) {
+    const cells = cellWidth(segment);
+    if (cells > remaining) break;
+    prefix += segment;
+    remaining -= cells;
+  }
+  return prefix + '…' + ' '.repeat(remaining);
 }
 
-function deviceChunks(devices, skillWidth, maxWidth) {
+function deviceChunks(columns, skillWidth, maxWidth) {
   const chunks = [];
   let current = [];
   let width = skillWidth;
-  for (const device of devices) {
-    const columnWidth = deviceColumnWidth(device);
-    const nextWidth = columnWidth + 3;
+  for (const column of columns) {
+    const nextWidth = column.width + 3;
     if (current.length && width + nextWidth > maxWidth) {
       chunks.push(current);
       current = [];
       width = skillWidth;
     }
-    current.push({
-      device,
-      width: columnWidth,
-      assigned: assignedSkillNames(device),
-      detected: detectedSkillNames(device),
-    });
+    current.push(column);
     width += nextWidth;
   }
   if (current.length) chunks.push(current);
@@ -139,13 +148,24 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   if (!sortedDevices.length) return 'No devices are registered.';
 
   const tableWidth = Math.max(40, maxWidth);
-  const widestDevice = Math.max(...sortedDevices.map(deviceColumnWidth));
-  const skillWidth = Math.min(40, tableWidth - widestDevice - 3, Math.max(5, ...names.map((name) => name.length)));
-  const chunks = deviceChunks(sortedDevices, skillWidth, tableWidth);
-  const sections = chunks.map((columns) => {
-    const header = `${pad('Skill', skillWidth)} | ${columns.map(({ device, width }) => pad(device.device_id, width)).join(' | ')}`;
+  const deviceColumns = sortedDevices.map((device) => {
+    const label = cellText(device.device_id);
+    return {
+      label,
+      width: Math.min(16, Math.max(3, cellWidth(label))),
+      assigned: assignedSkillNames(device),
+      detected: detectedSkillNames(device),
+    };
+  });
+  const widestDevice = deviceColumns.reduce((max, column) => Math.max(max, column.width), 0);
+  const limit = Math.min(40, tableWidth - widestDevice - 3);
+  const labels = names.map(cellText);
+  const skillWidth = Math.min(limit, labels.reduce((max, label) => Math.max(max, cellWidth(label)), 5));
+  const skillCells = labels.map((label) => padCell(label, skillWidth));
+  const sections = deviceChunks(deviceColumns, skillWidth, tableWidth).map((columns) => {
+    const header = `${padCell('Skill', skillWidth)} | ${columns.map(({ label, width }) => padCell(label, width)).join(' | ')}`;
     const separator = `${'-'.repeat(skillWidth)}-+-${columns.map(({ width }) => '-'.repeat(width)).join('-+-')}`;
-    const rows = names.map((name) => `${pad(name, skillWidth)} | ${columns.map(({ width, assigned, detected }) => {
+    const rows = names.map((name, index) => `${skillCells[index]} | ${columns.map(({ width, assigned, detected }) => {
       const marker = assigned.has(name) ? '✓' : detected.has(name) ? '○' : '·';
       return marker.padEnd(width);
     }).join(' | ')}`);
@@ -154,6 +174,6 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
 
   const pending = sortedDevices
     .filter((device) => device.desired_generation !== device.applied_generation)
-    .map((device) => device.device_id);
+    .map((device) => cellText(device.device_id));
   return `${sections.join('\n\n')}\n\n✓ assigned  ○ detected locally  · absent${pending.length ? `\nPending sync: ${pending.join(', ')}` : ''}`;
 }
