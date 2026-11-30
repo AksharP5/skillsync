@@ -295,7 +295,11 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
   groups.push('## All groups / categories');
   groups.push('');
   for (const [category, names] of Object.entries(categories).sort(([a], [b]) => a.localeCompare(b))) {
-    groups.push(`<details><summary>${titleCase(category)} (${names.length})</summary>`);
+    const title = titleCase(category)
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;');
+    groups.push(`<details><summary>${title} (${names.length})</summary>`);
     groups.push('');
     groups.push(skillList(names));
     groups.push('');

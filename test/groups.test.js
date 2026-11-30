@@ -134,6 +134,25 @@ test('obsolete pack cleanup handles missing pages and preserves symbolic links',
   assert.equal(await readFile(manifestPath, 'utf8'), manifest);
 });
 
+test('category headings render literal markup and entities in HTML summaries', async (t) => {
+  const vaultPath = await createVault(t, {});
+  await saveRegistry(vaultPath, { skills: { example: {}, second: {} } });
+  const cases = [
+    ['Plain-Cut', ['example'], 'Plain Cut (1)'],
+    ['Video <Draft> & QA', ['example', 'second'], 'Video &lt;Draft&gt; &amp; QA (2)'],
+    ['already &#60; encoded', ['second'], 'Already &amp;#60; Encoded (1)'],
+    ['</summary> > Cut', [], '&lt;/Summary&gt; &gt; Cut (0)'],
+    ['"interview" & Q&A', ['example'], '"Interview" &amp; Q&amp;A (1)'],
+  ];
+  const categories = Object.fromEntries(cases.map(([name, names]) => [name, names]));
+  await writeJson(path.join(vaultPath, 'groups.json'), { packs: {}, categories });
+  await generateGroups({ vaultPath });
+
+  const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+  const headings = [...index.matchAll(/^<details><summary>(.*)<\/summary>$/gm)].map(([, title]) => title);
+  assert.deepEqual(headings.sort(), cases.map(([, , title]) => title).sort());
+});
+
 test('group links resolve to the original pack and skill filenames', async (t) => {
   const vaultPath = await createVault(t, {});
   const names = ['has space', 'before#after', 'percent%20', 'open(', ']label', 'café'];
