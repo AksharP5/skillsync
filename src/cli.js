@@ -2861,25 +2861,31 @@ async function deviceDetailScreen(config, deviceId) {
   if (action === 'destinations') await deviceSkillDestinationsScreen(config, deviceId);
 }
 
+async function loadDeviceSkillChoices(vaultPath, deviceId, { toggle = false } = {}) {
+  const registry = await loadRegistry(vaultPath);
+  const device = await requireKnownDevice(vaultPath, deviceId);
+  const names = Object.keys(registry.skills).sort();
+  const assigned = toggle ? assignedSkillNames(device) : null;
+  const globalSkills = new Set(device.global_installed);
+  const unassignedSuffix = toggle ? '' : '  [off]';
+  const choices = names.map((name) => {
+    const targets = skillAssignmentTargets(device, name, globalSkills);
+    const suffix = targets.length ? `  [${targets.join(', ')}]` : unassignedSuffix;
+    const label = `${name}${suffix}`;
+    if (assigned) return { name: label, short: name, value: name, checked: assigned.has(name) };
+    return { name: label, value: name };
+  });
+  return { device, names, assigned, choices };
+}
+
 async function deviceSkillsScreen(config, deviceId) {
   const { confirm } = await import('@inquirer/prompts');
-  const registry = await loadRegistry(config.repoPath);
-  const device = await requireKnownDevice(config.repoPath, deviceId);
-  const names = Object.keys(registry.skills).sort();
-  const assigned = assignedSkillNames(device);
+  const { device, names, assigned, choices } = await loadDeviceSkillChoices(config.repoPath, deviceId, { toggle: true });
   const selected = await promptMenu('checkbox', {
     message: `Skills assigned to ${device.display_name}`,
     pageSize: promptPageSize(names.length, { min: 10, max: 32, reservedRows: 5 }),
     instructions: 'Space toggles skills. Enter stages changes. Esc goes back.',
-    choices: names.map((name) => {
-      const targets = skillAssignmentTargets(device, name);
-      return {
-        name: `${name}${targets.length ? `  [${targets.join(', ')}]` : ''}`,
-        short: name,
-        value: name,
-        checked: assigned.has(name),
-      };
-    }),
+    choices,
   });
   if (!selected) return;
   const { toInstall, toUninstall } = skillSelectionChanges({ skills: names, selected, installed: assigned });
@@ -2905,19 +2911,11 @@ async function deviceSkillsScreen(config, deviceId) {
 }
 
 async function deviceSkillDestinationsScreen(config, deviceId) {
-  const registry = await loadRegistry(config.repoPath);
-  const device = await requireKnownDevice(config.repoPath, deviceId);
-  const names = Object.keys(registry.skills).sort();
+  const { device, choices } = await loadDeviceSkillChoices(config.repoPath, deviceId);
   const skillName = await promptMenu('select', {
     message: `Choose a skill for ${device.display_name}`,
-    pageSize: promptPageSize(names.length, { min: 10, max: 32 }),
-    choices: names.map((name) => {
-      const targets = skillAssignmentTargets(device, name);
-      return {
-        name: `${name}${targets.length ? `  [${targets.join(', ')}]` : '  [off]'}`,
-        value: name,
-      };
-    }),
+    pageSize: promptPageSize(choices.length, { min: 10, max: 32 }),
+    choices,
   });
   if (!skillName) return;
   const currentTargets = skillAssignmentTargets(device, skillName);
