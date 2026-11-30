@@ -2191,6 +2191,11 @@ async function daemon(rest) {
   }
 }
 
+// Prompt fields hold literal paths even when their basename looks like a CLI flag.
+function promptPath(value) {
+  return value.startsWith('-') ? path.resolve(value) : value;
+}
+
 async function runUi() {
   if (!process.stdin.isTTY) return listSkills();
   const { confirm, input, select } = await import('@inquirer/prompts');
@@ -2232,7 +2237,10 @@ async function runUi() {
     if (choice === 'devices') await devicesScreen(config);
     if (choice === 'targets') await targetsScreen(config);
     if (choice === 'settings') await settingsScreen(config);
-    if (choice === 'add') await runCommand(['add', await input({ message: 'Skill folder path:' })]);
+    if (choice === 'add') {
+      const source = await input({ message: 'Skill folder path:' });
+      await runCommand(['add', promptPath(source)]);
+    }
     if (choice === 'import-local') {
       const source = await chooseImportSource();
       if (source) await runCommand(['import', source]);
@@ -3018,8 +3026,8 @@ async function targetsScreen(config) {
       'target',
       'add',
       name,
-      targetPath,
-      ...(scanPath ? ['--scan-path', scanPath] : []),
+      promptPath(targetPath),
+      ...(scanPath ? ['--scan-path', promptPath(scanPath)] : []),
       ...(autoAdopt ? [] : ['--no-auto-adopt']),
     ]);
   } else if (choice.startsWith('target:')) {
@@ -3159,7 +3167,7 @@ async function instructionProfileSettingsScreen(config, device) {
       message: 'Profile name',
       default: config.deviceId,
     });
-    await runCommand(['instructions', 'import', '--name', name, '--from', sourcePath]);
+    await runCommand(['instructions', 'import', '--name', name, '--from', promptPath(sourcePath)]);
     return;
   }
   if (choice === 'fork') {
@@ -3182,7 +3190,7 @@ async function instructionProfileSettingsScreen(config, device) {
       message: 'Additional global instructions path',
       default: suggestedPath,
     });
-    await runCommand(['instructions', 'link', targetPath]);
+    await runCommand(['instructions', 'link', promptPath(targetPath)]);
     return;
   }
   if (choice === 'unlink') {
@@ -3193,7 +3201,7 @@ async function instructionProfileSettingsScreen(config, device) {
         value: candidate,
       })),
     });
-    await runCommand(['instructions', 'unlink', targetPath]);
+    await runCommand(['instructions', 'unlink', promptPath(targetPath)]);
     return;
   }
   if (choice === 'disable'

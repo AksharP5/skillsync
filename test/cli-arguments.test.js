@@ -63,7 +63,7 @@ exit 1
   await mkdir(path.join(home, '.config', 'opencode', 'skills', 'imported'), { recursive: true });
   await writeFile(path.join(home, '.config', 'opencode', 'skills', 'imported', 'SKILL.md'), '# Imported\n');
 
-  const run = (args) => execFileAsync(process.execPath, [cliPath, ...args], {
+  const run = (args, nodeArgs = []) => execFileAsync(process.execPath, [...nodeArgs, cliPath, ...args], {
     cwd: home,
     env: {
       ...process.env,
@@ -346,6 +346,42 @@ test('an omitted plugin subcommand is equivalent to status for either alias and 
     }
   }
   assert.deepEqual(await snapshot(), before);
+});
+
+test('the TUI treats paths named like command options as literal paths', async (t) => {
+  const { home, vault, run } = await fixture(t);
+  const paths = ['-h', '--help', '--no-install', '--name'];
+  for (const [i, name] of paths.entries()) {
+    await mkdir(path.join(home, name));
+    await writeFile(path.join(home, name, 'SKILL.md'), `---\nname: local-${i}\n---\n${name}\n`);
+  }
+  await writeFile(path.join(home, '--from'), '# Alternate instructions\n');
+  const choices = [...paths.map(() => 'add'), 'targets', 'add', 'settings', 'toggle-instructions', 'import',
+    'settings', 'toggle-instructions', 'link', 'quit'];
+  const inputs = [...paths, 'extra', '--global', '-t', '--from', 'menu-profile', '--link'];
+  await writeFile(path.join(home, 'prompts.mjs'), `const choices = ${JSON.stringify(choices)};
+const inputs = ${JSON.stringify(inputs)};
+export async function select() { return choices.shift(); }
+export async function input() { return inputs.shift(); }
+export async function confirm() { return false; }
+`);
+  await writeFile(path.join(home, 'loader.mjs'), `export function resolve(id, context, next) {
+  return id === '@inquirer/prompts' ? {url:new URL('./prompts.mjs', import.meta.url).href,shortCircuit:true} : next(id, context);
+}`);
+  const preload = path.join(home, 'preload.mjs');
+  await writeFile(preload, `import {register} from 'node:module';
+register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
+  const { stdout } = await run([], ['--import', preload]);
+  for (const [i, name] of paths.entries()) {
+    assert.equal(await readFile(path.join(vault, 'skills', `local-${i}`, 'SKILL.md'), 'utf8'),
+      await readFile(path.join(home, name, 'SKILL.md'), 'utf8'));
+  }
+  const device = await loadLocalDevice(vault, 'local');
+  assert.equal(device.targets.extra.path, path.join(home, '--global'));
+  assert.equal(device.targets.extra.scan_path, path.join(home, '-t'));
+  assert.equal(device.instructions.agents.profile, 'menu-profile');
+  assert.equal(await readFile(path.join(home, '--link'), 'utf8'), '# Alternate instructions\n');
+  assert.doesNotMatch(stdout, /Usage:/);
 });
 
 test('documented aliases, option order and dashed paths keep working', async (t) => {
