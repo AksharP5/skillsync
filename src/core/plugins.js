@@ -85,9 +85,9 @@ export function normalizePluginSelector(value) {
   if (separator <= 0 || separator === value.length - 1) {
     throw new Error(`Plugin selector must use plugin@marketplace: ${value}`);
   }
-  const name = assertSafePathSegment(value.slice(0, separator), 'Plugin name');
-  const marketplace = assertSafePathSegment(value.slice(separator + 1), 'Plugin marketplace');
-  return `${name}@${marketplace}`;
+  assertSafePathSegment(value.slice(0, separator), 'Plugin name');
+  assertSafePathSegment(value.slice(separator + 1), 'Plugin marketplace');
+  return value;
 }
 
 function selectorMarketplace(selector) {
@@ -115,6 +115,19 @@ function normalizeMarketplaces(plugins, value = {}) {
     .sort(([left], [right]) => left.localeCompare(right)));
 }
 
+function normalizeSelectors(plugins) {
+  return [...new Set(plugins.map(normalizePluginSelector))].sort();
+}
+
+function profileWithPlugins(profile, selectors, marketplaces = profile.marketplaces) {
+  const plugins = normalizeSelectors(selectors);
+  return {
+    ...profile,
+    plugins,
+    ...(profile.provider === 'claude' && { marketplaces: normalizeMarketplaces(plugins, marketplaces) }),
+  };
+}
+
 function normalizeProfile(value, profile, agent) {
   if (!isPlainObject(value)) {
     throw new Error(`Invalid plugin profile: ${profile}`);
@@ -125,15 +138,12 @@ function normalizeProfile(value, profile, agent) {
     throw new Error(`Plugin profile name does not match its file: ${name} != ${expectedName}`);
   }
   const selectors = Array.isArray(value.plugins) ? value.plugins : [];
-  const plugins = [...new Set(selectors.map(normalizePluginSelector))].sort();
-  return {
+  return profileWithPlugins({
     version: 1,
     name,
     provider: agent,
     auto_adopt: value.auto_adopt === true,
-    plugins,
-    ...(agent === 'claude' && { marketplaces: normalizeMarketplaces(plugins, value.marketplaces) }),
-  };
+  }, selectors, value.marketplaces);
 }
 
 export function pluginProfileHash(profile) {
@@ -149,20 +159,17 @@ export async function savePluginProfile({
   agent = 'codex',
 }) {
   const profile = normalizeProfile({ name, plugins, marketplaces, auto_adopt: autoAdopt }, name, agent);
-  await writeJson(pluginProfilePath(vaultPath, profile.name, agent), profile);
+  return writePluginProfile(vaultPath, profile);
+}
+
+async function writePluginProfile(vaultPath, profile) {
+  await writeJson(pluginProfilePath(vaultPath, profile.name, profile.provider), profile);
   return profile;
 }
 
 export async function setPluginProfileAutoAdopt({ vaultPath, name, enabled, agent = 'codex' }) {
   const profile = await loadPluginProfile(vaultPath, name, agent);
-  return savePluginProfile({
-    vaultPath,
-    name: profile.name,
-    plugins: profile.plugins,
-    marketplaces: profile.marketplaces,
-    autoAdopt: enabled,
-    agent,
-  });
+  return writePluginProfile(vaultPath, { ...profile, auto_adopt: enabled === true });
 }
 
 export async function loadPluginProfile(vaultPath, name, agent = 'codex') {
@@ -195,7 +202,7 @@ export async function loadRemovedPlugins(vaultPath, profile, agent = 'codex') {
 
 export async function saveRemovedPlugins({ vaultPath, profile, plugins, agent = 'codex' }) {
   const filePath = removedPluginsPath(vaultPath, profile, agent);
-  const selectors = [...new Set(plugins.map(normalizePluginSelector))].sort();
+  const selectors = normalizeSelectors(plugins);
   if (!selectors.length) {
     await rm(filePath, { force: true });
     return;
@@ -244,21 +251,18 @@ export async function listPluginAssignments(vaultPath, agent = 'codex') {
   return assignments;
 }
 
-function pluginSelector(plugin, label) {
-  if (!isPlainObject(plugin)) {
-    throw new Error(`Invalid installed ${label} plugin`);
-  }
-  if (plugin.pluginId) return normalizePluginSelector(plugin.pluginId);
-  const name = plugin.name;
-  const marketplace = plugin.marketplaceName || plugin.marketplace;
-  if (typeof name !== 'string' || typeof marketplace !== 'string') {
-    throw new Error(`Invalid installed ${label} plugin`);
-  }
-  return normalizePluginSelector(`${name}@${marketplace}`);
-}
-
 function normalizeInstalledPlugin(plugin, label) {
-  const selector = pluginSelector(plugin, label);
+  if (!isPlainObject(plugin)) throw new Error(`Invalid installed ${label} plugin`);
+  let selector = plugin.pluginId;
+  if (!selector) {
+    const name = plugin.name;
+    const marketplace = plugin.marketplaceName || plugin.marketplace;
+    if (typeof name !== 'string' || typeof marketplace !== 'string') {
+      throw new Error(`Invalid installed ${label} plugin`);
+    }
+    selector = `${name}@${marketplace}`;
+  }
+  selector = normalizePluginSelector(selector);
   const separator = selector.lastIndexOf('@');
   return {
     selector,
@@ -352,19 +356,12 @@ export function importablePluginSelectors(plugins, agent = 'codex') {
     .sort();
 }
 
-function reportedPluginInventory(plugins, agent) {
-  return plugins
-    .filter((plugin) => isPortable(plugin, agent))
-    .map(({ selector, name, marketplace, enabled }) => ({
-      selector,
-      name,
-      marketplace,
-      enabled,
-    }));
+function reportedPlugin({ selector, name, marketplace, enabled }) {
+  return { selector, name, marketplace, enabled };
 }
 
-function reportedMarketplaces(plugins, marketplaces, agent) {
-  const used = new Set(plugins.filter((plugin) => isPortable(plugin, agent)).map(({ marketplace }) => marketplace));
+function reportedMarketplaces(installed, marketplaces) {
+  const used = new Set(installed.map(({ marketplace }) => marketplace));
   return Object.fromEntries(Object.entries(marketplaces)
     .filter(([name, source]) => used.has(name) && isMarketplaceSource(source)));
 }
@@ -401,11 +398,7 @@ export function effectivePluginProfile(profile, {
     }
   }
   for (const selector of removed) plugins.delete(selector);
-  return normalizeProfile({
-    ...normalized,
-    plugins: [...plugins],
-    marketplaces: Object.fromEntries(sources),
-  }, normalized.name, agent);
+  return profileWithPlugins(normalized, [...plugins], Object.fromEntries(sources));
 }
 
 /**
@@ -461,10 +454,7 @@ function parsePluginReport(raw, deviceId, agent, warnings) {
     profile_hash: text('profile_hash'),
     applied_profile: text('applied_profile'),
     applied_profile_hash: text('applied_profile_hash'),
-    installed: list('installed', (entry) => {
-      const { selector, name, marketplace, enabled } = normalizeInstalledPlugin(entry, label);
-      return { selector, name, marketplace, enabled };
-    }),
+    installed: list('installed', (entry) => reportedPlugin(normalizeInstalledPlugin(entry, label))),
     marketplaces: Object.fromEntries(marketplaces.filter(([name, source]) => {
       const valid = isMarketplaceSource(source) && isSafeSegment(name);
       if (!valid) ignore('marketplaces entry');
@@ -525,14 +515,8 @@ export async function removePluginFromProfile({ vaultPath, deviceId, selector, a
     .filter((state) => assigned.has(state.device_id)
       && state.installed.some((plugin) => plugin.selector === target))
     .map((state) => state.device_id);
-  await savePluginProfile({
-    vaultPath,
-    name: profile.name,
-    plugins: profile.plugins.filter((plugin) => plugin !== target),
-    marketplaces: profile.marketplaces,
-    autoAdopt: profile.auto_adopt,
-    agent,
-  });
+  const remaining = profile.plugins.filter((plugin) => plugin !== target);
+  await writePluginProfile(vaultPath, profileWithPlugins(profile, remaining));
   await saveRemovedPlugins({ vaultPath, profile: profile.name, plugins: [...removed, target], agent });
   return { profile: profile.name, installedOn };
 }
@@ -794,6 +778,7 @@ function pluginReport({ agent, deviceId, assignment, profile, inspection }) {
   const disabled = desired.filter((selector) => installedBySelector.get(selector)?.enabled === false);
   const profileHash = profile ? pluginProfileHash(profile) : null;
   const applied = Boolean(inspection && profile && !missing.length && !disabled.length);
+  const inventory = installed.filter((plugin) => isPortable(plugin, agent)).map(reportedPlugin);
   return {
     version: 1,
     device_id: assertSafePathSegment(deviceId, 'Device ID'),
@@ -802,8 +787,8 @@ function pluginReport({ agent, deviceId, assignment, profile, inspection }) {
     profile_hash: profileHash,
     applied_profile: applied ? assignment.profile : null,
     applied_profile_hash: applied ? profileHash : null,
-    installed: reportedPluginInventory(installed, agent),
-    ...(inspection && agent === 'claude' && { marketplaces: reportedMarketplaces(installed, inspection.marketplaces, agent) }),
+    installed: inventory,
+    ...(inspection && agent === 'claude' && { marketplaces: reportedMarketplaces(inventory, inspection.marketplaces) }),
     missing,
     disabled,
   };
@@ -901,42 +886,27 @@ export async function syncPlugins({
   for (const plugin of inspection.installed) failed.delete(plugin.selector);
   if (ownReportUnreadable) warnings.push(rewrote);
 
+  const inspectionErrors = inspection.error ? [inspection.error] : [];
   const nextLocal = {
     ...local,
     failed: Object.fromEntries(failed),
-    warnings: [...new Set([...(inspection.error ? [inspection.error] : []), ...warnings])],
+    warnings: [...new Set([...inspectionErrors, ...warnings])],
   };
   // Lets the daemon log a problem once instead of every cycle.
   const errorsChanged = !isDeepStrictEqual(nextLocal, local);
   if (errorsChanged) await writePrivateJson(localPath, { version: 1, ...nextLocal });
-  const errors = [...new Set([
-    ...(inspection.error ? [inspection.error] : []),
-    ...installErrors,
-    ...warnings,
-  ])];
-  if (!inspection.available) {
-    const unavailable = pluginReport({ agent, deviceId, assignment, profile });
-    // Keeps the last good report; only an unreadable one is replaced.
-    if (ownReportUnreadable) await publishPluginReport(vaultPath, unavailable, { repairOnly: true });
-    return {
-      ...(previousState || unavailable),
-      available: false,
-      errors,
-      failed: nextLocal.failed,
-      errorsChanged,
-    };
-  }
-
-  const report = pluginReport({ agent, deviceId, assignment, profile, inspection });
-  await publishPluginReport(vaultPath, report);
+  const { available } = inspection;
+  const report = pluginReport({ agent, deviceId, assignment, profile, inspection: available ? inspection : undefined });
+  // Without a live inspection, only replace an unreadable report.
+  if (available || ownReportUnreadable) await publishPluginReport(vaultPath, report, { repairOnly: !available });
   const installed = new Set(inspection.installed.map(({ selector }) => selector));
   return {
-    ...report,
-    available: true,
-    errors,
+    ...(available ? report : previousState || report),
+    available,
+    errors: [...new Set([...inspectionErrors, ...installErrors, ...warnings])],
     failed: nextLocal.failed,
     errorsChanged,
-    ...(provider.update && profile && {
+    ...(available && provider.update && profile && {
       updateTargets: {
         marketplaces: Object.keys(profile.marketplaces)
           .filter((marketplace) => Object.hasOwn(inspection.marketplaces, marketplace)),
