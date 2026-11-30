@@ -902,7 +902,6 @@ for (const [rewriteLegacyManifest, title] of [
     assert.deepEqual(await readFile(reportPath), reportBefore);
     assert.equal(await readlink(remote), originalLink);
     assert.equal(await readFile(originalProfile, 'utf8'), '# Original\n');
-    if (rewriteLegacyManifest) return;
 
     await initializeLocalPathState(options);
     await applyGlobalInstructions(options);

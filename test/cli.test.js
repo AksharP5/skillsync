@@ -1320,7 +1320,7 @@ test('Cursor CLI instructions enable from an existing profile and remain stable 
   assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Shared instructions\n$/);
 });
 
-test('explicit OpenCode import manages that file before linking an existing Codex path', async (t) => {
+for (const sourceFlag of ['--from', '--path']) test(`explicit OpenCode import with ${sourceFlag} preserves Codex until linked`, async (t) => {
   const root = await tempDir(t);
   const home = path.join(root, 'home');
   const vault = path.join(home, '.skillsync', 'repo');
@@ -1358,7 +1358,7 @@ test('explicit OpenCode import manages that file before linking an existing Code
   }, null, 2)}\n`);
   await writeConfig(home, vault, 'macbook');
 
-  const imported = await runCli(home, ['instructions', 'import', '--name', 'macbook', '--from', opencode]);
+  const imported = await runCli(home, ['instructions', 'import', '--name', 'macbook', sourceFlag, opencode]);
   assert.match(imported.stdout, /Imported global instructions profile: macbook/);
   assert.match(imported.stdout, /Preserved previous local path/);
   const profile = path.join(vault, 'globals', 'agents', 'macbook.md');
