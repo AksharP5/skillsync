@@ -58,7 +58,7 @@ The initial set contains the stored selectors. By induction over assignments and
 
 ## Supported Node versions
 
-SkillSync and its locked prompt dependency declare their Node versions as alternatives separated by `||`. For any Node version, membership means at least one alternative accepts that version. Reordering alternatives preserves that result. Comparing the sorted alternatives in the manifest and lockfile therefore establishes that the three declarations accept the same versions under the same semver rules. Runtime behavior has separate evidence at four Node versions on two operating systems. [Package declarations](../test/cli-startup.test.js) · [CI matrix](../.github/workflows/ci.yml)
+The package manifest, the lockfile root and the locked prompt dependency must declare the same Node engine alternatives. A range accepts a version if any alternative accepts it, so sorting the alternatives preserves membership for every version. When npm is available, `npm query` checks seven accepted and eight rejected versions against the manifest and the locked dependency. These cover the 20.17, 22.13 and 23.5 cutoffs, Node 24 and the excluded 19 and 21 lines. The three prerelease cases are release candidates at the cutoffs, where semver's default rules and npm's install check agree. The exact comparison establishes parity under either set of rules. CI separately exercises four Node versions on two operating systems. [Package declarations](../test/cli-startup.test.js) · [CI matrix](../.github/workflows/ci.yml)
 
 ## Git recovery
 
