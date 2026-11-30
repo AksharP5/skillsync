@@ -1434,9 +1434,12 @@ async function instructionsCommand(rest = []) {
       vaultPath: config.repoPath,
       deviceId: config.deviceId,
       targetPath,
+      includeDetachStatus: true,
     });
     await syncInstructionChanges(config);
-    console.log(`Unlinked ${result.destination}; a standalone local copy remains.`);
+    console.log(result.detached
+      ? `Unlinked ${result.destination}; a standalone local copy remains.`
+      : `Unlinked ${result.destination} from this device's configuration.`);
     return;
   }
   if (subcommand === 'enable') {
@@ -3168,7 +3171,7 @@ async function instructionProfileSettingsScreen(config, device) {
   }
   if (choice === 'unlink') {
     const targetPath = await select({
-      message: 'Path to leave as a standalone copy',
+      message: 'Global instructions path to unlink',
       choices: unlinkablePaths.map((candidate) => ({
         name: candidate,
         value: candidate,

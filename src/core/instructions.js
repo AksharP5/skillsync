@@ -177,17 +177,41 @@ async function canonicalDestination(targetPath) {
   return parent ? path.join(parent, path.basename(destination)) : destination;
 }
 
-// Match directory aliases while keeping each instruction link's own filename.
+function asciiLowercaseBasename(filePath) {
+  return path.basename(filePath).replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+
+// Compare canonical parents without following the instruction links themselves.
+async function sameInstructionEntry(left, right) {
+  if (left === right) return true;
+  const directory = path.dirname(left);
+  const name = asciiLowercaseBasename(left);
+  if (directory !== path.dirname(right) || name !== asciiLowercaseBasename(right)) return false;
+
+  const [first, second] = await Promise.all([left, right].map((file) => pathInfo(file, { bigint: true })));
+  if (!first || !second || first.dev !== second.dev || first.ino !== second.ino) return false;
+
+  const entries = await readdir(directory);
+  // Distinct directory entries can share an inode through hard links.
+  if (entries.includes(path.basename(left)) && entries.includes(path.basename(right))) return false;
+  const matches = entries.filter((entry) => asciiLowercaseBasename(entry) === name);
+  const observed = matches.length === 1
+    ? await pathInfo(path.join(directory, matches[0]), { bigint: true })
+    : null;
+  if (observed?.ino && observed.dev === first.dev && observed.ino === first.ino) return true;
+  throw new Error(`Cannot verify that these instruction paths reach the same entry: ${left} and ${right}`);
+}
+
 async function instructionPathsAt(paths, targetPath) {
   const destination = resolvedDestination(targetPath);
-  const name = path.basename(destination);
+  const name = asciiLowercaseBasename(destination);
   const matching = [];
   let canonical;
   for (const resolved of new Set(paths.map(resolvedDestination))) {
     if (resolved === destination) matching.push(resolved);
-    else if (path.basename(resolved) === name) {
+    else if (asciiLowercaseBasename(resolved) === name) {
       canonical ??= await canonicalDestination(destination);
-      if (await canonicalDestination(resolved) === canonical) matching.push(resolved);
+      if (await sameInstructionEntry(await canonicalDestination(resolved), canonical)) matching.push(resolved);
     }
   }
   return matching;
@@ -258,8 +282,8 @@ export async function deviceHasClaude({
 }
 
 export async function unlinkableGlobalInstructionsPaths(paths) {
-  const name = path.basename(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
-  if (!paths.some((targetPath) => path.basename(resolvedDestination(targetPath)) === name)
+  const name = asciiLowercaseBasename(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
+  if (!paths.some((targetPath) => asciiLowercaseBasename(resolvedDestination(targetPath)) === name)
     || !await deviceHasClaude()) return paths;
   const managed = new Set(await instructionPathsAt(paths, DEFAULT_CLAUDE_INSTRUCTIONS_PATH));
   return managed.size ? paths.filter((targetPath) => !managed.has(resolvedDestination(targetPath))) : paths;
@@ -796,6 +820,7 @@ async function unlinkPath({
   vaultPath,
   deviceId = defaultDeviceId(),
   targetPath,
+  includeDetachStatus = false,
 }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const agents = device.instructions.agents;
@@ -817,12 +842,21 @@ async function unlinkPath({
     throw new Error('Cannot unlink the only global instructions path; disable the profile instead');
   }
   const remainingDestinations = new Set(await Promise.all(paths.map(canonicalDestination)));
-  const stillLinked = remainingDestinations.has(await canonicalDestination(destination));
+  const canonical = await canonicalDestination(destination);
+  let stillLinked = remainingDestinations.has(canonical);
+  if (!stillLinked) {
+    for (const remaining of remainingDestinations) {
+      if (!await sameInstructionEntry(remaining, canonical)) continue;
+      stillLinked = true;
+      break;
+    }
+  }
   const applied = agents?.applied_profile;
   const owned = await ownedProfileAt(destination, vaultPath);
-  if (!stillLinked && applied && owned === applied) {
+  const detached = !stillLinked && Boolean(applied) && owned === applied;
+  if (detached) {
     await requireProfile(vaultPath, applied);
-    const content = await projectedInstructionsContent(vaultPath, applied, targetPath);
+    const content = await projectedInstructionsContent(vaultPath, applied, destination);
     await writeAtomic(destination, content);
   } else if (!stillLinked && owned) {
     throw new Error(`Refusing to unlink a different global instructions profile: ${destination}`);
@@ -833,6 +867,7 @@ async function unlinkPath({
     targetPaths: paths,
     appliedProfile: applied,
   });
+  if (includeDetachStatus) return { destination, paths, detached };
   return { destination, paths };
 }
 
