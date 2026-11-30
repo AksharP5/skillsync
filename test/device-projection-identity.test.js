@@ -19,16 +19,21 @@ import {
 import { addSkillToVault, loadRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
+async function renamedSkillVault(t) {
+  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-identity-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vaultPath = path.join(root, 'vault');
+  const sourcePath = path.join(root, 'original');
+  await writeNamedSkill(sourcePath, 'original');
+  await addSkillToVault({ vaultPath, sourcePath, name: 'renamed' });
+  return { root, vaultPath };
+}
+
 for (const mode of ['symlink', 'copy']) {
   test(`renamed ${mode} projections protect the canonical skill until remote removal is reported`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-identity-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const vaultPath = path.join(root, 'vault');
-    const sourcePath = path.join(root, 'original');
+    const { root, vaultPath } = await renamedSkillVault(t);
     const targetPath = path.join(root, 'remote');
     const options = { vaultPath, deviceId: 'remote' };
-    await writeNamedSkill(sourcePath, 'original');
-    await addSkillToVault({ vaultPath, sourcePath, name: 'renamed' });
     await addTarget({ ...options, name: 'codex', targetPath, mode });
     await installSkill({ ...options, skillName: 'renamed', targets: ['codex'] });
     await applyLinks(options);
@@ -62,14 +67,9 @@ for (const mode of ['symlink', 'copy']) {
 }
 
 test('scans resolve vault identity through aliased vault and scan roots', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const canonicalVault = path.join(root, 'vault');
+  const { root, vaultPath: canonicalVault } = await renamedSkillVault(t);
   const vaultPath = path.join(root, 'vault-alias');
-  const sourcePath = path.join(root, 'original');
   const targetPath = path.join(root, 'target');
-  await writeNamedSkill(sourcePath, 'original');
-  await addSkillToVault({ vaultPath: canonicalVault, sourcePath, name: 'renamed' });
   await symlink(canonicalVault, vaultPath, 'dir');
   await mkdir(targetPath);
   await symlink(path.join(canonicalVault, 'skills'), path.join(targetPath, 'linked-skills'), 'dir');
@@ -84,13 +84,8 @@ test('scans resolve vault identity through aliased vault and scan roots', async 
 });
 
 test('scans keep frontmatter names for unmanaged paths with unrelated markers or links', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const vaultPath = path.join(root, 'vault');
-  const sourcePath = path.join(root, 'original');
+  const { root, vaultPath } = await renamedSkillVault(t);
   const targetPath = path.join(root, 'target');
-  await writeNamedSkill(sourcePath, 'original');
-  await addSkillToVault({ vaultPath, sourcePath, name: 'renamed' });
   const options = { vaultPath, deviceId: 'local' };
   await addTarget({ ...options, name: 'codex', targetPath });
   const markers = {
