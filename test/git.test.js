@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   applyLinks,
@@ -26,10 +26,6 @@ import { addSkillToVault, ensureVault, loadRegistry, rebuildRegistry } from '../
 import { syncVault } from '../src/core/sync.js';
 import { checkVault, checkVaultForPush } from '../src/core/check.js';
 import { assignPluginProfile, savePluginProfile } from '../src/core/plugins.js';
-
-async function tempDir() {
-  return mkdtemp(path.join(tmpdir(), 'skillsync-git-test-'));
-}
 
 async function configureUser(repoPath) {
   await git(['config', 'user.email', 'test@example.invalid'], repoPath);
@@ -75,9 +71,8 @@ async function writeDesiredDevice(vaultPath, deviceId, installed = {}, generatio
   }, null, 2)}\n`);
 }
 
-async function pushRaceFixture(t, duringPush = '') {
+async function pushRaceFixture(duringPush = '') {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   const remote = path.join(root, 'remote.git');
   const local = path.join(root, 'local');
   const other = path.join(root, 'other');
@@ -160,9 +155,8 @@ test('sync keeps registry hashes stable across clones with different ignored fil
   assert.equal((await loadRegistry(vault)).skills.captions.hash, JSON.parse(before).skills.captions.hash);
 });
 
-test('synced hashes scope ignored files to normalized directories and retain tracked files', async (t) => {
+test('synced hashes scope ignored files to normalized directories and retain tracked files', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   const vault = path.join(root, 'vault with spaces');
   await git(['init', vault]);
   await writeFile(path.join(vault, '.gitignore'), '*.cache\n');
@@ -297,8 +291,8 @@ test('syncVault pushes existing ahead commits after pulling remote changes', asy
   assert.match(stdout, /remote change/);
 });
 
-test('syncVault applies pulled content and assignment generations before retrying a push', async (t) => {
-  const { root, remote, local, other, target, options, skillPath } = await pushRaceFixture(t);
+test('syncVault applies pulled content and assignment generations before retrying a push', async () => {
+  const { root, remote, local, other, target, options, skillPath } = await pushRaceFixture();
   await rm(path.join(target, 'demo'), { recursive: true });
   await mkdir(path.join(other, 'skills', 'extra'));
   await writeFile(path.join(other, 'skills', 'extra', 'SKILL.md'), '# Extra\n');
@@ -329,8 +323,8 @@ test('syncVault applies pulled content and assignment generations before retryin
   assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\npush\n');
 });
 
-test('syncVault validates newly pulled content before applying retry projections', async (t) => {
-  const { root, remote, local, other, target, options } = await pushRaceFixture(t);
+test('syncVault validates newly pulled content before applying retry projections', async () => {
+  const { root, remote, local, other, target, options } = await pushRaceFixture();
   await writeFile(path.join(other, 'unsafe.txt'), `ghp_${'a'.repeat(25)}\n`);
   await commitAllIfChanged(other, 'unsafe remote content');
 
@@ -343,8 +337,8 @@ test('syncVault validates newly pulled content before applying retry projections
   assert.equal((await git(['status', '--porcelain'], local)).stdout, '');
 });
 
-test('syncVault preserves copy edits made while the first push is in flight', async (t) => {
-  const { root, remote, other, target, options } = await pushRaceFixture(t,
+test('syncVault preserves copy edits made while the first push is in flight', async () => {
+  const { root, remote, other, target, options } = await pushRaceFixture(
     `printf '# Local edit\\n' > "$fixture_root/target/demo/SKILL.md"`);
   await commitAllIfChanged(other, 'remote content update');
 
@@ -356,8 +350,8 @@ test('syncVault preserves copy edits made while the first push is in flight', as
   assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\n');
 });
 
-test('syncVault rolls back retry projections when a later reconciliation step fails', async (t) => {
-  const { root, remote, local, other, target, options, skillPath } = await pushRaceFixture(t);
+test('syncVault rolls back retry projections when a later reconciliation step fails', async () => {
+  const { root, remote, local, other, target, options, skillPath } = await pushRaceFixture();
   await writeDesiredDevice(other, options.deviceId, { demo: ['codex'] }, 2);
   await mkdir(path.join(other, 'plugins', 'assignments'), { recursive: true });
   await writeFile(path.join(other, 'plugins', 'assignments', 'test.json'), JSON.stringify({
@@ -379,8 +373,8 @@ test('syncVault rolls back retry projections when a later reconciliation step fa
   assert.equal(await readFile(path.join(root, 'push-attempts'), 'utf8'), 'push\n');
 });
 
-test('a sync that rebases keeps its plugin errors and tries a failed install only once', async (t) => {
-  const { options, other } = await pushRaceFixture(t);
+test('a sync that rebases keeps its plugin errors and tries a failed install only once', async () => {
+  const { options, other } = await pushRaceFixture();
   await commitAllIfChanged(other, 'remote content update');
   const selector = 'deploy@anthropic-plugin-directory';
   await savePluginProfile({ vaultPath: options.vaultPath, name: 'shared', plugins: [selector], agent: 'claude' });
@@ -405,9 +399,8 @@ test('a sync that rebases keeps its plugin errors and tries a failed install onl
   ]);
 });
 
-test('a push never introduces an unreadable plugin report but tolerates one already upstream', async (t) => {
+test('a push never introduces an unreadable plugin report but tolerates one already upstream', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   const upstream = path.join(root, 'upstream');
   const local = path.join(root, 'local');
   const report = path.join('plugins', 'state', 'other.json');
@@ -433,8 +426,8 @@ test('a push never introduces an unreadable plugin report but tolerates one alre
   await assert.rejects(() => checkVaultForPush(local), /Invalid JSON: plugins\/state\/other\.json/);
 });
 
-test('pushWithPullRebaseRetry stops after a second push rejection', async (t) => {
-  const { root, remote, local, other } = await pushRaceFixture(t);
+test('pushWithPullRebaseRetry stops after a second push rejection', async () => {
+  const { root, remote, local, other } = await pushRaceFixture();
   await commitAllIfChanged(other, 'remote content update');
   await commitAllIfChanged(local, 'local change');
   let validations = 0;

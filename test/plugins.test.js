@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   assignPluginProfile,
   effectivePluginProfile,
@@ -20,13 +20,8 @@ import {
   syncPlugins,
 } from '../src/core/plugins.js';
 
-async function tempDir() {
-  return mkdtemp(path.join(tmpdir(), 'skillsync-plugins-test-'));
-}
-
-test('plugin sync reads other device reports only for auto-adoption and skips unreadable ones', async (t) => {
+test('plugin sync reads other device reports only for auto-adoption and skips unreadable ones', async () => {
   const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
   await savePluginProfile({ vaultPath, name: 'shared', plugins: ['demo@local'] });
   await assignPluginProfile({ vaultPath, deviceId: 'local', profile: 'shared' });
   const unrelatedReport = pluginStatePath(vaultPath, 'other');
@@ -48,9 +43,8 @@ test('plugin sync reads other device reports only for auto-adoption and skips un
   assert.deepEqual(adopting.errors, ['Skipped the unreadable Codex plugin report for other']);
 });
 
-test('idle plugin sync preserves the report file while inspecting fresh inventory', async (t) => {
+test('idle plugin sync preserves the report file while inspecting fresh inventory', async () => {
   const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
   const deviceId = 'local';
   await savePluginProfile({ vaultPath, name: 'shared', plugins: ['demo@local'] });
   await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
@@ -266,9 +260,8 @@ test('plugin sync installs only missing selections and preserves extra plugins',
   });
 });
 
-test('plugin reports ignore package updates and product-managed inventory', async (t) => {
+test('plugin reports ignore package updates and product-managed inventory', async () => {
   const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
   const deviceId = 'mac';
   const pluginId = 'github@openai-curated';
   await savePluginProfile({ vaultPath, name: 'shared', plugins: [pluginId] });
@@ -456,9 +449,8 @@ test('failed inspection leaves the last durable report unchanged', async () => {
   assert.equal(Object.hasOwn(reported, 'errors'), false);
 });
 
-test('malformed plugin inventories preserve the last report and auto-adopted selections', async (t) => {
+test('malformed plugin inventories preserve the last report and auto-adopted selections', async () => {
   const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
   const deviceId = 'vps';
   const profile = await savePluginProfile({
     vaultPath,
