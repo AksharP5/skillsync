@@ -18,6 +18,50 @@ async function createVault(t, packs) {
   return vaultPath;
 }
 
+test('source overrides replace HyperFrames defaults and agree with the generated source sections', async (t) => {
+  const vaultPath = await createVault(t, {});
+  await saveRegistry(vaultPath, { skills: { ordinary: {}, 'motion-graphics': {}, hyperframes: {} } });
+  const labels = [
+    ['curated', 'Mine / curated'],
+    ['generated', 'Generated / experimental'],
+    ['third_party', 'Third-party / imported'],
+    ['bundled', 'Bundled / default'],
+    ['unknown', 'Unclassified'],
+  ];
+  for (const [overrides, source] of [
+    [[], 'curated'],
+    [['unknown'], 'unknown'],
+    [['custom-source'], 'unknown'],
+    [['generated', 'unknown'], 'unknown'],
+    [['unknown', 'generated'], 'generated'],
+    [['generated', 'custom-source'], 'unknown'],
+    [['user'], 'curated'],
+    [['mine'], 'curated'],
+    [['personal'], 'curated'],
+    [['third_party'], 'third_party'],
+    [['third-party'], 'third_party'],
+    [['bundled'], 'bundled'],
+  ]) {
+    const packs = { hyperframes: ['hyperframes', 'motion-graphics', 'ordinary'] };
+    const sources = Object.fromEntries(overrides.map((label) => [label, ['hyperframes', 'absent', 'hyperframes']]));
+    await writeJson(path.join(vaultPath, 'groups.json'), { packs, sources });
+    const { sourceCounts } = await generateGroups({ vaultPath });
+    const context = JSON.stringify(overrides);
+    const expected = { curated: ['motion-graphics'], unknown: ['ordinary'] };
+    (expected[source] ??= []).unshift('hyperframes');
+    const summaryOrder = [...new Set([source, 'curated', 'unknown'])];
+    assert.deepEqual(Object.entries(sourceCounts), summaryOrder.map((key) => [key, expected[key].length]), context);
+
+    const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+    const sections = index.split('## Sources\n\n')[1].split('\n\n## Packs')[0];
+    assert.equal(sections, labels.filter(([key]) => expected[key]).map(([key, label]) => [
+      `### ${label} (${expected[key].length})`,
+      '',
+      ...expected[key].map((name) => `- [${name}](skills/${name}/SKILL.md)`),
+    ].join('\n')).join('\n\n'), context);
+  }
+});
+
 test('generated packs and their links match the intersection of configured and available skills', async (t) => {
   const vaultPath = await createVault(t, { obsolete: ['example'] });
   const names = ['first', 'second', 'third'];

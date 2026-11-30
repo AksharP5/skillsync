@@ -148,7 +148,7 @@ export async function generateGroups({ vaultPath, write = true } = {}) {
   return {
     skillCount: skillNames.length,
     packCount: Object.keys(packs).length,
-    sourceCounts: countBySource(sourceMap),
+    sourceCounts: docs.sourceCounts,
     files: docs.files,
   };
 }
@@ -199,18 +199,18 @@ function normalizePacks(packConfig, skillNames) {
 
 function buildSourceMap(sourceConfig, packs, skillNames) {
   const sources = new Map(skillNames.map((name) => [name, 'unknown']));
-  for (const [source, names] of Object.entries(sourceConfig)) {
-    if (!Array.isArray(names)) continue;
-    for (const name of names) {
-      if (sources.has(name)) sources.set(name, normalizeSource(source));
+  // Apply the built-in defaults before the explicit overrides in groups.json.
+  for (const name of packs.hyperframes?.skills || []) {
+    if (name.includes('hyperframes') || name === 'motion-graphics' || name === 'product-launch-video' || name === 'website-to-video') {
+      sources.set(name, 'curated');
     }
   }
 
-  // Safe, non-destructive defaults: skills explicitly created/managed as personal packs
-  // are curated unless the user overrides them in groups.json.
-  for (const name of packs.hyperframes?.skills || []) {
-    if (name.includes('hyperframes') || name === 'motion-graphics' || name === 'product-launch-video' || name === 'website-to-video') {
-      if (sources.get(name) === 'unknown') sources.set(name, 'curated');
+  for (const [source, names] of Object.entries(sourceConfig)) {
+    if (!Array.isArray(names)) continue;
+    const normalized = normalizeSource(source);
+    for (const name of names) {
+      if (sources.has(name)) sources.set(name, normalized);
     }
   }
 
@@ -271,7 +271,7 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
 
   groups.push('## Sources');
   groups.push('');
-  const sourceBuckets = bucketBySource(skillNames, sourceMap);
+  const sourceBuckets = bucketBySource(sourceMap);
   for (const source of ['curated', 'generated', 'third_party', 'bundled', 'unknown']) {
     const names = sourceBuckets[source] || [];
     if (!names.length) continue;
@@ -316,6 +316,7 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
       generated_at: now,
     }])),
     files,
+    sourceCounts: Object.fromEntries(Object.entries(sourceBuckets).map(([source, names]) => [source, names.length])),
   };
 }
 
@@ -382,20 +383,13 @@ function packPage(pack, legacy = false) {
   ].join('\n');
 }
 
-function bucketBySource(skillNames, sourceMap) {
+function bucketBySource(sourceMap) {
   const buckets = {};
-  for (const name of skillNames) {
-    const source = sourceMap.get(name) || 'unknown';
+  for (const [name, source] of sourceMap) {
     if (!buckets[source]) buckets[source] = [];
     buckets[source].push(name);
   }
   return buckets;
-}
-
-function countBySource(sourceMap) {
-  const counts = {};
-  for (const source of sourceMap.values()) counts[source] = (counts[source] || 0) + 1;
-  return counts;
 }
 
 function linkText(text) {
