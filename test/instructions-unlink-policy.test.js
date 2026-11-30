@@ -6,7 +6,7 @@ import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symli
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { loadLocalDevice } from '../src/core/device.js';
+import { configureGlobalInstructions, loadLocalDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 
 const execFileAsync = promisify(execFile);
@@ -168,7 +168,13 @@ test('unlink resolves a unique directory alias and keeps separately configured a
   await cli(['instructions', 'unlink', otherCodex]);
   assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, [codex, claude]);
   assert.equal((await lstat(codex)).isSymbolicLink(), true);
+  const legacyPaths = [codex, '~/.codex/AGENTS.md', claude];
+  await configureGlobalInstructions({
+    vaultPath: vault, deviceId: 'workstation', targetPaths: legacyPaths, appliedProfile: 'workstation',
+  });
+  assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, legacyPaths);
   await cli(['instructions', 'unlink', unconfiguredAlias]);
+  assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, [claude]);
   assert.equal((await lstat(codex)).isSymbolicLink(), false);
   assert.equal(await readFile(codex, 'utf8'), content);
 
@@ -182,6 +188,18 @@ test('unlink resolves a unique directory alias and keeps separately configured a
   assert.equal(await readFile(customClaude, 'utf8'), content);
   assert.equal((await lstat(claude)).isSymbolicLink(), true);
   assert.equal((await lstat(unrelated)).isSymbolicLink(), true);
+});
+
+test('a broken Claude directory does not block a custom unlink when Claude Code is absent', async (t) => {
+  const { home, cli } = await fixture(t, { installed: false });
+  const custom = path.join(home, 'project', 'CLAUDE.md');
+  await cli(['instructions', 'link', custom]);
+  await symlink('.claude', path.join(home, '.claude'), 'dir');
+
+  await cli(['instructions', 'unlink', custom]);
+
+  assert.equal((await lstat(custom)).isFile(), true);
+  assert.equal(await readFile(custom, 'utf8'), content);
 });
 
 for (const claudeOnly of [false, true]) {
