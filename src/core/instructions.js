@@ -513,15 +513,23 @@ export async function inspectGlobalInstructions({
 
 async function backupPath(destination) {
   const timestamp = new Date().toISOString().replace(/[-:.TZ]/g, '');
-  const base = `${destination}.skillsync-backup-${timestamp}`;
-  let candidate = base;
-  let suffix = 1;
-  while (await pathInfo(candidate)) {
-    candidate = `${base}-${suffix}`;
-    suffix += 1;
+  const marker = `.skillsync-backup-${timestamp}`;
+  const moveToBackup = async (base) => {
+    let candidate = base;
+    let suffix = 1;
+    while (await pathInfo(candidate)) {
+      candidate = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    await rename(destination, candidate);
+    return candidate;
+  };
+  try {
+    return await moveToBackup(`${destination}${marker}`);
+  } catch (error) {
+    if (error.code !== 'ENAMETOOLONG') throw error;
+    return moveToBackup(path.join(path.dirname(destination), `instructions${marker}`));
   }
-  await rename(destination, candidate);
-  return candidate;
 }
 
 async function createOwnedInstructionsSymlink(source, destination, { replace = false } = {}) {
