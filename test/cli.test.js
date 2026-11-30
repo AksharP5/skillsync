@@ -105,6 +105,54 @@ test('pack commands can use option-shaped names after the end-of-options marker'
   }
 });
 
+for (const [requested, declared] of [['Tools', 'tools'], ['café', 'cafe\u0301']]) {
+  test(`pack commands reject ${requested} declaring ${declared} and install the requested pack after repair`, async (t) => {
+    const home = await tempDir(t);
+    const vault = path.join(home, 'vault');
+    await writeConfig(home, vault);
+    const targetPath = path.join(home, 'target');
+    const remote = path.join(home, '.skillsync', 'test-remote.git');
+    const head = async () => (await git(['rev-parse', 'refs/heads/main'], remote)).stdout;
+    for (const skill of ['first', 'second']) {
+      await makeSkill(path.join(vault, 'skills'), skill, `# ${skill}\n`);
+    }
+    await rebuildRegistry(vault);
+    await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath, autoImport: false });
+    const packPath = path.join(vault, 'packs', `${requested}.json`);
+    await writeJson(path.join(vault, 'groups.json'), { packs: { [requested]: ['first'], [declared]: ['second'] } });
+    await writeJson(packPath, { name: declared, skills: ['second'], generated_by: 'skillsync groups' });
+    await git(['add', '-A'], vault);
+    await git(['commit', '-m', 'Seed a pack produced on a folding device'], vault);
+    await git(['push'], vault);
+    const remoteHead = await head();
+    const files = [packPath, path.join(vault, 'devices', 'test-device.json')];
+    const snapshot = () => Promise.all(files.map((file) => readFile(file)));
+    const before = await snapshot();
+    const aliased = await exists(path.join(vault, 'packs', `${declared}.json`));
+    const show = () => runCli(home, ['pack', 'show', requested]);
+    const install = () => runCli(home, ['pack', 'install', requested, '--target', 'codex']);
+
+    const { stdout, stderr } = await runCli(home, ['pack', 'list']);
+    assert.equal(stdout, aliased ? `${declared}\t1 skills\t\n` : '');
+    if (!aliased) assert.match(stderr, /Skipping pack name mismatch/);
+    for (const command of [show, install]) {
+      await assert.rejects(command, aliased ? /Ambiguous pack name/ : /Pack name mismatch/);
+    }
+    assert.deepEqual(await snapshot(), before);
+    assert.equal(await head(), remoteHead);
+    assert.equal(await exists(path.join(targetPath, 'second')), false);
+
+    await writeJson(packPath, { name: requested, skills: ['first'], generated_by: 'skillsync groups' });
+    assert.equal((await show()).stdout, `${requested} (1 skills)\n- first\n`);
+    await install();
+    assert.equal(await readFile(path.join(targetPath, 'first', 'SKILL.md'), 'utf8'), '# first\n');
+    assert.equal(await exists(path.join(targetPath, 'second')), false);
+    const published = JSON.parse((await git(['show', 'main:devices/test-device.json'], remote)).stdout);
+    assert.deepEqual(published.installed, { first: ['codex'] });
+    assert.notEqual(await head(), remoteHead);
+  });
+}
+
 test('single-skill commands keep literal names separate from options and deletion confirmation', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, 'vault');
