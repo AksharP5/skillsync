@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, cp, mkdtemp, mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, cp, mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   applyLinks,
@@ -21,8 +21,7 @@ import { syncVault } from '../src/core/sync.js';
 const posixOnly = { skip: process.platform === 'win32' };
 
 async function createCopy(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-copy-permissions-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-copy-permissions-');
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   const sourcePath = path.join(vaultPath, 'skills', 'example');

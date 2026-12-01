@@ -1,17 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
+import { seedReadmeVault } from '../test-support/git-vault.js';
+import { writePromptPreload } from '../test-support/prompt-preload.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
-const cliPath = path.resolve('src/cli.js');
 
 async function makeSkill(root, name, body) {
   const dir = path.join(root, name);
@@ -22,37 +20,23 @@ async function makeSkill(root, name, body) {
 
 async function commitFixture(repo) {
   await git(['init', repo]);
-  await git(['config', 'user.email', 'test@example.invalid'], repo);
-  await git(['config', 'user.name', 'SkillSync Test'], repo);
   await git(['add', '.'], repo);
   await git(['commit', '-m', 'fixture'], repo);
   await git(['branch', '-M', 'main'], repo);
 }
 
 async function fixture(t) {
-  const home = await mkdtemp(path.join(tmpdir(), 'skillsync-import-test-'));
-  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const home = await tempDir(t, 'skillsync-import-test-');
   const vault = path.join(home, 'vault');
   const remote = path.join(home, 'vault.git');
-  await mkdir(vault);
-  await writeFile(path.join(vault, 'README.md'), '# Test vault\n');
-  await commitFixture(vault);
-  await git(['init', '--bare', remote]);
-  await git(['remote', 'add', 'origin', remote], vault);
-  await git(['push', '-u', 'origin', 'main'], vault);
-  const configDir = path.join(home, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
-    version: 1,
-    repoPath: vault,
-    deviceId: 'test-device',
-  }));
+  await seedReadmeVault(vault, remote, 'fixture');
+  await writeCliConfig(home, vault, 'test-device');
   return {
     home,
     vault,
-    cli: (args, env = {}) => execFileAsync(process.execPath, [cliPath, ...args], {
+    cli: (args, env = {}) => runCli(home, args, {
       cwd: home,
-      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), ...env },
+      env: cliEnv(home, env),
     }),
   };
 }
@@ -79,32 +63,75 @@ async function managedImportFixture(t, { mode = 'copy', alias = false } = {}) {
   return { ...context, target, managed: path.join(target, 'a-managed') };
 }
 
-test('agent import reports unreadable containers before importing any skills', {
-  skip: !process.getuid || process.getuid() === 0,
-}, async (t) => {
+test('adding the canonical skill back to its vault preserves every file and the registry', async (t) => {
   const { home, vault, cli } = await fixture(t);
-  const source = path.join(home, '.codex', 'skills');
-  await makeSkill(source, 'readable', '# Readable');
-  const restricted = path.join(source, 'restricted');
-  await makeSkill(restricted, 'hidden', '# Hidden');
-  await chmod(restricted, 0o111);
-  try {
-    await assert.rejects(cli(['import', 'codex']), (error) => {
-      assert.equal(error.code, 1);
-      assert.match(error.stderr, /EACCES/);
-      assert.ok(error.stderr.includes(restricted));
-      assert.doesNotMatch(error.stdout, /added to vault/);
-      return true;
-    });
-  } finally {
-    await chmod(restricted, 0o700);
+  const skill = await makeSkill(home, 'shared', '# Original');
+  await writeFile(path.join(skill, 'notes.txt'), 'Keep these notes');
+  await cli(['add', skill]);
+  const vaultSkills = path.join(vault, 'skills');
+  const alias = path.join(home, 'skills-link');
+  await symlink(vaultSkills, alias, 'dir');
+  const registry = await readFile(path.join(vault, 'registry.json'), 'utf8');
+
+  for (const directory of [vaultSkills, alias]) {
+    const { stdout } = await cli(['add', path.join(directory, 'shared')]);
+    assert.match(stdout, /shared: already identical in vault/);
+    assert.equal(await readFile(path.join(vaultSkills, 'shared', 'SKILL.md'), 'utf8'), '---\nname: shared\n---\n# Original\n');
+    assert.equal(await readFile(path.join(vaultSkills, 'shared', 'notes.txt'), 'utf8'), 'Keep these notes');
+    assert.equal(await readFile(path.join(vault, 'registry.json'), 'utf8'), registry);
   }
-  assert.deepEqual(await readdir(path.join(vault, 'skills')), []);
-  assert.equal(await readFile(path.join(source, 'readable', 'SKILL.md'), 'utf8'),
-    '---\nname: readable\n---\n# Readable\n');
-  assert.equal(await readFile(path.join(restricted, 'hidden', 'SKILL.md'), 'utf8'),
-    '---\nname: hidden\n---\n# Hidden\n');
 });
+
+test('Hermes import uses each declared skill name and falls back to the folder name', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const skills = [
+    ['alternate-folder', 'declared', '---\nname: declared\n---\n# First\n'],
+    ['category/matching', 'matching', '---\nname: matching\n---\n# Second\n'],
+    ['category/unnamed', 'unnamed', '# Third\n'],
+  ];
+  for (const [relative, , contents] of skills) {
+    const folder = path.join(home, '.hermes', 'skills', relative);
+    await mkdir(folder, { recursive: true });
+    await writeFile(path.join(folder, 'SKILL.md'), contents);
+  }
+
+  await cli(['import', 'hermes']);
+
+  const registry = JSON.parse(await readFile(path.join(vault, 'registry.json'), 'utf8'));
+  assert.deepEqual(Object.keys(registry.skills).sort(), ['declared', 'matching', 'unnamed']);
+  for (const [, name, contents] of skills) {
+    assert.equal(await readFile(path.join(vault, 'skills', name, 'SKILL.md'), 'utf8'), contents);
+  }
+});
+
+for (const blocked of ['a-restricted', 'z-container/restricted']) {
+  test(`agent import stops before copying any skills when ${blocked} is unreadable`, {
+    skip: !process.getuid || process.getuid() === 0,
+  }, async (t) => {
+    const { home, vault, cli } = await fixture(t);
+    const source = path.join(home, '.codex', 'skills');
+    await makeSkill(source, 'readable', '# Readable');
+    const restricted = path.join(source, blocked);
+    await makeSkill(restricted, 'hidden', '# Hidden');
+    await chmod(restricted, 0o111);
+    try {
+      await assert.rejects(cli(['import', 'codex']), (error) => {
+        assert.equal(error.code, 1);
+        assert.match(error.stderr, /EACCES/);
+        assert.ok(error.stderr.includes(restricted));
+        assert.doesNotMatch(error.stdout, /added to vault/);
+        return true;
+      });
+    } finally {
+      await chmod(restricted, 0o700);
+    }
+    assert.deepEqual(await readdir(path.join(vault, 'skills')), []);
+    assert.equal(await readFile(path.join(source, 'readable', 'SKILL.md'), 'utf8'),
+      '---\nname: readable\n---\n# Readable\n');
+    assert.equal(await readFile(path.join(restricted, 'hidden', 'SKILL.md'), 'utf8'),
+      '---\nname: hidden\n---\n# Hidden\n');
+  });
+}
 
 for (const mode of ['copy', 'symlink']) {
   test(`agent import skips owned ${mode} projections and imports new standalone skills`, async (t) => {
@@ -141,7 +168,7 @@ test('interactive import omits renamed owned copies through a target directory a
   const { home, vault, target, managed, cli } = await managedImportFixture(t, { alias: true });
   const marker = await readFile(path.join(managed, '.skillsync-owned.json'), 'utf8');
   await makeSkill(target, 'z-new', '# New standalone skill');
-  await writeFile(path.join(home, 'prompts.mjs'), `import assert from 'node:assert/strict';
+  const preload = await writePromptPreload(home, `import assert from 'node:assert/strict';
 export async function checkbox({choices}) {
   assert.deepEqual(choices.map(({value}) => value.name), ['z-new']);
   return choices.map(({value}) => value);
@@ -150,13 +177,6 @@ export async function confirm() { throw Error('Unexpected confirm'); }
 export async function input() { throw Error('Unexpected input'); }
 export async function select() { throw Error('Unexpected select'); }
 `);
-  await writeFile(path.join(home, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true};
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(home, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
 
   await cli(['import', 'codex'], { NODE_OPTIONS: `--import=${preload}` });
 

@@ -2,7 +2,7 @@ import { chmod, lstat, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { assertSafePathSegment, readJson, writePrivateJson } from './fs.js';
+import { assertSafePathSegment, readJson, readOptionalFile, writeAtomic, writePrivateJson } from './fs.js';
 import { beginInventoryUpdate, recordInventoryPublication } from './git.js';
 
 export const GLOBAL_INSTALL_TARGET = 'global';
@@ -14,6 +14,16 @@ export function isGlobalInstallTarget(target) {
 export function assignedTargets(device, skillName) {
   const installed = device?.installed;
   return installed && Object.hasOwn(installed, skillName) ? installed[skillName] : [];
+}
+
+export function skillAssignmentTargets(device, skillName, globalSkills) {
+  const assignedGlobally = globalSkills
+    ? globalSkills.has(skillName)
+    : device?.global_installed?.includes(skillName);
+  return [
+    ...(assignedGlobally ? ['global'] : []),
+    ...assignedTargets(device, skillName),
+  ].sort();
 }
 
 export function normalizeInstalled(installed) {
@@ -35,6 +45,69 @@ export function normalizeGlobalInstalled(device) {
     if (Array.isArray(targets) && targets.some(isGlobalInstallTarget)) names.add(skillName);
   }
   return [...names].sort();
+}
+
+export function nonNegativeInteger(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 0 ? number : 0;
+}
+
+export function normalizeDesiredState(value, deviceId) {
+  return {
+    version: 1,
+    device_id: deviceId,
+    generation: nonNegativeInteger(value?.generation ?? value?.desired_generation),
+    installed: normalizeInstalled(value?.installed),
+    global_installed: normalizeGlobalInstalled(value),
+  };
+}
+
+export function normalizeTargets(targets, { defaultAutoImport = true } = {}) {
+  if (!targets || typeof targets !== 'object') return {};
+  return Object.fromEntries(Object.entries(targets).map(([name, target]) => [
+    name,
+    {
+      path: target.path,
+      mode: target.mode || 'symlink',
+      ...(target.scan_path ? { scan_path: target.scan_path } : {}),
+      auto_import: typeof target.auto_adopt === 'boolean'
+        ? target.auto_adopt
+        : typeof target.auto_import === 'boolean'
+          ? target.auto_import
+          : defaultAutoImport,
+    },
+  ]));
+}
+
+export function hasLegacyDeviceReport(value) {
+  return Boolean(value && [
+    'display_name', 'last_seen', 'applied_generation', 'targets', 'detected', 'instructions',
+  ].some((key) => Object.hasOwn(value, key)));
+}
+
+export function legacyReportedStateFromManifest(value, deviceId) {
+  if (!hasLegacyDeviceReport(value)) return null;
+  const targets = normalizeTargets(value.targets, { defaultAutoImport: false });
+  return {
+    version: 1,
+    device_id: deviceId,
+    display_name: value.display_name || value.device_id || deviceId,
+    applied_generation: nonNegativeInteger(value.applied_generation),
+    // The owning device still needs these paths to initialize its private state.
+    targets: Object.fromEntries(Object.entries(targets).map(([name, { auto_import, ...target }]) => [
+      name, { ...target, auto_adopt: auto_import },
+    ])),
+    detected: value.detected || {},
+    instructions: value.instructions || {},
+  };
+}
+
+export function nextDesiredGeneration(generation, deviceId) {
+  const next = nonNegativeInteger(generation) + 1;
+  if (!Number.isSafeInteger(next)) {
+    throw new Error(`Cannot change skill assignments for device ${deviceId}: desired generation ${generation} has no safe successor.`);
+  }
+  return next;
 }
 
 function assertDeviceObject(value, label) {
@@ -86,15 +159,22 @@ export async function readDeviceState(filePath) {
 
 // Callers hold the vault reference lock through publication and rollback.
 export async function writeDeviceState(vaultPath, updates, { publishesInventory = true } = {}) {
-  const snapshots = await Promise.all(updates.map(async (update) => ({
-    ...update,
-    previous: await readJson(update.filePath, null),
-  })));
+  const snapshots = await Promise.all(updates.map(async (update) => {
+    const previous = await readOptionalFile(update.filePath);
+    const previousValue = previous === null ? null : JSON.parse(previous.toString('utf8'));
+    const unchanged = isDeepStrictEqual(previousValue, update.value);
+    let mode;
+    if (!unchanged && previous !== null && update.write !== writePrivateJson) {
+      const info = await lstat(update.filePath);
+      if (info.isFile()) mode = info.mode & 0o777;
+    }
+    return { ...update, previous, unchanged, mode };
+  }));
   const attempted = [];
   if (publishesInventory) await beginInventoryUpdate(vaultPath);
   try {
     for (const update of snapshots) {
-      if (isDeepStrictEqual(update.previous, update.value)) {
+      if (update.unchanged) {
         if (update.write !== writePrivateJson) continue;
         const info = await lstat(update.filePath);
         if (info.isFile() && info.nlink === 1) {
@@ -105,7 +185,7 @@ export async function writeDeviceState(vaultPath, updates, { publishesInventory 
       }
       // A private write can fail its permission check after replacing the file.
       attempted.push(update);
-      await update.write(update.filePath, update.value);
+      await update.write(update.filePath, update.value, { mode: update.mode });
     }
     if (publishesInventory) await recordInventoryPublication(vaultPath);
   } catch (error) {
@@ -114,11 +194,11 @@ export async function writeDeviceState(vaultPath, updates, { publishesInventory 
     if (publishesInventory) {
       await beginInventoryUpdate(vaultPath).catch((failure) => rollbackErrors.push(failure));
     }
-    for (const { filePath, previous, write } of attempted.reverse()) {
+    for (const { filePath, previous, write, mode } of attempted.reverse()) {
       try {
-        if (isDeepStrictEqual(await readJson(filePath, null), previous)) continue;
+        if (isDeepStrictEqual(await readOptionalFile(filePath), previous)) continue;
         if (previous === null) await rm(filePath, { force: true });
-        else await write(filePath, previous);
+        else await writeAtomic(filePath, previous, { mode, private: write === writePrivateJson });
       } catch (rollbackError) {
         rollbackErrors.push(rollbackError);
       }
