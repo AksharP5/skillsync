@@ -6,7 +6,9 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { withDirectoryLease } from './lease.js';
 import { checkSkillFolder } from './check.js';
-import { normalizeGlobalInstalled, normalizeInstalled, readDeviceState, writeDeviceState } from './device-assignments.js';
+import {
+  nextDesiredGeneration, normalizeGlobalInstalled, normalizeInstalled, readDeviceState, writeDeviceState,
+} from './device-assignments.js';
 import { git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, withVaultReferences } from './git.js';
 import {
   assertSafePathSegment,
@@ -486,16 +488,13 @@ async function skillAssignmentRemovals(vaultPath, skillName) {
         },
       });
     }
-    const desiredGeneration = Number(device.generation ?? device.desired_generation);
     updates.push({
       filePath,
       write: writeJson,
       value: {
         version: 1,
         device_id: deviceId,
-        generation: Number.isInteger(desiredGeneration) && desiredGeneration >= 0
-          ? desiredGeneration + 1
-          : 1,
+        generation: nextDesiredGeneration(device.generation ?? device.desired_generation, deviceId),
         installed,
         global_installed: globalInstalled.filter((name) => name !== skillName),
       },

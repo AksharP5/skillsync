@@ -1,12 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { checkSkillFolder, checkVault } from '../src/core/check.js';
 import { ensureDir } from '../src/core/fs.js';
 import { ensureVault } from '../src/core/registry.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 test('vault checks distinguish manifests in directories skipped by the tree walk', async (t) => {
   const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-check-'));
@@ -41,8 +44,26 @@ test('JSON checks report secrets and invalid syntax from the same file', async (
       return true;
     });
   }
-  await writeFile(path.join(directory, 'settings.json'), '{"safe":true}');
-  assert.deepEqual(await checkSkillFolder(directory), { files: 2 });
+  const settings = path.join(directory, 'settings.json');
+  await writeFile(settings, '{"safe":true}');
+  let reads = 0;
+  const { createReadStream } = fs;
+  const stream = t.mock.method(fs, 'createReadStream', (file, ...args) => {
+    if (file === settings) reads++;
+    return createReadStream(file, ...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const report = await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+      if (file === settings) reads++;
+      return readFile(file, ...args);
+    }, () => checkSkillFolder(directory));
+    assert.deepEqual(report, { files: 2 });
+    assert.ok(reads <= 1, `Read settings.json ${reads} times during the skill check`);
+  } finally {
+    stream.mock.restore();
+    syncBuiltinESMExports();
+  }
 });
 
 for (const [filename, expected] of [
