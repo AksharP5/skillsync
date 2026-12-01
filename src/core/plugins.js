@@ -810,26 +810,32 @@ async function readLocalPluginState(filePath) {
   };
 }
 
-function pluginReport({ agent, deviceId, assignment, profile, inspection }) {
+export function pluginProfileStatus(profile, installed) {
   const desired = profile?.plugins || [];
-  const installed = inspection?.installed ?? [];
-  const installedBySelector = new Map(installed.map((plugin) => [plugin.selector, plugin]));
-  const missing = desired.filter((selector) => !installedBySelector.has(selector));
-  const disabled = desired.filter((selector) => installedBySelector.get(selector)?.enabled === false);
+  const bySelector = new Map((installed ?? []).map((plugin) => [plugin.selector, plugin]));
+  const missing = desired.filter((selector) => !bySelector.has(selector));
+  const disabled = desired.filter((selector) => bySelector.get(selector)?.enabled === false);
   const profileHash = profile ? pluginProfileHash(profile) : null;
-  const applied = Boolean(inspection && profile && !missing.length && !disabled.length);
+  const applied = profile && installed && !missing.length && !disabled.length;
+  return {
+    profile_hash: profileHash,
+    applied_profile: applied ? profile.name : null,
+    applied_profile_hash: applied ? profileHash : null,
+    missing,
+    disabled,
+  };
+}
+
+function pluginReport({ agent, deviceId, assignment, profile, inspection }) {
+  const installed = inspection?.installed ?? [];
   return {
     version: 1,
     device_id: assertSafePathSegment(deviceId, 'Device ID'),
     provider: agent,
     profile: assignment?.profile || null,
-    profile_hash: profileHash,
-    applied_profile: applied ? assignment.profile : null,
-    applied_profile_hash: applied ? profileHash : null,
+    ...pluginProfileStatus(profile, inspection?.installed),
     installed: reportedPluginInventory(installed, agent),
     ...(inspection && agent === 'claude' && { marketplaces: reportedMarketplaces(installed, inspection.marketplaces, agent) }),
-    missing,
-    disabled,
   };
 }
 
