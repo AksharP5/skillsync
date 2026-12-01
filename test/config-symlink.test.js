@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { loadConfig, saveConfig } from '../src/core/config.js';
 
-test('saving a symlinked config updates the linked file and keeps the link', async (t) => {
+test('saving through a config link chain preserves every link when its target exists or disappears', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-config-link-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const dotfile = path.join(root, 'dotfiles', 'skillsync.json');
@@ -31,4 +31,11 @@ test('saving a symlinked config updates the linked file and keeps the link', asy
     }
     previous = link;
   }
+
+  await rm(dotfile);
+  for (const linkPath of links.keys()) {
+    await assert.rejects(saveConfig({ deviceId: 'laptop' }, linkPath), { code: 'ENOENT' });
+  }
+  for (const [linkPath, target] of links) assert.equal(await readlink(linkPath), target);
+  await assert.rejects(readFile(dotfile), { code: 'ENOENT' });
 });

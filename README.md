@@ -115,7 +115,9 @@ skillsync matrix --edit
 
 Choose a skill, check or uncheck the devices that should have it, and select destinations for newly enabled devices. You can stage multiple rows before applying them all in one sync commit. The same editor is available under **Skill matrix → Edit by skill** in the interactive UI.
 
-Before applying, the editor syncs and checks that each staged cell still has its original assignments. If a staged cell changed while the editor was open, no staged changes are written. Reopen the editor to review the current assignments and stage your changes again. Changes to other cells do not block the batch.
+Before applying, the editor syncs, then checks the staged cells and saves them under one references lease. If a staged cell differs from its original assignment, SkillSync writes none of the batch. Reopen the editor to review the current assignments and stage your changes again. Changes to other cells do not block the batch.
+
+If a write fails during that save, SkillSync restores the earlier assignments before a later sync can publish them. If storage also prevents restoration, repair it and run sync to recover, then reopen the editor to retry the batch. Recovery leaves independently changed files untouched for manual review.
 
 Remote changes apply automatically when those devices next sync. If a skill is removed from every device and `delete-unassigned-skills` is enabled, SkillSync waits until every device reports the local copy gone and then removes it from the vault.
 
@@ -169,7 +171,7 @@ SkillSync generates this rule from the selected `AGENTS.md` profile. Destination
 
 If refreshing a generated Cursor rule fails, SkillSync keeps the previous complete rule until a later successful sync.
 
-Unlinking or disabling leaves a standalone Cursor rule with the latest profile content, even if the generated file is missing. To recover a replaced Cursor link, use the `--use-vault` command above with `~/.cursor/rules/skillsync.mdc` as the path.
+When unlinking or disabling detaches a managed Cursor rule, SkillSync leaves a standalone copy with the latest profile content, even if the generated file is missing. To recover a replaced Cursor link, use the `--use-vault` command above with `~/.cursor/rules/skillsync.mdc` as the path.
 
 Cursor CLI discovers rules in parent directories, so this home-directory rule applies to projects beneath your home. For projects outside your home directory, use a project-level Cursor rule or `AGENTS.md`. `~/.cursor/AGENTS.md` is not a global instruction location.
 
@@ -220,7 +222,7 @@ After a profile switch, the old profile remains available while any device still
 
 Disabling leaves standalone local copies, including links left by an interrupted profile switch. Replacing managed paths with an explicit `--path` or `--from` also leaves the old linked files as standalone copies, except `~/.claude/CLAUDE.md` while Claude Code is installed, which follows the newly selected profile. Project-specific `AGENTS.md` and `CLAUDE.md` files are not affected.
 
-Unlinking a path leaves a standalone local copy unless another configured path reaches the same file through a directory symlink. In that case, the remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
+Unlinking a managed file leaves a standalone local copy unless another configured path reaches the same directory entry. A directory symlink or alternate casing on a case-insensitive filesystem can make two paths reach one entry. The remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
 
 ## Sync Codex and Claude Code plugins
 
@@ -530,7 +532,7 @@ skillsync delete --yes -- --demo
 
 After confirmation, deletion pulls the vault before removing the skill and its assignments, including assignments pushed by other devices since this checkout last synced. If the pull fails, deletion stops before removing the skill or changing assignments. If the vault has no folder, registry entry, or device assignment for the name, deletion fails with `Skill not found in vault` and commits and pushes nothing. A skill whose folder is already gone still deletes, clearing its assignments on every device. Deleting one skill preserves other skills' target and global assignments, including assignments in legacy device manifests.
 
-Vault deletion validates every desired device document before rewriting assignments. If a document is malformed, repair the reported file and retry.
+Vault deletion validates every desired device document before rewriting assignments. If a document is malformed, repair the reported file and retry. Assignment edits and deletions stop if an affected device cannot advance to a safe integer generation.
 
 Explicit deletion and automatic cleanup support imported read-only directories, including the skill root. They retain the complete skill with its original permissions under Git's private `skillsync/deleted-skills/` directory, or `.skillsync-local/deleted-skills/` in a plain vault. These backups stay on this device, are not indexed as skills, and are not automatically pruned. With Git metadata on another filesystem, deletion stages beside the skill and copies the backup into Git metadata before updating assignments and the registry.
 

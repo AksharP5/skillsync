@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import fs, { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { applyFilesystemPlan } from '../src/core/transaction.js';
 
 async function fixture(t) {
@@ -66,19 +66,11 @@ test('an EEXIST recovery failure releases its lock and retries in the same proce
 test('an owner-file write failure releases the acquired lock and preserves the original error', async (t) => {
   const { lock, destination, options } = await fixture(t);
   const failure = Object.assign(new Error('Owner filesystem is full'), { code: 'ENOSPC' });
-  const originalWrite = fs.writeFile;
-  const mock = t.mock.method(fs, 'writeFile', async (file, ...args) => {
+  await scopedMock(t, 'writeFile', async (originalWrite, file, ...args) => {
     if (path.dirname(path.dirname(file)) === path.dirname(lock)
       && path.basename(path.dirname(file)).startsWith('.lock-')) throw failure;
     return originalWrite(file, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(() => applyFilesystemPlan(options), (error) => error === failure);
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  }, () => assert.rejects(() => applyFilesystemPlan(options), (error) => error === failure));
   await assert.rejects(() => lstat(lock), { code: 'ENOENT' });
   assert.deepEqual((await readdir(path.dirname(lock))).filter(name => name.startsWith('.lock-')), []);
   assert.equal(await readFile(path.join(destination, 'SKILL.md'), 'utf8'), '# Old\n');
@@ -126,19 +118,11 @@ test('a failed lock acquisition never removes an existing writer lock', async (t
   const contents = JSON.stringify({ version: 1, pid: process.pid });
   await writeFile(ownerPath, contents);
   const failure = Object.assign(new Error('Cannot create the lock'), { code: 'EACCES', path: lock });
-  const originalMkdir = fs.mkdir;
-  const mock = t.mock.method(fs, 'mkdir', async (directory, ...args) => {
+  await scopedMock(t, 'mkdir', async (originalMkdir, directory, ...args) => {
     if (path.dirname(directory) === path.dirname(lock)
       && path.basename(directory).startsWith('.lock-')) throw failure;
     return originalMkdir(directory, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(() => applyFilesystemPlan(options), (error) => error === failure);
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  }, () => assert.rejects(() => applyFilesystemPlan(options), (error) => error === failure));
 
   assert.equal(await readFile(ownerPath, 'utf8'), contents);
 });
