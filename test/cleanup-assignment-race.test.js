@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, initializeLocalPathState, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { ensureVault, loadRegistry, rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
@@ -16,8 +16,7 @@ async function clone(remote, vaultPath) {
 }
 
 test('cleanup restores exactly the swept skills another device assigns or detects before the push', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-cleanup-race-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-cleanup-race-');
   const remote = path.join(root, 'remote.git');
   const cleaner = path.join(root, 'cleaner');
   const assigner = path.join(root, 'assigner');

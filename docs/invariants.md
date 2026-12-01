@@ -22,6 +22,14 @@ The representation splits the set into a list of local targets and one global me
 
 An effective assignment change requires a strictly newer safe integer for the desired generation. No-op edits preserve the existing generation. A matrix batch checks every changed cell before writing, and vault deletion restores the skill if a device generation blocks removal. [Generation boundary](../test/assignment-generation-boundary.test.js)
 
+### Legacy device paths
+
+Assume cooperating writers, valid manifests, and a successful edit under the references lease. The filename determines the device ID. An effective assignment change, including removal during skill deletion, advances the desired generation once per affected device and preserves the applied generation.
+
+If a separate report exists, the edit leaves its bytes and the private state unchanged. If only a merged legacy manifest holds the report, the edit writes the previously tracked target, scan, and instruction paths to a separate report before replacing the desired manifest. The report records the effective auto-adopt setting so the format change preserves its default. The owner can use this report to initialize its private state. Its next successful report omits the paths.
+
+[Legacy path preservation](../test/vault-delete-assignments.test.js) · [Split reports](../test/core.test.js) · [Applied generation](../test/applied-generation.test.js)
+
 ## Cleanup eligibility
 
 For a single inventory revision, let `N` be the registered names, `T` the keys of all devices’ target assignment maps, `G` the names in their global assignments, and `D` the names in their reported scans. For distinct ASCII names, `listUnusedSkills` returns `N ∖ (T ∪ G ∪ D)`. Assume all manifests were read successfully, and use the current scan only when its revision matches.
@@ -46,7 +54,7 @@ Previously, changing the source from different to equal bytes after the first re
 
 For supported fixed-width UTC timestamps, the next backup timestamp is the maximum of the current time and one millisecond beyond every recognized previous timestamp. It therefore sorts after every recognized previous timestamp, even when the clock moves backward. Exhausting the supported year range fails before creating a backup.
 
-Let a completed backup be one whose manifest has state `applied`, `recovered` or `rolled-back`. Reserve one slot for the active backup. After examining the first *k* other completed backups in descending ID order, the algorithm retains exactly the first `min(k, 9)` of them. The base case retains none. Each next completed backup takes an available slot or is pruned. Each unfinished capture leaves the count unchanged. This proves retention of the active backup and the nine newest other completed histories when pruning succeeds. Rollback eligibility still requires `applied`.
+Let a completed backup have a valid manifest for this device and backup directory, whose file and directory payloads exist with the expected types, with state `applied`, `recovered` or `rolled-back`. Reserve one slot for the active backup. After examining the first *k* other completed backups in descending ID order, the algorithm retains exactly the first `min(k, 9)` of them. The base case retains none. Each next completed backup takes an available slot or is pruned. An unfinished capture, structurally invalid manifest, or missing or wrongly typed payload leaves the count unchanged. This type check cannot detect externally modified file contents. This proves retention of the active backup and the nine newest other completed histories when pruning succeeds. Rollback eligibility still requires `applied`.
 
 Previously, eleven failed captures could consume all the historical slots. A successful apply then pruned the earlier good snapshot. The regression checks restorability by rolling back twice and reading both versions. A separate test interrupts a twelve-operation plan after each operation and compares the restored directory tree, bytes, permissions and link text. [Capture failures](../test/transaction-backup-retention.test.js) · [Clock changes](../test/transaction-backup-order.test.js) · [Interrupted plans](../test/transaction-roundtrip.test.js)
 
@@ -55,6 +63,12 @@ Previously, eleven failed captures could consume all the historical slots. A suc
 Consider a sorted sequence of regular files with distinct UTF-8 relative paths containing no NUL. Under the current format, a decoder can read a NUL-terminated path, an optional NUL-terminated executable mask if that format is selected, and a decimal byte count terminated by NUL. It then consumes exactly that many content bytes and one terminator. This recovers the first record and the start of the next record. Induction over the remaining records proves unique decoding for any finite such sequence. The argument concerns framing before SHA-256. Empty directories, ignored entries and filesystem names that cannot round-trip through UTF-8 fall outside this representation.
 
 The old format omitted the byte count. For example, one file named `a` with contents `x\0b\0y` and two files named `a` and `b` containing `x` and `y` respectively yield identical legacy input bytes. Existing unchanged registry entries can retain that hash for compatibility. [Counterexample family](../test/directory-hash-framing.test.js)
+
+## Deleting skills with equivalent Unicode spellings
+
+In a vault containing separate composed and decomposed spellings of `café`, deletion used to take the first normalized directory match and remove the metadata for the requested spelling. On Linux those can be different skills. Deleting the same name twice could remove both folders.
+
+While SkillSync holds the references lease, an exact directory spelling wins. For a registered or assigned skill, another listed spelling qualifies only if native lookup identifies the same directory entry by device and inode. Two independently listed entries with different identities therefore cannot be mistaken for each other. An explicit delete still accepts a single equivalent spelling for a folder without registry or assignment metadata. Automatic cleanup also checks detected and assigned spellings before removing a folder. This argument assumes stable filesystem identities and cooperating writers. [Unicode deletion properties](../test/delete-validation.test.js)
 
 ## Selecting source folders
 

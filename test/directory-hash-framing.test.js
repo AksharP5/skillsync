@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { hashDirectory } from '../src/core/fs.js';
 
 for (const includeExecutableBits of [false, true]) {
   test(`directory hashes distinguish binary content from file boundaries, executable bits ${includeExecutableBits}`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-hash-framing-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-hash-framing-');
     const left = path.join(root, 'left');
     const right = path.join(root, 'right');
     await mkdir(left);
@@ -29,8 +28,7 @@ for (const includeExecutableBits of [false, true]) {
 }
 
 test('legacy hash verification retains the original content and executable formats', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-legacy-hash-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-legacy-hash-');
   await writeFile(path.join(root, 'a'), 'x');
   await chmod(path.join(root, 'a'), 0o644);
   assert.equal(await hashDirectory(root, { legacy: true }),
