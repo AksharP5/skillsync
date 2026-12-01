@@ -1,6 +1,53 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { matrixAssignmentChanges, skillSelectionChanges } from '../src/core/matrix.js';
+import { matrixAssignmentChanges, renderSkillDeviceMatrix, skillSelectionChanges } from '../src/core/matrix.js';
+
+function observeArrayReads(values, onRead) {
+  return new Proxy(values, {
+    get(array, property, receiver) {
+      if (typeof property === 'string' && /^\d+$/.test(property)) onRead();
+      return Reflect.get(array, property, receiver);
+    },
+  });
+}
+
+for (const count of [32, 128, 512]) {
+  const skills = Array.from({ length: count }, (_, index) => `skill-${String(index).padStart(3, '0')}`);
+  const assigned = skills.filter((_, index) => index % 2 === 0);
+  const device = { device_id: 'local', display_name: 'Local', installed: {} };
+  const readLimit = 8 * count;
+
+  test(`rendering ${count} matrix rows reads inventory at most a few times per skill`, () => {
+    let reads = 0;
+    const onRead = () => { reads++; };
+    const detected = skills.filter((_, index) => index % 4 === 1).map((name) => ({ name }));
+    const output = renderSkillDeviceMatrix({ skills, devices: [{
+      ...device,
+      global_installed: observeArrayReads([...assigned], onRead),
+      detected: { codex: observeArrayReads(detected, onRead) },
+    }] });
+    const rows = output.split('\n').slice(2, 2 + count);
+    assert.deepEqual(rows.map((row) => row.trim().split(/\s+\|\s+/)),
+      skills.map((name, index) => [name, ['✓', '○', '✓', '·'][index % 4]]));
+    assert.ok(reads <= readLimit, `Read ${reads} inventory entries for ${count} rendered skills`);
+  });
+
+  test(`comparing ${count} matrix skills reads assignments at most a few times per skill`, () => {
+    let reads = 0;
+    const onRead = () => { reads++; };
+    const removed = assigned[0];
+    const added = skills.at(-1);
+    const initial = { ...device, global_installed: observeArrayReads([...assigned], onRead) };
+    const draft = { ...device, global_installed: observeArrayReads([...assigned.slice(1), added], onRead) };
+    const result = matrixAssignmentChanges([initial], [draft]);
+    const identity = { deviceId: 'local', displayName: 'Local' };
+    assert.deepEqual(result, [
+      { ...identity, skillName: removed, before: ['global'], after: [] },
+      { ...identity, skillName: added, before: [], after: ['global'] },
+    ]);
+    assert.ok(reads <= readLimit, `Read ${reads} global assignments for ${count} compared skills`);
+  });
+}
 
 test('matrix changes observe global and target edits afresh on each comparison', () => {
   const initial = [{ device_id: 'local', display_name: 'Local', installed: { demo: ['codex'] }, global_installed: ['demo'] }];
@@ -31,6 +78,41 @@ test('selection changes are exactly the skills whose checkbox changed', () => {
         toInstall: selectedSkills(after & ~before),
         toUninstall: selectedSkills(before & ~after),
       });
+    }
+  }
+});
+
+test('matrix columns align for wide letters, combining marks and control characters', () => {
+  const skills = ['文'.repeat(35), '𠀀'.repeat(25), 'e\u0301', '한'.normalize('NFD'), '日\u200b本', 'line\nbreak'];
+  const devices = ['東京'.repeat(9), 'e\u0301', 'tab\tdesk'].map((device_id) => ({
+    device_id, global_installed: [skills[0]],
+  }));
+  // Widths of the characters in this fixture, independent of the table formatter.
+  function columns(text) {
+    let width = 0;
+    for (const char of text) {
+      if ('\u0301\u1161\u11ab'.includes(char)) continue;
+      width += '文東京𠀀日本\u1112'.includes(char) ? 2 : 1;
+    }
+    return width;
+  }
+  for (const maxWidth of [40, 41, 57, 80, 120]) {
+    const table = renderSkillDeviceMatrix({ skills, devices, maxWidth }).split('\n\n✓ assigned')[0];
+    assert.ok(table.includes('line\\u000abreak'));
+    assert.ok(table.includes('tab\\u0009desk'));
+    assert.ok(table.includes('e\u0301'));
+    assert.ok(table.includes('한'.normalize('NFD')));
+    assert.ok(table.includes('日\\u200b本'));
+    assert.ok(table.isWellFormed());
+    for (const section of table.split('\n\n')) {
+      const [header, separator, ...rows] = section.split('\n');
+      assert.equal(rows.length, skills.length);
+      assert.ok(separator.length <= maxWidth);
+      const widths = header.split(' | ').map(columns);
+      for (const row of rows) {
+        assert.deepEqual(row.split(' | ').map(columns), widths, row);
+        assert.equal(columns(row), separator.length);
+      }
     }
   }
 });

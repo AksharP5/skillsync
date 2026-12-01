@@ -1,16 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readlink, rename, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readlink, rename, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, rollbackLinks } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
 test('local folder backups and rollback preserve nested symlink targets', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-backup-links-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-backup-links-');
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   const destination = path.join(targetPath, 'example');

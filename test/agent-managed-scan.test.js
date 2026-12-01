@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { writeNamedSkill } from '../test-support/skill.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget, applyLinks, deviceStatePath, inspectTargets, installSkill, listUnusedSkills, loadLocalDevice, markDeviceApplied,
   scanTargets, sweepUnusedSkills, uninstallSkill,
@@ -14,11 +15,6 @@ import { syncVault } from '../src/core/sync.js';
 
 const BUCKET = '054b761f-ba9d-409e-9242-6f11f84ba7ee_1bc4a4c2-3111-4572-a982-94898a28534e';
 const OTHER_BUCKET = '1bc4a4c2-3111-4572-a982-94898a28534e_054b761f-ba9d-409e-9242-6f11f84ba7ee';
-
-async function makeSkill(directory, name) {
-  await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, 'SKILL.md'), `---\nname: ${name}\n---\n# Skill\n`);
-}
 
 async function makePluginManifest(directory, agent = 'claude', file = 'plugin.json') {
   await mkdir(path.join(directory, `.${agent}-plugin`), { recursive: true });
@@ -37,19 +33,18 @@ async function makeClaudeSkills(targetPath) {
   for (const agent of ['claude', 'codex']) {
     const bundle = path.join(targetPath, `codex-plugin-${agent}`);
     await makePluginManifest(bundle, agent);
-    await makeSkill(path.join(bundle, 'skills', `${agent}-plugin-skill`), `${agent}-plugin-skill`);
+    await writeNamedSkill(path.join(bundle, 'skills', `${agent}-plugin-skill`), `${agent}-plugin-skill`);
   }
   await makeSyncBucket(path.join(targetPath, 'synced'));
-  await makeSkill(path.join(targetPath, 'synced', BUCKET, 'synced-skill'), 'synced-skill');
-  await makeSkill(path.join(targetPath, 'personal'), 'personal');
-  await makeSkill(path.join(targetPath, 'category', 'nested'), 'nested');
-  await makeSkill(path.join(targetPath, 'single'), 'single');
+  await writeNamedSkill(path.join(targetPath, 'synced', BUCKET, 'synced-skill'), 'synced-skill');
+  await writeNamedSkill(path.join(targetPath, 'personal'), 'personal');
+  await writeNamedSkill(path.join(targetPath, 'category', 'nested'), 'nested');
+  await writeNamedSkill(path.join(targetPath, 'single'), 'single');
   await makePluginManifest(path.join(targetPath, 'single'));
 }
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-agent-managed-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-agent-managed-');
   return {
     root,
     claudeSkills: path.join(root, '.claude', 'skills'),
@@ -85,7 +80,7 @@ test('a plugin marketplace at the scan root does not make its skills vendor skil
   const { root, options } = await fixture(t);
   const scanPath = path.join(root, 'published-skills');
   await makePluginManifest(scanPath, 'claude', 'marketplace.json');
-  await makeSkill(path.join(scanPath, 'skills', 'listed'), 'listed');
+  await writeNamedSkill(path.join(scanPath, 'skills', 'listed'), 'listed');
 
   assert.deepEqual(await detectedVendors(options, 'codex', scanPath), [['listed', undefined]]);
 });
@@ -94,13 +89,13 @@ test('only the exact Claude account-sync bucket shape is tagged', async (t) => {
   const { root, options } = await fixture(t);
   const scanPath = path.join(root, 'agent');
   await makeSyncBucket(path.join(scanPath, 'synced'));
-  await makeSkill(path.join(scanPath, 'synced', BUCKET, 'bucket'), 'bucket');
+  await writeNamedSkill(path.join(scanPath, 'synced', BUCKET, 'bucket'), 'bucket');
   await makeSyncBucket(path.join(scanPath, 'synced'), 'team-notes');
-  await makeSkill(path.join(scanPath, 'synced', 'team-notes', 'not-uuid'), 'not-uuid');
+  await writeNamedSkill(path.join(scanPath, 'synced', 'team-notes', 'not-uuid'), 'not-uuid');
   await makeSyncBucket(path.join(scanPath, 'synced'), OTHER_BUCKET, { manifest: false });
-  await makeSkill(path.join(scanPath, 'synced', OTHER_BUCKET, 'no-manifest'), 'no-manifest');
+  await writeNamedSkill(path.join(scanPath, 'synced', OTHER_BUCKET, 'no-manifest'), 'no-manifest');
   await makeSyncBucket(path.join(scanPath, 'archive'));
-  await makeSkill(path.join(scanPath, 'archive', BUCKET, 'not-synced'), 'not-synced');
+  await writeNamedSkill(path.join(scanPath, 'archive', BUCKET, 'not-synced'), 'not-synced');
 
   assert.deepEqual(await detectedVendors(options, 'agent', scanPath), [
     ['bucket', 'claude-sync'],
@@ -115,7 +110,7 @@ test('vendor skills still protect their vault copies from unassigned-skill clean
   const { vaultPath } = options;
   await makeClaudeSkills(claudeSkills);
   for (const name of ['claude-plugin-skill', 'synced-skill', 'absent']) {
-    await makeSkill(path.join(vaultPath, 'skills', name), name);
+    await writeNamedSkill(path.join(vaultPath, 'skills', name), name);
   }
   await rebuildRegistry(vaultPath);
   await addTarget({ ...options, name: 'claude', targetPath: claudeSkills, autoImport: false });
@@ -131,7 +126,7 @@ test('shared device reports keep the format older clients read', async (t) => {
   const { claudeSkills, options } = await fixture(t);
   const { vaultPath } = options;
   await makeClaudeSkills(claudeSkills);
-  await makeSkill(path.join(vaultPath, 'skills', 'remote-plugin-skill'), 'remote-plugin-skill');
+  await writeNamedSkill(path.join(vaultPath, 'skills', 'remote-plugin-skill'), 'remote-plugin-skill');
   await rebuildRegistry(vaultPath);
   await addTarget({ ...options, name: 'claude', targetPath: claudeSkills, autoImport: false });
   await scanTargets(options);
@@ -156,7 +151,7 @@ test('vendor skills are never auto-adopted, even inside an install folder', asyn
   await mkdir(targetPath, { recursive: true });
   await addTarget({ ...options, name: 'agent', targetPath, scanPath });
   await scanTargets(options);
-  await makeSkill(path.join(targetPath, 'bundled'), 'bundled');
+  await writeNamedSkill(path.join(targetPath, 'bundled'), 'bundled');
 
   const result = await syncVault({ ...options, pull: false, pushChanges: false });
 
@@ -171,7 +166,7 @@ for (const mode of ['symlink', 'copy']) {
       const { vaultPath } = options;
       const scanPath = path.join(root, 'repo');
       const targetPath = path.join(scanPath, 'bundle', 'skills');
-      await makeSkill(path.join(vaultPath, 'skills', 'plugged'), 'plugged');
+      await writeNamedSkill(path.join(vaultPath, 'skills', 'plugged'), 'plugged');
       await makePluginManifest(layout === 'inside the skill'
         ? path.join(vaultPath, 'skills', 'plugged')
         : path.join(scanPath, 'bundle'));

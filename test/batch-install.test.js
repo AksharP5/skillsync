@@ -1,15 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, devicePath, installSkill, installSkills } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
 test('batch installs preserve additive assignments and save one revision for the selection', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-batch-install-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-batch-install-');
   const vaultPath = path.join(root, 'vault');
   const options = { vaultPath, deviceId: 'local' };
   for (const name of ['first', 'second', 'third']) {

@@ -2,6 +2,16 @@
 
 The checks below call the production implementation. The proofs assume ordinary successful filesystem operations except at the explicitly injected failure points. They cover cooperating SkillSync processes on one checkout. External edits, abrupt power loss and differences between filesystems require separate evidence.
 
+## Staged matrix saves
+
+The editor syncs before staging, so that preflight may already publish earlier work. It holds the vault references lease from the fresh assignment comparison through the last write. Any other cooperating assignment writer finishes before the comparison or runs after this batch. Each changed cell advances its device's desired generation once, and only affected manifests and any missing reports are written.
+
+Before the first write, a private record stores the physical vault root, Git HEAD, and each file's original and staged versions. A version is either absence or exact bytes and ordinary permission bits. After a stop between atomic writes, the completed prefix has the staged versions and the rest have their originals. While the record exists, SkillSync recovers under references before another assignment operation, pull, or Git staging. Projection planning takes its desired snapshot under references before deployment.
+
+Recovery checks all recorded files before restoring any. A file already at its original version can be skipped. Otherwise it must match the staged version, and recovery rechecks HEAD, containment, regular-file status and the version immediately before restoring it. Each successful restore changes one staged file back to its original, so every interruption leaves each file at one of those two versions. By induction, retry after storage repair restores the entire original batch. If the initial check finds changed HEAD, a different vault root, or a file matching neither version, recovery preserves the files and the record for review. Equal bytes and permissions provide the same evidence even if someone recreated the recorded version.
+
+Clearing the record after a complete save is the local commit point. A later Git failure leaves the complete batch for ordinary sync to publish. Git staging holds references. A separate gate serializes matrix saves with Git staging and commit, and user hooks run outside references. The argument assumes successful checkpoint writes, stable paths and cooperating writers. Concurrent manual edits, external Git commands and power loss fall outside the lease. The filesystem property checks 48 write boundaries and 110 recovery interruptions for batches of one to three files. [Filesystem recovery property](../test/matrix-assignment-recovery.test.js) · [CLI recovery and publication](../test/matrix-edit.test.js)
+
 ## Assignment changes
 
 For a single skill, let `B` be its current set of destinations. Local targets and the global assignment are distinct elements. For an explicit, nonempty request `R`, installation yields `B ∪ R`, replacement yields `R`, and removal yields `B ∖ R`. With an empty request, installation and replacement select all configured local targets. Removal clears every destination.
@@ -10,19 +20,49 @@ The representation splits the set into a list of local targets and one global me
 
 [The persisted-state test](../test/assignment-properties.test.js) runs all 192 combinations of prior state, request and operation for two local targets and the global assignment. It also checks the generation, the unrelated skill and the matrix diff after reading the manifest back.
 
+An effective assignment change requires a strictly newer safe integer for the desired generation. No-op edits preserve the existing generation. A matrix batch checks every changed cell before writing, and vault deletion restores the skill if a device generation blocks removal. [Generation boundary](../test/assignment-generation-boundary.test.js)
+
+### Legacy device paths
+
+Assume cooperating writers, valid manifests, and a successful edit under the references lease. The filename determines the device ID. An effective assignment change, including removal during skill deletion, advances the desired generation once per affected device and preserves the applied generation.
+
+If a separate report exists, the edit leaves its bytes and the private state unchanged. If only a merged legacy manifest holds the report, the edit writes the previously tracked target, scan, and instruction paths to a separate report before replacing the desired manifest. The report records the effective auto-adopt setting so the format change preserves its default. The owner can use this report to initialize its private state. Its next successful report omits the paths.
+
+[Legacy path preservation](../test/vault-delete-assignments.test.js) · [Split reports](../test/core.test.js) · [Applied generation](../test/applied-generation.test.js)
+
+## Cleanup eligibility
+
+For a single inventory revision, let `N` be the registered names, `T` the keys of all devices’ target assignment maps, `G` the names in their global assignments, and `D` the names in their reported scans. For distinct ASCII names, `listUnusedSkills` returns `N ∖ (T ∪ G ∪ D)`. Assume all manifests were read successfully, and use the current scan only when its revision matches.
+
+To see this, start with an empty set. For each device, `presentSkillNames` inserts every key of the target assignment map, every global assignment, and each nonempty reported name. Set insertion preserves existing members. By induction over devices, the final set is exactly `T ∪ G ∪ D`. Filtering registered names by nonmembership gives the result. This proves eligibility for a fixed revision. A later assignment changes the input, and a rejected push may require restoring an already swept folder.
+
+In two Git clones, a device can gain any subset of the three references after the sweeping device enumerates unused skills. The [eight-case regression](../test/cleanup-assignment-race.test.js) checks the final registry and file contents after reconciliation, including the empty subset. It exercises one ordering of the two pushes.
+
 ## Registry publication
 
 Before serialization, two imports of different skills could both read the same registry, create both folders and each write a snapshot containing only its own addition. Both returned success. Now the references lease covers comparison, import, registry publication and rollback. Assuming cooperating importers, the next successful import reads the preceding winner's registry. Induction over those successful imports therefore preserves the union of their skill names. Contending callers can retry a busy result. A caller which supplies its own full registry snapshot still owns its freshness.
 
 On first use, publishing a complete temporary file with an exclusive hard link gives initialization a single decision point. A successful link publishes the default. An existing valid destination wins. Filesystems without hard links use a lease and recheck the destination before writing. This prevents an earlier missing-file observation from overwriting a later import or policy update. The tests force that interleaving and start independent processes against an empty vault. [Registry publication and first reads](../test/registry-concurrency.test.js)
 
+## Instruction import
+
+Let `B` be the bytes returned by the initial read of the source. Assume existing vault profiles stay unchanged while the importer holds the instructions lease. If the requested profile exists, the import proceeds exactly when its bytes equal `B`. If the requested profile is new and deduplication is enabled, the importer reuses a candidate only after comparing both its hash and its bytes to `B`. In every remaining successful case it writes `B` to a new profile. These cases exhaust profile selection, so the selected canonical Markdown has contents `B` regardless of any later edit to the input file. This argument begins at the completed read and ends at profile selection.
+
+Previously, changing the source from different to equal bytes after the first read could make the importer accept a conflicting existing profile. Changing it back the other way could reject a legitimate match. The regression checks both edits for an explicitly requested existing profile and for duplicate discovery, then reads the deployed Markdown. [Concurrent source edits](../test/instructions-mutation-recovery.test.js)
+
 ## Backup retention
 
 For supported fixed-width UTC timestamps, the next backup timestamp is the maximum of the current time and one millisecond beyond every recognized previous timestamp. It therefore sorts after every recognized previous timestamp, even when the clock moves backward. Exhausting the supported year range fails before creating a backup.
 
-Let a completed backup be one whose manifest has state `applied`, `recovered` or `rolled-back`. Reserve one slot for the active backup. After examining the first *k* other completed backups in descending ID order, the algorithm retains exactly the first `min(k, 9)` of them. The base case retains none. Each next completed backup takes an available slot or is pruned. Each unfinished capture leaves the count unchanged. This proves retention of the active backup and the nine newest other completed histories when pruning succeeds. Rollback eligibility still requires `applied`.
+Let a completed backup have a valid manifest for this device and backup directory, whose file and directory payloads exist with the expected types, with state `applied`, `recovered` or `rolled-back`. Reserve one slot for the active backup. After examining the first *k* other completed backups in descending ID order, the algorithm retains exactly the first `min(k, 9)` of them. The base case retains none. Each next completed backup takes an available slot or is pruned. An unfinished capture, structurally invalid manifest, or missing or wrongly typed payload leaves the count unchanged. This type check cannot detect externally modified file contents. This proves retention of the active backup and the nine newest other completed histories when pruning succeeds. Rollback eligibility still requires `applied`.
 
 Previously, eleven failed captures could consume all the historical slots. A successful apply then pruned the earlier good snapshot. The regression checks restorability by rolling back twice and reading both versions. A separate test interrupts a twelve-operation plan after each operation and compares the restored directory tree, bytes, permissions and link text. [Capture failures](../test/transaction-backup-retention.test.js) · [Clock changes](../test/transaction-backup-order.test.js) · [Interrupted plans](../test/transaction-roundtrip.test.js)
+
+## Obsolete pack cleanup
+
+Assume successful filesystem operations and no concurrent edits or renames of the files or their parent directories during cleanup. Cleanup removes a regular `packs/<name>.json` when the new pack set omits its name and its parsed manifest has the same name, the `skillsync groups` generator marker and a string array of skills. That marker is the ownership record. It removes the associated `groups/<name>.md` exactly when it is a regular file and its bytes match the current or legacy rendering of that manifest.
+
+Both formats write their rendered strings as UTF-8. The writer and each comparison candidate encode unpaired UTF-16 surrogates as `U+FFFD`, so an untouched page with a matching manifest compares equal. Reading the page as bytes keeps invalid UTF-8 distinct from an encoded `U+FFFD`, even when both decode to the same text. Edits that differ from both candidate byte strings survive. A manually written page with either exact byte string, including an edit that recreates it, has the same content evidence as generated output. [Cleanup and legacy format tests](../test/groups.test.js)
 
 ## Directory hash framing
 
@@ -30,11 +70,29 @@ Consider a sorted sequence of regular files with distinct UTF-8 relative paths c
 
 The old format omitted the byte count. For example, one file named `a` with contents `x\0b\0y` and two files named `a` and `b` containing `x` and `y` respectively yield identical legacy input bytes. Existing unchanged registry entries can retain that hash for compatibility. [Counterexample family](../test/directory-hash-framing.test.js)
 
+## Skill source classifications
+
+Each registered name starts as `unknown`. A member of the normalized `hyperframes` pack starts as `curated` if its name contains `hyperframes` or is `motion-graphics`, `product-launch-video` or `website-to-video`. Then each source list overwrites the registered names it contains, in `Object.entries(sources)` order after JSON parsing. After any prefix of those entries, each name holds its default or the normalized label of the last matching entry in that prefix. The aliases `user`, `mine` and `personal` normalize to `curated`, and `third-party` to `third_party`. `curated`, `generated`, `bundled`, `third_party` and `unknown` retain their spelling. Every other label becomes `unknown`. The old order let the default override a configured `unknown` for `hyperframes`.
+
+Setting a map value for an existing key preserves the size and iteration order. The final map therefore has exactly one entry per registered name, in sorted name order. The bucket pass places each entry into exactly one bucket. Both the Markdown source headings and the CLI summary use those bucket lengths, which sum to the number of registered names. The CLI orders the buckets by the first occurrence of each source among the sorted names. [Source classification and counts](../test/groups.test.js)
+
+## Deleting skills with equivalent Unicode spellings
+
+In a vault containing separate composed and decomposed spellings of `café`, deletion used to take the first normalized directory match and remove the metadata for the requested spelling. On Linux those can be different skills. Deleting the same name twice could remove both folders.
+
+While SkillSync holds the references lease, an exact directory spelling wins. For a registered or assigned skill, another listed spelling qualifies only if native lookup identifies the same directory entry by device and inode. Two independently listed entries with different identities therefore cannot be mistaken for each other. An explicit delete still accepts a single equivalent spelling for a folder without registry or assignment metadata. Automatic cleanup also checks detected and assigned spellings before removing a folder. This argument assumes stable filesystem identities and cooperating writers. [Unicode deletion properties](../test/delete-validation.test.js)
+
 ## Selecting source folders
 
 For a discovered skill `s`, define `aliases(s)` as its declared name and folder basename. For a nonempty request set `W`, selection emits each input record whose aliases intersect `W`, in discovery order. After any prefix of the input, the matched-name set contains exactly the aliases of emitted records. Initially it is empty. Each selected record adds both aliases, and each skipped record leaves it unchanged. The final missing-name pass therefore reports exactly the requested names absent from every discovered skill, preserving the original error order and duplicates. An empty request returns the discovery list.
 
 The same argument bounds work to one discovery pass and one request pass, assuming constant-time set operations. Previously each requested folder alias could trigger another scan through all selected records. [Selection by folder and declared name](../test/source.test.js)
+
+## Group category summaries
+
+Take the category label after `titleCase`. The round trip covers well-formed Unicode labels without NUL, CR or LF, stored as UTF-8, when the renderer passes the raw fragment to an HTML parser as body content. Replacing `&`, `<` and `>` in that order produces `&amp;`, `&lt;` and `&gt;` without escaping the ampersands introduced by the last two replacements.
+
+The resulting label consists of ordinary text and complete character references. In HTML body text, each reference emits its decoded character directly into the text node. For example, `&amp;#60;` yields the literal text `&#60;`. Concatenating the decoded characters yields the normalized label and the appended count in `summary.textContent`. The old output let Chromium read `<Draft>` as a tag in `Video <Draft> & QA`. Outside the stated domain, Chromium drops the NUL in `A\0B`. [Category summary output](../test/groups.test.js)
 
 ## Plugin profiles
 
@@ -42,13 +100,17 @@ For one selector under a valid profile, membership requires that the selector ha
 
 The initial set contains the stored selectors. By induction over assignments and their installed entries, each eligible entry adds precisely its selector. All other entries leave the set unchanged. The final removal loop subtracts exactly its input set. Normalization sorts and deduplicates without changing membership. This proves the rule for any finite inventory under the provider's portability rules. Marketplace source selection and the behavior of external provider CLIs fall outside that argument. [Profile membership and provider integration tests](../test/plugins.test.js)
 
+## Supported Node versions
+
+The package manifest, the lockfile root and the locked prompt dependency must declare the same Node engine alternatives. A range accepts a version if any alternative accepts it, so sorting the alternatives preserves membership for every version. When npm is available, `npm query` checks seven accepted and eight rejected versions against the manifest and the locked dependency. These cover the 20.17, 22.13 and 23.5 cutoffs, Node 24 and the excluded 19 and 21 lines. The three prerelease cases are release candidates at the cutoffs, where semver's default rules and npm's install check agree. The exact comparison establishes parity under either set of rules. CI separately exercises four Node versions on two operating systems. [Package declarations](../test/cli-startup.test.js) · [CI matrix](../.github/workflows/ci.yml)
+
 ## Git recovery
 
 A rebase started by sync must leave the user on the original branch if conflict resolution fails and Git can abort. The previous implementation aborted when the resolver declined a conflict but left HEAD detached when it threw. Both cases now use Git's abort operation. The test verifies the exact branch, commit, index, conflicted file and unrelated autostashed local edit in an actual checkout. A separate test starts a rebase outside SkillSync and checks that sync preserves its staged resolution. [Sync-started rebase](../test/git.test.js) · [User-started rebase](../test/provider-regressions.test.js)
 
 ## Historical coverage
 
-The following regression families have executable properties with explicit domains. Each row names what varies and what a user should observe.
+The [historical coverage index](historical-regressions.md) maps each original fix to its current regression tests. The following families have executable properties with explicit domains. Each row names what varies and what a user should observe.
 
 | Historical fixes | Domain checked | Observable result |
 | --- | --- | --- |
@@ -68,11 +130,4 @@ The following regression families have executable properties with explicit domai
 | #177, #194, #64 | Inherited and login-only executable locations, equivalent add requests, combinations of provider package versions, authentication policy and bundled plugins | Tool detection follows the inherited environment. Repeated adds leave Git history intact. Provider-only metadata changes preserve the durable report. [Executable lookup](../test/command-exists.test.js), [repeated adds](../test/repeated-add.test.js), [plugins](../test/plugins.test.js) |
 | #195 | Every single byte split of a string containing one-, two-, three- and four-byte UTF-8 characters, with two exit statuses | Captured stdout and stderr preserve the original bytes as text on success and failure. [Child processes](../test/subprocess-utf8.test.js) |
 
-The first-parent history ending at `45c4166` contains 133 commits with a `fix` subject. A single commit can address several bugs. To find the test files changed by each original fix, including commits that changed none, run the following command from a clone with that history.
-
-```sh
-git log 45c4166 --first-parent --grep='^fix' --format='%h %s' --name-only |
-  awk '/^[0-9a-f]+ / {print "\n" $0} /^test\/.*\.test\.js$/ {print "  " $0}'
-```
-
-The original diff identifies the failing examples. Many remain specific to one fixture or process schedule. For instance, the Linux service path escaping checks use specific percent and dollar strings. The two-clone cleanup race tests exercise particular orders of events. The eight CI jobs exercise the supported Node and operating system combinations. Power loss during storage writes and arbitrary schedules between Git, other processes and the filesystem remain outside these proofs.
+Several different faults can share a fix commit. The historical index records where those faults still have individual regression examples. CI exercises the supported Node and operating system combinations. Power loss during storage writes and arbitrary schedules between Git, other processes and the filesystem remain outside these proofs.

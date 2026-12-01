@@ -1,24 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdtemp, mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { seedAssignedTarget } from '../test-support/assigned-target.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { checkVault } from '../src/core/check.js';
 import { addTarget, installSkill } from '../src/core/device.js';
 import { loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 for (const deviceId of [undefined, 'test-device']) {
   test(`sync refreshes changed skills ${deviceId ? 'and applies their copies' : 'without a device'}`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-sync-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-sync-');
     const vaultPath = path.join(root, 'vault');
     const targetPath = path.join(root, 'target');
     const skillPath = path.join(vaultPath, 'skills', 'example');
+    const notes = path.join(vaultPath, 'notes.json');
     const options = { vaultPath, deviceId, pull: false, pushChanges: false };
     await mkdir(skillPath, { recursive: true });
     await writeFile(path.join(skillPath, 'SKILL.md'), '# Original\n');
+    await writeFile(notes, '{}');
     const before = await rebuildRegistry(vaultPath);
     if (deviceId) {
       await addTarget({ vaultPath, deviceId, name: 'codex', targetPath, mode: 'copy' });
@@ -38,15 +41,19 @@ for (const deviceId of [undefined, 'test-device']) {
     const registryPath = path.join(vaultPath, 'registry.json');
     await utimes(registryPath, 1, 1);
     const unchangedMtime = (await stat(registryPath)).mtimeMs;
-    await syncVault(options);
+    let reads = 0;
+    await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+      if (file === notes) reads++;
+      return readFile(file, ...args);
+    }, () => syncVault(options));
+    assert.ok(reads <= 2, `Read notes.json ${reads} times during local sync`);
     assert.deepEqual(await loadRegistry(vaultPath), after);
     assert.equal((await stat(registryPath)).mtimeMs, unchangedMtime);
   });
 }
 
 test('sync repairs registry shape and paths even when skill hashes have not changed', async (t) => {
-  const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-registry-'));
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  const vaultPath = await tempDir(t, 'skillsync-registry-');
   const skillPath = path.join(vaultPath, 'skills', 'example');
   await mkdir(skillPath, { recursive: true });
   await writeFile(path.join(skillPath, 'SKILL.md'), '# Example\n');
@@ -68,17 +75,10 @@ test('sync repairs registry shape and paths even when skill hashes have not chan
 });
 
 test('sync rejects unsafe content outside skills before creating assigned projections', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-sync-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const vaultPath = path.join(root, 'vault');
-  const targetPath = path.join(root, 'target');
-  const skillPath = path.join(vaultPath, 'skills', 'example');
-  const deviceId = 'test-device';
-  await mkdir(skillPath, { recursive: true });
-  await writeFile(path.join(skillPath, 'SKILL.md'), '# Example\n');
-  await rebuildRegistry(vaultPath);
-  await addTarget({ vaultPath, deviceId, name: 'codex', targetPath, mode: 'copy' });
-  await installSkill({ vaultPath, deviceId, skillName: 'example', targets: ['codex'] });
+  const root = await tempDir(t, 'skillsync-sync-');
+  const { vaultPath, targetPath, options: { deviceId } } = await seedAssignedTarget(root, {
+    deviceId: 'test-device', mode: 'copy', skills: { example: '# Example\n' },
+  });
   await writeFile(path.join(vaultPath, 'notes.txt'), `ghp_${'a'.repeat(25)}\n`);
 
   await assert.rejects(
@@ -89,17 +89,10 @@ test('sync rejects unsafe content outside skills before creating assigned projec
 });
 
 test('malformed plugin reports from other devices do not stop skill sync, and ours is never published', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-sync-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const vaultPath = path.join(root, 'vault');
-  const targetPath = path.join(root, 'target');
-  const skillPath = path.join(vaultPath, 'skills', 'example');
-  const deviceId = 'test-device';
-  await mkdir(skillPath, { recursive: true });
-  await writeFile(path.join(skillPath, 'SKILL.md'), '# Example\n');
-  await rebuildRegistry(vaultPath);
-  await addTarget({ vaultPath, deviceId, name: 'codex', targetPath, mode: 'copy' });
-  await installSkill({ vaultPath, deviceId, skillName: 'example', targets: ['codex'] });
+  const root = await tempDir(t, 'skillsync-sync-');
+  const { vaultPath, targetPath, options: { deviceId } } = await seedAssignedTarget(root, {
+    deviceId: 'test-device', mode: 'copy', skills: { example: '# Example\n' },
+  });
   const foreign = path.join(vaultPath, 'plugins', 'claude', 'state', 'newer-client.json');
   const own = path.join(vaultPath, 'plugins', 'state', `${deviceId}.json`);
   for (const file of [foreign, own]) {

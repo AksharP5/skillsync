@@ -1,34 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
+import fs, { chmod, lstat, mkdir, readFile, readdir, readlink, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { permissionsRequired, tempDir } from '../test-support/temp-dir.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { addTarget, applyLinks, installSkill, removeTarget, rollbackLinks } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 import { applyFilesystemPlan, rollbackFilesystemBackup } from '../src/core/transaction.js';
 
-const permissionsRequired = { skip: !process.getuid || process.getuid() === 0 };
-
-async function cleanup(directory) {
-  const info = await lstat(directory).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-  if (!info) return;
-  if (info.isDirectory()) {
-    await chmod(directory, 0o700);
-    for (const entry of await readdir(directory)) await cleanup(path.join(directory, entry));
-  }
-  await rm(directory, { recursive: true, force: true });
-}
-
 async function fixture(t, { rootMode = 0o755, gitBacked = false } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-readonly-'));
-  t.after(() => cleanup(root));
+  const root = await tempDir(t, 'skillsync-projection-readonly-', { restoreWritePermissions: true });
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   const source = path.join(vaultPath, 'skills', 'demo');
@@ -205,20 +189,14 @@ test('staging failure cleans read-only temporary copies and preserves the origin
   const { options, source, destination, targetPath } = await fixture(t);
   await writeFile(path.join(source, 'SKILL.md'), '# Updated\n');
   await rebuildRegistry(options.vaultPath);
-  const realWriteFile = fs.writeFile;
-  const mocked = t.mock.method(fs, 'writeFile', async (file, ...args) => {
+  await scopedMock(t, 'writeFile', async (realWriteFile, file, ...args) => {
     if (path.basename(file) === '.skillsync-owned.json') throw new Error('marker write failed');
     return realWriteFile(file, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     await assert.rejects(applyLinks(options), /Projection apply failed and was rolled back: marker write failed/);
     await assertSkill(destination, '# Original\n');
     assert.deepEqual(await readdir(targetPath), ['demo']);
-  } finally {
-    mocked.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
   await syncVault(options);
   await assertSkill(destination, '# Updated\n');
 });
@@ -227,24 +205,18 @@ test('read-only cleanup does not require chmod ownership of writable shared dire
   const { options, source, destination, targetPath } = await fixture(t);
   await chmod(destination, 0o775);
   const original = await stat(destination);
-  const realChmod = fs.chmod;
-  const mocked = t.mock.method(fs, 'chmod', async (file, mode) => {
+  await scopedMock(t, 'chmod', async (realChmod, file, mode) => {
     const info = await lstat(file);
     if (file === destination && info.isDirectory() && info.dev === original.dev && info.ino === original.ino) {
       throw Object.assign(new Error('Shared directory is owned by another user'), { code: 'EPERM' });
     }
     return realChmod(file, mode);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     await writeFile(path.join(source, 'SKILL.md'), '# Updated\n');
     await syncVault(options);
     await assertSkill(destination, '# Updated\n');
     assert.deepEqual(await readdir(targetPath), ['demo']);
-  } finally {
-    mocked.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
 });
 
 test('a read-only target root is never unlocked to create projections', permissionsRequired, async (t) => {

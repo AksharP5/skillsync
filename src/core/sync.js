@@ -13,6 +13,7 @@ import {
 import { checkVault, checkVaultForPush } from './check.js';
 import { assertSafePathSegment, pathInfo, readJson, writePrivateJson } from './fs.js';
 import {
+  assertGitWorktreeRoot,
   assertNoGitConflicts,
   commitAllIfChanged,
   git,
@@ -21,6 +22,7 @@ import {
   isGitRepo,
   pullRebase,
   readInventoryRevision,
+  recoverPendingMatrixAssignments,
   pushWithPullRebaseRetry,
   withGitPrivatePathCache,
   withVaultReferences,
@@ -192,6 +194,7 @@ function mergePluginResults(previous, next) {
  */
 export function syncVault({ updatePlugins: runPluginUpdates = false, ...options } = {}) {
   return withGitPrivatePathCache(async () => {
+    if (await isGitRepo(options.vaultPath)) await assertGitWorktreeRoot(options.vaultPath);
     const syncRoot = await gitPrivatePath(options.vaultPath, 'sync');
     const result = syncRoot
       ? await withDirectoryLease(syncRoot, { label: 'sync' }, () => sync(options))
@@ -221,6 +224,7 @@ async function sync({
   pluginCommands = {},
 } = {}) {
   await assertNoGitConflicts(vaultPath);
+  await recoverPendingMatrixAssignments(vaultPath);
   if (deviceId) {
     await migrateLegacyLocalPathState({ vaultPath, deviceId });
   }
