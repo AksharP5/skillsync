@@ -991,6 +991,57 @@ exit 1
   assert.equal(JSON.parse(await readFile(profilePath, 'utf8')).auto_adopt, false);
 });
 
+test('plugin status identifies unavailable inspections and scopes reported issues to the assigned profile revision', async (t) => {
+  const { home, vault } = await configuredVault(t, { checkout: 'vault', deviceId: 'local' });
+  const bin = path.join(home, 'bin');
+  await mkdir(bin);
+  await writeFile(path.join(bin, 'codex'), `#!/bin/sh
+[ -n "$SKILLSYNC_INVENTORY" ] || exit 1
+printf '%s\\n' "$SKILLSYNC_INVENTORY"
+`, { mode: 0o755 });
+  const status = async (inventory = '') => (await runCli(home, ['plugins', 'status'], {
+    env: { ...cliEnv(home), PATH: bin + path.delimiter + process.env.PATH, SKILLSYNC_INVENTORY: inventory },
+  })).stdout;
+  for (const deviceId of ['local', 'remote']) {
+    await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath: path.join(home, deviceId) });
+  }
+  const desired = ['working@tools', 'disabled@tools', 'missing@tools'];
+  const payload = JSON.stringify({ installed: [{ pluginId: desired[0] }, { pluginId: desired[1], enabled: false }] });
+  await savePluginProfile({ vaultPath: vault, name: 'shared', plugins: desired });
+  for (const deviceId of ['remote', 'local']) {
+    await assignPluginProfile({ vaultPath: vault, deviceId, profile: 'shared' });
+  }
+  assert.match(await status(), /local: shared \(inspection unavailable; no inventory report\)/);
+  for (const deviceId of ['remote', 'local']) {
+    await syncPlugins({
+      vaultPath: vault, deviceId, commandAvailable: async () => true,
+      runCommand: async (_, args) => {
+        if (args[1] === 'add') throw new Error('Install failed');
+        return { stdout: payload };
+      },
+    });
+  }
+  const report = await loadPluginState(vault, 'local');
+  const unavailable = await status();
+  assert.match(unavailable, /local: shared \(inspection unavailable; 2 installed at last report\)\n  missing at last report: missing@tools\n  disabled at last report: disabled@tools\n  failed at last sync: missing@tools/);
+  assert.match(unavailable, /remote: shared \(pending; 2 installed\)\n  missing: missing@tools\n  disabled: disabled@tools/);
+  assert.deepEqual(await loadPluginState(vault, 'local'), report);
+
+  await syncPlugins({ vaultPath: vault, deviceId: 'local', commandAvailable: async () => false });
+  const live = await status(payload);
+  assert.match(live, /local: shared \(pending; 2 installed\)\n  missing: missing@tools/);
+  assert.match(live, /  last sync: Codex CLI is not installed/);
+  assert.doesNotMatch(live, /  error: Codex CLI is not installed/);
+  for (const name of ['shared', 'replacement']) {
+    await savePluginProfile({ vaultPath: vault, name, plugins: [desired[0]] });
+    await assignPluginProfile({ vaultPath: vault, deviceId: 'remote', profile: name });
+    const output = await status(payload);
+    assert.match(output, /local: shared \(applied; 2 installed\)/);
+    assert.ok(output.includes(`remote: ${name} (pending; 2 installed)`));
+    assert.doesNotMatch(output, /missing@tools|disabled@tools/);
+  }
+});
+
 test('plugins --agent claude manages Claude Code profiles and reports failed installs', async (t) => {
   const { home, vault } = await configuredVault(t, { deviceId: 'macbook' });
   const bin = path.join(home, 'bin');
