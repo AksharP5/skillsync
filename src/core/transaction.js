@@ -61,11 +61,6 @@ async function removeProjectionPath(targetPath) {
   await removePath(targetPath);
 }
 
-async function transactionRoot(vaultPath) {
-  return await gitPrivatePath(vaultPath, 'transactions')
-    || path.join(vaultPath, '.skillsync-local', 'transactions');
-}
-
 function normalizeRoots(roots) {
   return [...new Set(roots.map((root) => path.resolve(root)))].sort();
 }
@@ -349,8 +344,12 @@ async function pruneBackups(root, deviceId, activeBackupId) {
   }
 }
 
-async function withLock(root, allowedRoots, callback) {
-  return withDirectoryLease(root, { recover: () => recoverInterrupted(root, allowedRoots) }, callback);
+async function withLock(vaultPath, roots, callback) {
+  const allowedRoots = normalizeRoots(roots);
+  const root = await gitPrivatePath(vaultPath, 'transactions')
+    || path.join(vaultPath, '.skillsync-local', 'transactions');
+  return withDirectoryLease(root, { recover: () => recoverInterrupted(root, allowedRoots) },
+    () => callback(root, allowedRoots));
 }
 
 export async function applyFilesystemPlan({
@@ -362,9 +361,7 @@ export async function applyFilesystemPlan({
   fault,
   afterApply,
 }) {
-  const allowedRoots = normalizeRoots(roots);
-  const root = await transactionRoot(vaultPath);
-  return withLock(root, allowedRoots, async () => {
+  return withLock(vaultPath, roots, async (root, allowedRoots) => {
     const plannedOperations = plan ? await plan() : operations;
     validateOperations(plannedOperations, allowedRoots);
     if (!plannedOperations.length) {
@@ -427,14 +424,14 @@ export async function applyFilesystemPlan({
   });
 }
 
-async function rollbackBackup({ root, deviceId, allowedRoots, backupId: id }) {
+async function rollbackBackup({ root, deviceId, allowedRoots, backupId: id, selectedManifest }) {
   const backupPath = path.join(
     root,
     'backups',
     assertSafePathSegment(deviceId, 'Device ID'),
     assertSafePathSegment(id, 'Backup ID'),
   );
-  const manifest = await readJson(path.join(backupPath, 'manifest.json'));
+  const manifest = selectedManifest ?? await readJson(path.join(backupPath, 'manifest.json'));
   if (manifest.state !== 'applied') throw new Error(`Projection backup is not available: ${id}`);
   await preflightBackup(backupPath, manifest, deviceId, allowedRoots);
   // Keep what rollback replaces, which can include edits made after the apply.
@@ -470,9 +467,7 @@ export async function rollbackFilesystemBackup({
   roots,
   backupId: id,
 }) {
-  const allowedRoots = normalizeRoots(roots);
-  const root = await transactionRoot(vaultPath);
-  return withLock(root, allowedRoots, () => rollbackBackup({
+  return withLock(vaultPath, roots, (root, allowedRoots) => rollbackBackup({
     root,
     deviceId,
     allowedRoots,
@@ -481,9 +476,7 @@ export async function rollbackFilesystemBackup({
 }
 
 export async function rollbackLatestFilesystemBackup({ vaultPath, deviceId, roots }) {
-  const allowedRoots = normalizeRoots(roots);
-  const root = await transactionRoot(vaultPath);
-  return withLock(root, allowedRoots, async () => {
+  return withLock(vaultPath, roots, async (root, allowedRoots) => {
     const deviceRoot = path.join(root, 'backups', assertSafePathSegment(deviceId, 'Device ID'));
     const ids = await readBackupIds(deviceRoot);
     const missing = Symbol('missing backup manifest');
@@ -505,6 +498,7 @@ export async function rollbackLatestFilesystemBackup({ vaultPath, deviceId, root
         deviceId,
         allowedRoots: normalizeRoots([...allowedRoots, ...manifest.roots]),
         backupId: id,
+        selectedManifest: manifest,
       });
     }
     throw new Error('No projection backup is available to roll back');
