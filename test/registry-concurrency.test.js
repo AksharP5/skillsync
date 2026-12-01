@@ -6,7 +6,13 @@ import fs, { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/pr
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { addSkillToVault, ensureVault, loadRegistry, loadVaultConfig, rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
+
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
+import { checkVault } from '../src/core/check.js';
+import {
+  addSkillToVault, deleteSkillFromVault, ensureSkillInRegistry, ensureVault, loadRegistry, loadVaultConfig,
+  rebuildRegistry, refreshChangedRegistryEntries, setVaultPolicy,
+} from '../src/core/registry.js';
 
 test('concurrent imports publish exactly the successful skills and allow the rest to retry', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-concurrent-add-'));
@@ -39,6 +45,53 @@ test('concurrent imports publish exactly the successful skills and allow the res
   }
 });
 
+for (const [writer, update] of [
+  ['refreshing the registry', refreshChangedRegistryEntries],
+  ['updating one entry', (vault) => ensureSkillInRegistry(vault, 'first')],
+  ['rebuilding the registry', rebuildRegistry],
+]) {
+  test(`${writer} preserves an import or deletion started while hashing a changed skill`, async (t) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-refresh-race-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const sourcePath = path.join(root, 'source');
+    await mkdir(sourcePath);
+    await writeFile(path.join(sourcePath, 'SKILL.md'), '# Example\n');
+    for (const operation of ['import', 'delete']) {
+      const vaultPath = path.join(root, operation);
+      await addSkillToVault({ vaultPath, sourcePath, name: 'first' });
+      const changed = path.join(vaultPath, 'skills', 'first', 'z.txt');
+      await writeFile(changed, 'updated content');
+      const competingWrite = () => operation === 'import'
+        ? addSkillToVault({ vaultPath, sourcePath, name: 'second' })
+        : deleteSkillFromVault({ vaultPath, skillName: 'first' });
+      let competed = false;
+      let retry = false;
+      await scopedMock(t, 'readFile', async (read, file, ...args) => {
+        const bytes = await read(file, ...args);
+        if (!competed && file === changed) {
+          competed = true;
+          await competingWrite().catch((error) => {
+            if (error.code !== 'SKILLSYNC_LEASE_BUSY') throw error;
+            retry = true;
+          });
+        }
+        return bytes;
+      }, () => update(vaultPath));
+      assert.ok(competed);
+      if (retry) {
+        assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills), ['first']);
+        assert.deepEqual(await readdir(path.join(vaultPath, 'skills')), ['first']);
+        await checkVault(vaultPath);
+        await competingWrite();
+      }
+      const expected = operation === 'import' ? ['first', 'second'] : [];
+      assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills).sort(), expected);
+      assert.deepEqual((await readdir(path.join(vaultPath, 'skills'))).sort(), expected);
+      await checkVault(vaultPath);
+    }
+  });
+}
+
 test('initialization cannot replace a registry or policy published after a missing-file observation', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-first-write-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -49,9 +102,8 @@ test('initialization cannot replace a registry or policy published after a missi
     const vaultPath = path.join(root, file.slice(0, -5));
     await mkdir(vaultPath);
     if (file === 'vault.json') await writeFile(path.join(vaultPath, 'registry.json'), '{"version":1,"skills":{}}');
-    const stat = fs.stat;
     let published = false;
-    const mock = t.mock.method(fs, 'stat', async (target, ...args) => {
+    await scopedMock(t, 'stat', async (stat, target, ...args) => {
       try {
         return await stat(target, ...args);
       } catch (error) {
@@ -62,14 +114,7 @@ test('initialization cannot replace a registry or policy published after a missi
         }
         throw error;
       }
-    });
-    syncBuiltinESMExports();
-    try {
-      await ensureVault(vaultPath);
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => ensureVault(vaultPath));
     assert.ok(published);
     if (file === 'registry.json') assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills), ['demo']);
     else assert.equal((await loadVaultConfig(vaultPath)).policies.delete_unassigned_skills, true);

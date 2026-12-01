@@ -59,8 +59,16 @@ export async function bootstrapLaunchAgent({
 }
 
 function xmlEscape(value) {
-  return String(value)
+  const text = String(value);
+  const invalid = text.match(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff\ufffe\uffff]/u);
+  if (invalid) {
+    const code = invalid[0].codePointAt(0).toString(16).toUpperCase().padStart(4, '0');
+    throw new Error(`Character U+${code} cannot appear in a LaunchAgent property list`);
+  }
+  return text
     .replaceAll('&', '&amp;')
+    // XML normalizes literal carriage returns to newlines before parsing text.
+    .replaceAll('\r', '&#13;')
     .replaceAll('<', '&lt;')
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')

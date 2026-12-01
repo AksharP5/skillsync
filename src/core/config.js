@@ -57,9 +57,11 @@ export async function loadConfig(configPath = defaultConfigPath()) {
 
 export async function saveConfig(config, configPath = defaultConfigPath()) {
   await mkdir(path.dirname(configPath), { recursive: true });
-  // Write through a symlinked config, such as one managed in a dotfiles repo, instead of replacing the link.
+  // Resolve config links so writes update the underlying dotfiles entry.
   const destination = await configFileExists(configPath) ? await realpath(configPath) : configPath;
-  await writeJson(destination, { version: 1, ...config });
+  const existing = await pathInfo(destination);
+  const mode = existing?.isFile() ? existing.mode & 0o777 : undefined;
+  await writeJson(destination, { version: 1, ...config }, { mode });
 }
 
 export async function isConfigured(configPath = defaultConfigPath()) {
