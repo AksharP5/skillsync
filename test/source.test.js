@@ -1,8 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { chmod, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import {
   cloneUrlForSource,
@@ -13,13 +14,6 @@ import {
   splitSourceRef,
   supportedImportSources,
 } from '../src/core/source.js';
-
-async function makeSkill(parent, name, body = '# Skill\n') {
-  const dir = path.join(parent, name);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), body);
-  return dir;
-}
 
 test('resolves supported local agent import sources', () => {
   assert.deepEqual(supportedImportSources(), ['hermes', 'codex', 'opencode']);

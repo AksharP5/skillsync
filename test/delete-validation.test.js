@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { cliEnv, runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { makeSkill } from '../test-support/skill.js';
 import { saveConfig } from '../src/core/config.js';
 import { listUnusedSkills, loadDevice, sweepUnusedSkills } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
@@ -17,9 +18,7 @@ async function fixture(t, invalidField = 'installed') {
   t.after(() => rm(root, { recursive: true, force: true }));
   const vaultPath = path.join(root, 'vault');
   for (const name of ['deleted', 'retained']) {
-    const directory = path.join(vaultPath, 'skills', name);
-    await mkdir(directory, { recursive: true });
-    await writeFile(path.join(directory, 'SKILL.md'), `# ${name}\n`);
+    const directory = await makeSkill(path.join(vaultPath, 'skills'), name, `# ${name}\n`);
     await writeFile(path.join(directory, 'notes.md'), `${name} notes\n`);
   }
   await rebuildRegistry(vaultPath);
