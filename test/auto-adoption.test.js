@@ -171,14 +171,14 @@ for (const autoImport of [false, true]) {
     const targetPath = path.join(root, 'target');
     await addTarget({ ...options, name: 'codex', targetPath, autoImport });
     if (!autoImport) await scanTargets(options);
-    await mkdir(path.join(targetPath, 'broken-skill', 'SKILL.md'), { recursive: true });
+    await makeSkill(path.join(targetPath, 'broken-skill'), 'constructor');
 
     assert.deepEqual(await autoImportNewLocalSkills(options), {
       adopted: [],
       conflicts: [],
       replaceUnmanagedPaths: [],
     });
-    await assert.rejects(() => scanTargets(options), { code: 'EISDIR' });
+    await assert.rejects(() => scanTargets(options), /Detected skill name/);
   });
 }
 

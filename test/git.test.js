@@ -648,39 +648,44 @@ test('an unresolved rebase preserves the primary failure and supports recovery a
   }
 });
 
-test('sync refuses pending commits that contain a removed credential', async () => {
+test('sync checks every pending commit on linear and merged histories before pushing', async (t) => {
   const root = await tempDir();
   const remote = path.join(root, 'remote.git');
   const seed = path.join(root, 'seed');
-  const pending = path.join(root, 'pending');
+  t.after(() => rm(root, { recursive: true, force: true }));
 
   await git(['init', '--bare', remote]);
   await git(['clone', remote, seed]);
   await configureUser(seed);
   await ensureVault(seed);
+  await writeFile(path.join(seed, 'notes.txt'), 'safe notes\n');
   await git(['add', '-A'], seed);
   await git(['commit', '-m', 'initial vault'], seed);
   await git(['push', '-u', 'origin', 'HEAD:main'], seed);
   await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
 
-  await git(['clone', remote, pending]);
-  await configureUser(pending);
-  await commitFile(
-    pending,
-    'notes.txt',
-    'sk-proj-1234567890abcdefghijklmnop\n',
-    'add notes',
-  );
-  await commitFile(pending, 'notes.txt', 'safe notes\n', 'sanitize notes');
-
-  await assert.rejects(
-    () => syncVault({ vaultPath: pending, pull: false }),
-    /Pending Git history check failed:[\s\S]*Possible API key/,
-  );
-
-  const remoteHead = await git(['rev-parse', 'refs/heads/main'], remote);
-  const seedHead = await git(['rev-parse', 'HEAD'], seed);
-  assert.equal(remoteHead.stdout, seedHead.stdout);
+  for (const merged of [false, true]) for (const unsafe of [false, true]) {
+    const pending = path.join(root, `clone-${merged}-${unsafe}`);
+    await git(['clone', remote, pending]);
+    await configureUser(pending);
+    const before = (await git(['rev-parse', 'HEAD'], pending)).stdout;
+    if (merged) await git(['switch', '-c', 'notes'], pending);
+    await commitFile(pending, 'notes.txt', unsafe ? 'sk-proj-1234567890abcdefghijklmnop\n' : 'draft notes\n', 'draft');
+    await commitFile(pending, 'notes.txt', 'safe notes\n', 'finish notes');
+    if (merged) {
+      await git(['switch', 'main'], pending);
+      await git(['merge', '--no-ff', '-m', 'merge notes', 'notes'], pending);
+    }
+    const sync = syncVault({ vaultPath: pending, pull: false });
+    if (unsafe) {
+      await assert.rejects(sync, /Pending Git history check failed:[\s\S]*Possible API key/, merged ? 'merged history' : 'linear history');
+      assert.equal((await git(['rev-parse', 'main'], remote)).stdout, before);
+    } else {
+      assert.equal((await sync).pushed, true);
+      assert.equal((await git(['rev-parse', 'main'], remote)).stdout, (await git(['rev-parse', 'HEAD'], pending)).stdout);
+      assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, 'safe notes\n');
+    }
+  }
 });
 
 test('approved filesystem destinations and adoption history stay private across conflicting synced reports', async (t) => {

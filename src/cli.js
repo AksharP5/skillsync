@@ -102,6 +102,7 @@ import {
   loadRemovedPlugins,
   normalizePluginSelector,
   pluginProfileHash,
+  pluginProfileStatus,
   pluginProvider,
   removePluginFromProfile,
   saveRemovedPlugins,
@@ -959,6 +960,7 @@ function projectionDetailLabel(projection) {
     return `${prefix} -> ${source}`;
   }
   if (projection.status === 'missing') return `${prefix} (missing; run skillsync sync)`;
+  if (projection.status === 'wrong-mode') return `${prefix} (run skillsync sync to switch to ${projection.mode} mode)`;
   if (projection.status === 'wrong-source') {
     const resolved = projection.resolved ? ` -> ${projection.resolved}` : '';
     return `${prefix}${resolved} (wrong SkillSync source; run skillsync sync)`;
@@ -1028,10 +1030,13 @@ async function installedCommand(rest = []) {
   }
 }
 
-function printPluginIssues(state) {
-  if (state?.missing?.length) console.log(`  missing: ${state.missing.join(', ')}`);
-  if (state?.disabled?.length) console.log(`  disabled: ${state.disabled.join(', ')}`);
-  for (const [selector, reason] of state?.failures || []) console.log(`  failed: ${selector} (${reason})`);
+function printPluginIssues(state, { lastReport = false } = {}) {
+  const when = lastReport ? ' at last report' : '';
+  if (state?.missing?.length) console.log(`  missing${when}: ${state.missing.join(', ')}`);
+  if (state?.disabled?.length) console.log(`  disabled${when}: ${state.disabled.join(', ')}`);
+  for (const [selector, reason] of state?.failures || []) {
+    console.log(`  failed${lastReport ? ' at last sync' : ''}: ${selector} (${reason})`);
+  }
   for (const error of state?.errors || []) console.log(`  error: ${error}`);
 }
 
@@ -1238,57 +1243,41 @@ async function pluginsCommand(rest = []) {
   for (const device of devices) {
     const assignment = assignmentByDevice.get(device.device_id);
     const profile = assignment ? profileByName.get(assignment.profile) : null;
-    let state = stateByDevice.get(device.device_id);
-    if (device.device_id === config.deviceId) {
-      const installedBySelector = new Map(
-        localInspection.installed.map((plugin) => [plugin.selector, plugin]),
-      );
-      const missing = profile?.plugins.filter((selector) => !installedBySelector.has(selector)) || [];
-      const disabled = profile?.plugins.filter(
-        (selector) => installedBySelector.get(selector)?.enabled === false,
-      ) || [];
-      const applied = Boolean(
-        assignment
-        && profile
-        && localInspection.available
-        && !missing.length
-        && !disabled.length,
-      );
-      const profileHash = profile ? pluginProfileHash(profile) : null;
-      state = {
-        ...state,
-        available: localInspection.available,
-        installed: localInspection.installed,
-        applied_profile: applied ? assignment.profile : null,
-        applied_profile_hash: applied ? profileHash : null,
-        missing,
-        disabled,
-        failures: Object.entries(localState.failed)
-          .filter(([selector, failure]) => failure?.profile_hash === profileHash && missing.includes(selector))
-          .map(([selector, failure]) => [selector, failure.reason]),
-        errors: [...new Set([
-          ...(localInspection.error ? [localInspection.error] : []),
-          ...localState.warnings,
-          ...localState.update_errors,
-          ...warnings,
-        ])],
-      };
+    const local = device.device_id === config.deviceId;
+    const live = local && localInspection.available;
+    const report = stateByDevice.get(device.device_id);
+    const state = live
+      ? { profile: assignment?.profile, ...pluginProfileStatus(profile, localInspection.installed) }
+      : report;
+    const installed = live ? localInspection.installed : report?.installed;
+    const hash = profile ? pluginProfileHash(profile) : null;
+    const currentProfile = profile && state?.profile === profile.name && state.profile_hash === hash;
+    const applied = currentProfile && state.applied_profile === profile.name && state.applied_profile_hash === hash
+      && !state.missing.length && !state.disabled.length;
+    const unavailable = local && !live;
+    const status = unavailable ? 'inspection unavailable'
+      : assignment ? applied ? 'applied' : 'pending' : 'observed only';
+    const inventory = installed
+      ? `${installed.length} installed${unavailable ? ' at last report' : ''}`
+      : 'no inventory report';
+    console.log(`- ${device.device_id}: ${assignment?.profile || 'unmanaged'} (${status}; ${inventory})`);
+    if (currentProfile) {
+      const failures = local ? Object.entries(localState.failed)
+        .filter(([selector, failure]) => failure?.profile_hash === hash && state.missing.includes(selector))
+        .map(([selector, failure]) => [selector, failure.reason]) : [];
+      printPluginIssues({ missing: state.missing, disabled: state.disabled, failures }, { lastReport: unavailable });
     }
-    const desired = assignment?.profile || 'unmanaged';
-    const missing = state?.missing?.length || 0;
-    const disabled = state?.disabled?.length || 0;
-    const applied = Boolean(
-      assignment
-      && profile
-      && state?.applied_profile === assignment.profile
-      && state?.applied_profile_hash === pluginProfileHash(profile)
-      && !missing
-      && !disabled,
-    );
-    const status = assignment ? applied ? 'applied' : 'pending' : 'observed only';
-    console.log(`- ${device.device_id}: ${desired} (${status}; ${state?.installed?.length || 0} installed)`);
-    printPluginIssues(state);
-    const auth = (state?.installed || [])
+    if (local) {
+      const errors = new Set([
+        ...(localInspection.error ? [localInspection.error] : []),
+        ...(localInspection.warnings || []), ...localState.update_errors, ...warnings,
+      ]);
+      for (const error of errors) console.log(`  error: ${error}`);
+      for (const warning of localState.warnings) {
+        if (!errors.has(warning)) console.log(`  last sync: ${warning}`);
+      }
+    }
+    const auth = (installed || [])
       .filter((plugin) => profile?.plugins.includes(plugin.selector) && plugin.auth_policy)
       .map((plugin) => `${plugin.selector} (${plugin.auth_policy})`);
     if (auth.length) console.log(`  authentication may be required: ${auth.join(', ')}`);
@@ -2371,7 +2360,8 @@ async function skillsScreen(config) {
 
   let targets = [];
   if (toInstall.length) {
-    targets = await chooseTargets(config);
+    const currentDevice = await loadLocalDevice(config.repoPath, config.deviceId);
+    targets = await chooseTargetsForDevice(currentDevice, { message: 'Install where?' });
     if (!targets.length) return;
   }
 
@@ -2640,22 +2630,6 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
   console.log(`\nUpdated from vault: ${updatedNames.join(', ')}.${skipped.length ? ` Skipped local-only: ${skipped.join(', ')}.` : ''}\n`);
 }
 
-async function chooseTargets(config) {
-  const device = await loadLocalDevice(config.repoPath, config.deviceId);
-  const targetNames = Object.keys(device.targets);
-  const choices = [
-    { name: 'global: mark installed on this device (no agent projection)', value: 'global', checked: !targetNames.length },
-    ...targetNames.map((name) => ({ name, value: name, checked: true })),
-  ];
-  return promptMenu('checkbox', {
-    message: 'Install where?',
-    pageSize: promptPageSize(choices.length, { min: 6, max: 18 }),
-    choices,
-    required: true,
-    instructions: 'Space toggles destinations. Enter confirms. Esc cancels.',
-  }, []);
-}
-
 async function devicesScreen(config) {
   await syncVault({
     vaultPath: config.repoPath,
@@ -2697,39 +2671,36 @@ async function matrixScreen(config) {
   if (action === 'edit') await devicesScreen(config);
 }
 
-function deviceTargetChoices(device, selected = []) {
-  const selectedTargets = new Set(selected);
+async function chooseTargetsForDevice(device, {
+  message = `Install where on ${device.display_name}?`,
+  currentTargets,
+} = {}) {
+  const editing = currentTargets !== undefined;
   const targetNames = Object.keys(device.targets || {}).sort();
-  return [
+  const selected = new Set(currentTargets ?? (targetNames.length ? targetNames : ['global']));
+  const choices = [
     {
       name: 'global: device-level assignment without an agent projection',
       value: 'global',
-      checked: selectedTargets.has('global'),
+      checked: selected.has('global'),
     },
     ...targetNames.map((name) => ({
       name: device.targets[name].path
         ? `${name}: ${device.targets[name].path}`
         : name,
       value: name,
-      checked: selectedTargets.has(name),
+      checked: selected.has(name),
     })),
   ];
-}
-
-async function chooseTargetsForDevice(device, selected = null) {
-  const targetNames = Object.keys(device.targets || {});
-  const defaultTargets = targetNames.length ? targetNames : ['global'];
-  const choices = deviceTargetChoices(
-    device,
-    selected ?? defaultTargets,
-  );
   return promptMenu('checkbox', {
-    message: `Install where on ${device.display_name}?`,
+    message,
     pageSize: promptPageSize(choices.length, { min: 6, max: 18 }),
     choices,
-    required: true,
-    instructions: 'Space toggles destinations. Enter confirms. Esc cancels.',
-  }, []);
+    ...(editing ? {} : { required: true }),
+    instructions: editing
+      ? 'Space toggles destinations. Enter applies. Clear all to uninstall.'
+      : 'Space toggles destinations. Enter confirms. Esc cancels.',
+  }, editing ? null : []);
 }
 
 function matrixDeviceChoice(device, skillName) {
@@ -2985,28 +2956,14 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
     }),
   });
   if (!skillName) return;
-  const currentTargets = skillAssignmentTargets(device, skillName);
-  const targets = await promptMenu('checkbox', {
+  const targets = await chooseTargetsForDevice(device, {
     message: `${skillName} destinations on ${device.display_name}`,
-    pageSize: promptPageSize(Object.keys(device.targets || {}).length + 1, { min: 6, max: 18 }),
-    choices: deviceTargetChoices(device, currentTargets),
-    instructions: 'Space toggles destinations. Enter applies. Clear all to uninstall.',
-  }, null);
+    currentTargets: skillAssignmentTargets(device, skillName),
+  });
   if (targets === null) return;
-  if (targets.length) {
-    await setSkillTargets({
-      vaultPath: config.repoPath,
-      deviceId,
-      skillName,
-      targets,
-    });
-  } else {
-    await uninstallSkillAndPrune({
-      vaultPath: config.repoPath,
-      deviceId,
-      skillName,
-    });
-  }
+  const assignment = { vaultPath: config.repoPath, deviceId, skillName };
+  if (targets.length) await setSkillTargets({ ...assignment, targets });
+  else await uninstallSkillAndPrune(assignment);
   const syncResult = await publishLocalChanges(config);
   console.log(`\nUpdated ${skillName} on ${device.display_name}.${deviceId === config.deviceId ? '' : ' It will apply on the next sync.'}${syncResult.prunedSkills?.length ? ` Deleted from vault: ${syncResult.prunedSkills.join(', ')}.` : ''}\n`);
 }
