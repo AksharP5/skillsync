@@ -429,10 +429,14 @@ async function reconcileProviders({
   };
 }
 
-export async function listGlobalInstructionProfiles(vaultPath) {
+export function listGlobalInstructionProfiles(vaultPath) {
+  return readInstructionProfiles(vaultPath);
+}
+
+async function readInstructionProfiles(vaultPath, retained = new Set()) {
   const profiles = [];
   const legacy = globalInstructionsVaultPath(vaultPath);
-  if ((await pathInfo(legacy))?.isFile()) {
+  if ((await pathInfo(legacy))?.isFile() && !retained.has(LEGACY_GLOBAL_INSTRUCTIONS_PROFILE)) {
     profiles.push({
       id: LEGACY_GLOBAL_INSTRUCTIONS_PROFILE,
       path: legacy,
@@ -448,9 +452,11 @@ export async function listGlobalInstructionProfiles(vaultPath) {
     if (!entry.isFile() || path.extname(entry.name) !== '.md') continue;
     const error = instructionProfilePathError(`globals/agents/${entry.name}`);
     if (error) throw new Error(error);
+    const id = profileId(path.basename(entry.name, '.md'));
+    if (retained.has(id)) continue;
     const profilePath = path.join(directory, entry.name);
     profiles.push({
-      id: profileId(path.basename(entry.name, '.md')),
+      id,
       path: profilePath,
       hash: await globalInstructionsHash(profilePath),
     });
@@ -484,7 +490,8 @@ const SWEPT_PROFILES_FILE = 'swept-instruction-profiles.json';
 
 async function sweepUnusedProfiles(vaultPath) {
   return withVaultReferences(vaultPath, async () => {
-    const unused = await listUnusedGlobalInstructionProfiles(vaultPath);
+    const used = await referencedInstructionProfiles(vaultPath);
+    const unused = await readInstructionProfiles(vaultPath, used);
     if (!unused.length) return [];
     const journal = await gitPrivatePath(vaultPath, SWEPT_PROFILES_FILE);
     if (journal) {
@@ -566,15 +573,23 @@ export async function inspectGlobalInstructions({
 
 async function backupPath(destination) {
   const timestamp = new Date().toISOString().replace(/[-:.TZ]/g, '');
-  const base = `${destination}.skillsync-backup-${timestamp}`;
-  let candidate = base;
-  let suffix = 1;
-  while (await pathInfo(candidate)) {
-    candidate = `${base}-${suffix}`;
-    suffix += 1;
+  const marker = `.skillsync-backup-${timestamp}`;
+  const moveToBackup = async (base) => {
+    let candidate = base;
+    let suffix = 1;
+    while (await pathInfo(candidate)) {
+      candidate = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    await rename(destination, candidate);
+    return candidate;
+  };
+  try {
+    return await moveToBackup(`${destination}${marker}`);
+  } catch (error) {
+    if (error.code !== 'ENAMETOOLONG') throw error;
+    return moveToBackup(path.join(path.dirname(destination), `instructions${marker}`));
   }
-  await rename(destination, candidate);
-  return candidate;
 }
 
 async function createOwnedInstructionsSymlink(source, destination, { replace = false } = {}) {
