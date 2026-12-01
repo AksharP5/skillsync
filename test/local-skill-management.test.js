@@ -264,21 +264,42 @@ for (const assigned of [true, false]) {
   });
 }
 
-test('installed can read shared device reports without private filesystem paths', async (t) => {
-  const { home, vaultPath, options, cli } = await fixture(t);
-  await scanTargets(options);
-  const shared = await loadDevice(vaultPath, 'local');
-  assert.equal(shared.targets.codex.path, undefined);
-  assert.equal(shared.detected.codex[0].path, undefined);
-  await initializeLocalPathState({ vaultPath, deviceId: 'controller' });
-  await writeFile(path.join(home, '.config', 'skillsync', 'config.json'), JSON.stringify({
-    version: 1, repoPath: vaultPath, deviceId: 'controller',
-  }));
+const composedTarget = 'café';
+const decomposedTarget = 'cafe\u0301';
+for (const [order, extraTargets] of [
+  ['single target', []],
+  ['NFC first', [composedTarget, decomposedTarget]],
+  ['NFD first', [decomposedTarget, composedTarget]],
+]) {
+  test(`installed lists path-free device reports in stable target order (${order})`, async (t) => {
+    const { root, home, vaultPath, targetPath, options, cli } = await fixture(t);
+    for (const [index, name] of extraTargets.entries()) {
+      const directory = path.join(root, `extra-target-${index}`);
+      await makeSkill(path.join(directory, 'demo'));
+      await addTarget({ ...options, name, targetPath: directory, autoImport: false });
+    }
+    await scanTargets(options);
+    const shared = await loadDevice(vaultPath, 'local');
+    for (const name of ['codex', ...extraTargets]) {
+      assert.equal(shared.targets[name].path, undefined);
+      assert.equal(shared.detected[name][0].path, undefined);
+    }
 
-  const { stdout } = await cli('installed', '--device', 'local');
+    const targets = extraTargets.length ? [decomposedTarget, composedTarget, 'codex'] : ['codex'];
+    const label = `- demo  [managed: codex | local: ${targets.join(', ')} | in vault]`;
+    const local = await cli('installed');
+    assert.ok(local.stdout.split('\n').includes(label), local.stdout);
+    assert.ok(local.stdout.includes(`codex: ${path.join(targetPath, 'demo')} -> ${path.join(vaultPath, 'skills', 'demo')}`));
 
-  assert.match(stdout, /demo  \[managed: codex \| local: codex \| in vault\]/);
-});
+    await initializeLocalPathState({ vaultPath, deviceId: 'controller' });
+    await writeFile(path.join(home, '.config', 'skillsync', 'config.json'), JSON.stringify({
+      version: 1, repoPath: vaultPath, deviceId: 'controller',
+    }));
+    const remote = await cli('installed', '--device', 'local');
+    assert.ok(remote.stdout.split('\n').includes(label), remote.stdout);
+    assert.ok(!remote.stdout.includes(root), remote.stdout);
+  });
+}
 
 for (const restriction of ['assets', 'parent']) {
   test(`uninstall refuses read-only standalone ${restriction} before changing files or assignments`, {

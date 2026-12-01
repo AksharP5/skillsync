@@ -135,10 +135,11 @@ const DEFAULT_SOURCE_LABELS = {
 export async function generateGroups({ vaultPath, write = true } = {}) {
   const registry = await loadRegistry(vaultPath);
   const skillNames = Object.keys(registry.skills).sort();
+  const available = new Set(skillNames);
   const config = await loadGroupsConfig(vaultPath);
-  const packs = normalizePacks(config.packs ?? DEFAULT_PACKS, skillNames);
+  const packs = normalizePacks(config.packs ?? DEFAULT_PACKS, available);
   const sourceMap = buildSourceMap(config.sources ?? {}, packs, skillNames);
-  const categories = buildCategories({ configuredCategories: config.categories ?? {}, packs, skillNames });
+  const categories = buildCategories({ configuredCategories: config.categories ?? {}, packs, skillNames, available });
   const docs = buildDocs({ skillNames, packs, sourceMap, categories });
 
   if (write) {
@@ -196,12 +197,15 @@ function isSkillList(value) {
   return Array.isArray(value) && value.every((name) => typeof name === 'string');
 }
 
-function normalizePacks(packConfig, skillNames) {
-  const available = new Set(skillNames);
+function registeredSkillNames(names, available) {
+  return [...new Set(names.filter((name) => available.has(name)))].sort();
+}
+
+function normalizePacks(packConfig, available) {
   const packs = Object.create(null);
   for (const [packName, raw] of Object.entries(packConfig)) {
     const pack = Array.isArray(raw) ? { skills: raw } : raw;
-    const skills = [...new Set(pack.skills.filter((name) => available.has(name)))].sort();
+    const skills = registeredSkillNames(pack.skills, available);
     if (!skills.length) continue;
     packs[packName] = {
       name: packName,
@@ -238,10 +242,10 @@ function normalizeSource(source) {
   return ['curated', 'generated', 'bundled', 'third_party', 'unknown'].includes(source) ? source : 'unknown';
 }
 
-function buildCategories({ configuredCategories, packs, skillNames }) {
+function buildCategories({ configuredCategories, packs, skillNames, available }) {
   const categories = Object.create(null);
   for (const [category, names] of Object.entries(configuredCategories)) {
-    categories[category] = [...new Set(names.filter((name) => skillNames.includes(name)))].sort();
+    categories[category] = registeredSkillNames(names, available);
   }
   for (const [packName, pack] of Object.entries(packs)) {
     if (!categories[packName]) categories[packName] = pack.skills;
