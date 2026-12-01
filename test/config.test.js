@@ -1,14 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, symlink, writeFile } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { defaultRepoPath, loadConfig } from '../src/core/config.js';
 import { defaultDeviceId } from '../src/core/device.js';
 
 test('missing configuration keeps the default vault and device', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-config-test-'));
+  const root = await tempDir();
 
   assert.deepEqual(await loadConfig(path.join(root, 'missing', 'skillsync', 'config.json')), {
     version: 1,
@@ -19,7 +20,7 @@ test('missing configuration keeps the default vault and device', async () => {
 });
 
 test('configuration parse and read errors identify the file instead of using defaults', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-config-test-'));
+  const root = await tempDir();
   const configPath = path.join(root, 'config.json');
   await writeFile(configPath, '{');
 
@@ -33,7 +34,7 @@ test('configuration parse and read errors identify the file instead of using def
 });
 
 test('malformed configuration values fail instead of selecting the default vault', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-config-test-'));
+  const root = await tempDir();
   const configPath = path.join(root, 'config.json');
   for (const config of [
     null, false, [], 'vault', 1,
@@ -52,7 +53,7 @@ test('malformed configuration values fail instead of selecting the default vault
 });
 
 test('optional configuration fields retain their defaults', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-config-test-'));
+  const root = await tempDir();
   const configPath = path.join(root, 'config.json');
   await writeFile(configPath, JSON.stringify({ repo: null, repoPath: '~/custom-vault' }));
 
@@ -64,7 +65,7 @@ test('optional configuration fields retain their defaults', async () => {
 });
 
 test('configuration symlinks load their target and fail when it is missing', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-config-test-'));
+  const root = await tempDir();
   const configPath = path.join(root, 'config.json');
   const target = path.join(root, 'dotfiles-config.json');
   await symlink(target, configPath);
@@ -81,7 +82,7 @@ test('configuration symlinks load their target and fail when it is missing', asy
 });
 
 test('missing configuration under a directory symlink requires a readable target', async () => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-config-test-'));
+  const root = await tempDir();
   const target = path.join(root, 'dotfiles');
   const alias = path.join(root, 'skillsync');
   const configPath = path.join(alias, 'nested', 'config.json');

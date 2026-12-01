@@ -2,19 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { link, lstat, mkdir, readFile, readdir, readlink, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { loadLocalDevice } from '../src/core/device.js';
-import { git } from '../src/core/git.js';
+import { cliEnv, runCli } from '../test-support/cli.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
+import { configureGlobalInstructions, loadLocalDevice } from '../src/core/device.js';
 
 const execFileAsync = promisify(execFile);
 const content = '# Shared instructions\n';
 
-async function fixture(t, { installed = true, manual = false, claudeOnly = false, chained = false } = {}) {
-  const home = await mkdtemp(path.join(tmpdir(), 'skillsync-unlink-policy-'));
-  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+async function fixture(t, { installed = true, manual = false, claudeOnly = false, chained = null } = {}) {
+  const home = await tempDir(t, 'skillsync-unlink-policy-');
   const vault = path.join(home, 'vault');
   const remote = path.join(home, 'remote.git');
   const codex = path.join(home, '.codex', 'AGENTS.md');
@@ -23,17 +23,11 @@ async function fixture(t, { installed = true, manual = false, claudeOnly = false
   await writeFile(codex, content);
   if (chained) {
     await mkdir(path.dirname(claude), { recursive: true });
-    await symlink(codex, claude);
+    await symlink(chained === 'relative' ? path.relative(path.dirname(claude), codex) : codex, claude);
   }
-  await git(['init', '--bare', '--initial-branch=main', remote]);
-  await git(['init', '--initial-branch=main', vault]);
-  await git(['config', 'user.name', 'SkillSync Test'], vault);
-  await git(['config', 'user.email', 'test@example.invalid'], vault);
+  await initGitVault(vault, remote);
   await writeFile(path.join(vault, 'README.md'), '# Test vault\n');
-  await git(['add', '.'], vault);
-  await git(['commit', '-m', 'initial vault'], vault);
-  await git(['remote', 'add', 'origin', remote], vault);
-  await git(['push', '-u', 'origin', 'main'], vault);
+  await publishGitVault(vault, remote, 'initial vault');
   const configHome = path.join(home, '.config');
   await mkdir(path.join(configHome, 'skillsync'), { recursive: true });
   await writeFile(path.join(configHome, 'skillsync', 'config.json'), JSON.stringify({
@@ -69,13 +63,10 @@ export async function resolve(specifier, context, nextResolve) {
 register('./loader.mjs', import.meta.url);
 if (process.env.SKILLSYNC_CAPTURE_CHOICES) process.stdin.isTTY = true;
 `);
-  const cli = (args, options = {}) => execFileAsync(process.execPath, [
-    '--import', preload, path.resolve('src/cli.js'), ...args,
-  ], {
-    env: {
-      ...process.env, HOME: home, XDG_CONFIG_HOME: configHome,
-      PATH: bin, ...options.env,
-    },
+  const cli = (args, options = {}) => runCli(home, args, {
+    nodeArgs: ['--import', preload],
+    cwd: options.cwd,
+    env: cliEnv(home, { PATH: bin, ...options.env }),
     timeout: 15000,
   });
   await cli(['instructions', 'import', '--name', 'workstation', '--from', codex,
@@ -132,19 +123,161 @@ test('manually linked Claude can be unlinked when Claude Code is absent', async 
   assert.equal(await readFile(codex, 'utf8'), content);
 });
 
-test('other providers and custom instruction paths still unlink with Claude installed', async (t) => {
+test('relative links for other providers and custom paths can be unlinked from a different directory with Claude installed', async (t) => {
   const { home, codex, claude, cli } = await fixture(t);
+  const original = path.join(home, 'project');
+  const elsewhere = path.join(home, 'elsewhere', 'nested');
+  await mkdir(original);
+  await mkdir(elsewhere, { recursive: true });
   const paths = [codex, path.join(home, '.config', 'opencode', 'AGENTS.md'),
-    path.join(home, '.cursor', 'rules', 'skillsync.mdc'), path.join(home, 'custom', 'AGENTS.md')];
-  for (const destination of paths.slice(1)) await cli(['instructions', 'link', destination]);
+    path.join(home, '.cursor', 'rules', 'skillsync.mdc'), path.join(original, 'custom', 'AGENTS.md')];
+
+  for (const destination of paths.slice(1)) {
+    await cli(['instructions', 'link', path.relative(original, destination)], { cwd: original });
+  }
+  await cli(['sync'], { cwd: elsewhere });
   for (const destination of paths) {
-    await cli(['instructions', 'unlink', destination]);
-    await cli(['sync']);
+    assert.equal((await lstat(destination)).isSymbolicLink(), true);
+    const misplaced = path.resolve(elsewhere, path.relative(original, destination));
+    await assert.rejects(lstat(misplaced), { code: 'ENOENT' });
+    await cli(['instructions', 'unlink', path.relative(elsewhere, destination)], { cwd: elsewhere });
+    await cli(['sync'], { cwd: original });
     assert.equal((await lstat(destination)).isSymbolicLink(), false);
     assert.equal(await readFile(destination, 'utf8'), destination.endsWith('.mdc')
       ? `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}` : content);
   }
   assert.equal((await lstat(claude)).isSymbolicLink(), true);
+});
+
+test('unlink resolves a unique directory alias and keeps separately configured aliases', async (t) => {
+  const { home, vault, codex, claude, cli } = await fixture(t);
+  const alias = async (target, name) => {
+    const directory = path.join(home, name);
+    await symlink(path.dirname(target), directory, 'dir');
+    return path.join(directory, path.basename(target));
+  };
+  const otherCodex = await alias(codex, 'codex-alias');
+  const unconfiguredAlias = await alias(codex, 'codex-lookup');
+  const otherClaude = await alias(claude, 'claude-alias');
+  const unrelated = path.join(home, 'project', 'AGENTS.md');
+  await mkdir(path.dirname(unrelated));
+  await symlink(await realpath(codex), unrelated);
+  await assert.rejects(() => cli(['instructions', 'unlink', unrelated]), /path is not linked/);
+  assert.equal((await lstat(unrelated)).isSymbolicLink(), true);
+
+  await cli(['instructions', 'link', otherCodex]);
+  await assert.rejects(() => cli(['instructions', 'unlink', unconfiguredAlias]), /Several configured global instructions paths/);
+  await cli(['instructions', 'unlink', otherCodex]);
+  assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, [codex, claude]);
+  assert.equal((await lstat(codex)).isSymbolicLink(), true);
+  const legacyPaths = [codex, '~/.codex/AGENTS.md', claude];
+  await configureGlobalInstructions({
+    vaultPath: vault, deviceId: 'workstation', targetPaths: legacyPaths, appliedProfile: 'workstation',
+  });
+  assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, legacyPaths);
+  await cli(['instructions', 'unlink', unconfiguredAlias]);
+  assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, [claude]);
+  assert.equal((await lstat(codex)).isSymbolicLink(), false);
+  assert.equal(await readFile(codex, 'utf8'), content);
+
+  await assert.rejects(() => cli(['instructions', 'unlink', otherClaude]), /Claude instructions are automatically managed/);
+  await cli(['instructions', 'link', otherClaude]);
+  await assert.rejects(() => cli(['instructions', 'unlink', otherClaude]), /Claude instructions are automatically managed/);
+  const customClaude = path.join(home, 'project', 'CLAUDE.md');
+  await cli(['instructions', 'link', customClaude]);
+  await cli(['instructions', 'unlink', customClaude]);
+  assert.equal((await lstat(customClaude)).isFile(), true);
+  assert.equal(await readFile(customClaude, 'utf8'), content);
+  assert.equal((await lstat(claude)).isSymbolicLink(), true);
+  assert.equal((await lstat(unrelated)).isSymbolicLink(), true);
+});
+
+test('a broken Claude directory does not block a custom unlink when Claude Code is absent', async (t) => {
+  const { home, cli } = await fixture(t, { installed: false });
+  const custom = path.join(home, 'project', 'CLAUDE.md');
+  await cli(['instructions', 'link', custom]);
+  await symlink('.claude', path.join(home, '.claude'), 'dir');
+
+  await cli(['instructions', 'unlink', custom]);
+
+  assert.equal((await lstat(custom)).isFile(), true);
+  assert.equal(await readFile(custom, 'utf8'), content);
+});
+
+test('case-insensitive spellings preserve managed Claude and retained instructions', async (t) => {
+  const { home, vault, claude, cli } = await fixture(t);
+  const alternateClaude = path.join(path.dirname(claude), 'claude.md');
+  try {
+    await lstat(alternateClaude);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return t.skip('requires a case-insensitive filesystem');
+  }
+  await cli(['instructions', 'link', alternateClaude]);
+  const before = (await loadLocalDevice(vault, 'workstation')).instructions.agents.paths;
+  const claudeInode = (await lstat(claude)).ino;
+  await assert.rejects(() => cli(['instructions', 'unlink', alternateClaude]), /Claude instructions are automatically managed/);
+  assert.equal((await lstat(claude)).ino, claudeInode);
+  assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, before);
+
+  const upper = path.join(home, 'notes', 'NOTES.md');
+  const lower = path.join(home, 'notes', 'notes.md');
+  const unicode = path.join(home, 'notes', 'RÉSUMÉ.md');
+  const alternateUnicode = path.join(home, 'notes', 'résumé.md');
+  for (const [stored, alternate] of [[upper, lower], [unicode, alternateUnicode]]) {
+    await cli(['instructions', 'link', stored]);
+    const inode = (await lstat(stored)).ino;
+    assert.equal((await lstat(alternate)).ino, inode);
+    await cli(['instructions', 'link', alternate]);
+    const retained = await cli(['instructions', 'unlink', alternate]);
+    assert.match(retained.stdout, /Unlinked .* from this device's configuration\./);
+    assert.doesNotMatch(retained.stdout, /standalone local copy remains/);
+    assert.equal((await lstat(stored)).ino, inode);
+    assert.equal(await readFile(stored, 'utf8'), content);
+    assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(stored));
+  }
+
+  await unlink(upper);
+  await assert.rejects(() => cli(['instructions', 'unlink', lower]), /path is not linked/);
+  assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(upper));
+  await cli(['sync', '--no-pull']);
+  assert.equal((await lstat(upper)).isSymbolicLink(), true);
+
+  const cursor = path.join(home, 'notes', 'skillsync.mdc');
+  await cli(['instructions', 'link', cursor]);
+  const detached = await cli(['instructions', 'unlink', path.join(path.dirname(cursor), 'SKILLSYNC.mdc')]);
+  assert.match(detached.stdout, /standalone local copy remains/);
+  assert.equal((await lstat(cursor)).isFile(), true);
+  assert.equal(await readFile(cursor, 'utf8'), `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`);
+});
+
+test('differently cased hard link entries stay independent on a case-sensitive filesystem', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const upper = path.join(home, 'notes', 'NOTES.md');
+  const lower = path.join(home, 'notes', 'notes.md');
+  await cli(['instructions', 'link', upper]);
+  try {
+    await link(upper, lower);
+  } catch (error) {
+    if (!['EEXIST', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'].includes(error.code)) throw error;
+    return t.skip('requires distinct case-sensitive hard links');
+  }
+  const first = await lstat(upper);
+  const second = await lstat(lower);
+  if (!second.isSymbolicLink() || first.ino !== second.ino || first.dev !== second.dev) {
+    return t.skip('requires a filesystem that hard links symlinks directly');
+  }
+
+  await assert.rejects(() => cli(['instructions', 'unlink', lower]), /path is not linked/);
+  await cli(['instructions', 'link', lower]);
+  await cli(['instructions', 'unlink', upper]);
+
+  assert.equal((await lstat(upper)).isFile(), true);
+  assert.equal(await readFile(upper, 'utf8'), content);
+  const retained = await lstat(lower);
+  assert.equal(retained.ino, second.ino);
+  assert.equal(retained.isSymbolicLink(), true);
+  assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(lower));
 });
 
 for (const claudeOnly of [false, true]) {
@@ -166,26 +299,28 @@ for (const claudeOnly of [false, true]) {
       assert.ok(profiles.values.includes('disable'));
       assert.equal(profiles.values.includes('unlink'), !claudeOnly);
       if (!claudeOnly) {
-        assert.deepEqual(captured.find(({ message }) => message === 'Path to leave as a standalone copy').values, [codex]);
+        assert.deepEqual(captured.find(({ message }) => message === 'Global instructions path to unlink').values, [codex]);
       }
       return true;
     });
   });
 }
 
-test('a CLAUDE.md that links to AGENTS.md is relinked to the profile so AGENTS.md can be unlinked', async (t) => {
-  const { vault, codex, claude, cli } = await fixture(t, { chained: true });
-  await cli(['sync']);
-  const profile = await realpath(path.join(vault, 'globals', 'agents', 'workstation.md'));
-  assert.equal(await realpath(path.resolve(path.dirname(claude), await readlink(claude))), profile);
+for (const chained of ['relative', 'absolute']) {
+  test(`Claude follows the profile after unlinking AGENTS.md through ${chained} links`, async (t) => {
+    const { vault, codex, claude, cli } = await fixture(t, { chained });
+    await cli(['sync']);
+    const profile = await realpath(path.join(vault, 'globals', 'agents', 'workstation.md'));
+    assert.equal(await realpath(path.resolve(path.dirname(claude), await readlink(claude))), profile);
 
-  await cli(['instructions', 'unlink', codex]);
-  await cli(['sync']);
+    await cli(['instructions', 'unlink', codex]);
+    await cli(['sync']);
 
-  assert.equal((await lstat(codex)).isFile(), true);
-  assert.equal(await readFile(codex, 'utf8'), content);
-  assert.equal(await realpath(claude), profile);
-});
+    assert.equal((await lstat(codex)).isFile(), true);
+    assert.equal(await readFile(codex, 'utf8'), content);
+    assert.equal(await realpath(claude), profile);
+  });
+}
 
 for (const manual of [false, true]) {
   test(`installed Claude follows a profile selected for other paths when ${manual ? 'explicitly' : 'automatically'} linked`, async (t) => {

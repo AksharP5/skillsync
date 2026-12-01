@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   configureGlobalInstructions,
@@ -20,8 +20,7 @@ import { ensureVault, rebuildRegistry, setVaultPolicy } from '../src/core/regist
 import { syncVault } from '../src/core/sync.js';
 
 async function tempVault(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-device-state-safety-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-device-state-safety-');
   const vaultPath = path.join(root, 'vault');
   await ensureVault(vaultPath);
   return { root, vaultPath };
