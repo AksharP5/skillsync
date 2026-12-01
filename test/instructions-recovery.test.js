@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
   disableGlobalInstructions,
@@ -14,8 +14,7 @@ import {
 
 for (const failedAt of [0, 1, 2, 3]) {
   test(`disable preserves each active file after a profile switch stops at path ${failedAt}`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-instructions-recovery-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-instructions-recovery-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'workstation' };
     const directory = path.join(root, 'config');
     const alias = path.join(root, 'alias');

@@ -2,10 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmod, link, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, link, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { exists, writeJson } from '../src/core/fs.js';
 import { git } from '../src/core/git.js';
 import { generateGroups } from '../src/core/groups.js';
@@ -15,8 +15,7 @@ const execFileAsync = promisify(execFile);
 const cliPath = path.resolve('src/cli.js');
 
 async function fixture(t) {
-  const home = await mkdtemp(path.join(tmpdir(), 'skillsync-pack-list-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await tempDir(t, 'skillsync-pack-list-');
   const vault = path.join(home, 'vault');
   await git(['init', vault]);
   const configPath = path.join(home, '.config', 'skillsync', 'config.json');

@@ -26,6 +26,13 @@ export async function ensureDir(dirPath) {
   await mkdir(dirPath, { recursive: true });
 }
 
+export async function readOptionalFile(filePath) {
+  return readFile(filePath).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+}
+
 export async function readJson(filePath, fallback = undefined) {
   try {
     return JSON.parse(await readFile(filePath, 'utf8'));
@@ -58,7 +65,10 @@ export async function writeAtomic(filePath, content, { private: privateFile = fa
       await rename(temporary, filePath);
     }
   } catch (error) {
-    await rm(temporary, { force: true });
+    await rm(temporary, { force: true }).catch((cleanupError) => {
+      throw new AggregateError([error, cleanupError],
+        `${error.message}\nCould not remove temporary file ${temporary}: ${cleanupError.message}`, { cause: error });
+    });
     throw error;
   }
   if (privateFile) await chmod(filePath, 0o600);

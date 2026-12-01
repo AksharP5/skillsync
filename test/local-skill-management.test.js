@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, lstat, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { runCli, writeCliConfig } from '../test-support/cli.js';
+import { publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   applyLinks,
@@ -19,9 +19,6 @@ import {
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
-const execFileAsync = promisify(execFile);
-const cliPath = path.resolve('src/cli.js');
-
 async function makeSkill(directory, body = '# Standalone demo\n') {
   await mkdir(directory, { recursive: true });
   await writeFile(path.join(directory, 'SKILL.md'), body);
@@ -30,8 +27,7 @@ async function makeSkill(directory, body = '# Standalone demo\n') {
 async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = false, targetAlias = false, pendingConflict = false,
   action = 'uninstall', confirmed = true, allowConfirmation = true, replacementOnConfirm,
   selected = ['demo'], changed = 'demo' } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-local-management-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-local-management-');
   const home = path.join(root, 'home');
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
@@ -42,12 +38,6 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   const options = { vaultPath, deviceId: 'local' };
   await git(['init', '--bare', remote]);
   await git(['init', '-b', 'main', vaultPath]);
-  for (const [name, value] of [
-    ['user.name', 'SkillSync Test'],
-    ['user.email', 'test@example.invalid'],
-    ['commit.gpgsign', 'false'],
-    ['core.hooksPath', '/dev/null'],
-  ]) await git(['config', name, value], vaultPath);
   await makeSkill(path.join(vaultPath, 'skills', 'demo'), '# Vault demo\n');
   await rebuildRegistry(vaultPath);
   if (scanAlias) {
@@ -63,14 +53,9 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   await installSkill({ ...options, skillName: 'demo', targets: ['codex'] });
   if (pendingConflict) await assert.rejects(applyLinks(options), /Refusing to overwrite unmanaged target path/);
   else await applyLinks(options);
-  await git(['add', '-A'], vaultPath);
-  await git(['commit', '-m', 'seed fixture'], vaultPath);
-  await git(['remote', 'add', 'origin', remote], vaultPath);
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
+  await publishGitVault(vaultPath, remote, 'seed fixture');
 
-  const configDir = path.join(home, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId: 'local' }));
+  await writeCliConfig(home, vaultPath, 'local');
   const confirmationMessage = action === 'update'
     ? `Replace ${selected.length} local detected skill folder${selected.length === 1 ? '' : 's'} with vault-managed links/copies?`
     : 'Uninstall demo from this device?';
@@ -101,9 +86,8 @@ export async function input() { throw Error('Unexpected input'); }
   const preload = path.join(root, 'preload.mjs');
   await writeFile(preload, `import {register} from 'node:module';
 register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
-  const env = { ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), XDG_CONFIG_HOME: path.join(home, '.config') };
-  const cli = (...args) => execFileAsync(process.execPath, [cliPath, ...args], { env, timeout: 15000 });
-  const uninstall = () => execFileAsync(process.execPath, ['--import', preload, cliPath], { env, timeout: 15000 });
+  const cli = (...args) => runCli(home, args, { timeout: 15000 });
+  const uninstall = () => runCli(home, [], { nodeArgs: ['--import', preload], timeout: 15000 });
   return { root, home, vaultPath, scanRoot, scanPath, targetPath, options, cli, uninstall };
 }
 
@@ -286,21 +270,42 @@ for (const assigned of [true, false]) {
   });
 }
 
-test('installed can read shared device reports without private filesystem paths', async (t) => {
-  const { home, vaultPath, options, cli } = await fixture(t);
-  await scanTargets(options);
-  const shared = await loadDevice(vaultPath, 'local');
-  assert.equal(shared.targets.codex.path, undefined);
-  assert.equal(shared.detected.codex[0].path, undefined);
-  await initializeLocalPathState({ vaultPath, deviceId: 'controller' });
-  await writeFile(path.join(home, '.config', 'skillsync', 'config.json'), JSON.stringify({
-    version: 1, repoPath: vaultPath, deviceId: 'controller',
-  }));
+const composedTarget = 'café';
+const decomposedTarget = 'cafe\u0301';
+for (const [order, extraTargets] of [
+  ['single target', []],
+  ['NFC first', [composedTarget, decomposedTarget]],
+  ['NFD first', [decomposedTarget, composedTarget]],
+]) {
+  test(`installed lists path-free device reports in stable target order (${order})`, async (t) => {
+    const { root, home, vaultPath, targetPath, options, cli } = await fixture(t);
+    for (const [index, name] of extraTargets.entries()) {
+      const directory = path.join(root, `extra-target-${index}`);
+      await makeSkill(path.join(directory, 'demo'));
+      await addTarget({ ...options, name, targetPath: directory, autoImport: false });
+    }
+    await scanTargets(options);
+    const shared = await loadDevice(vaultPath, 'local');
+    for (const name of ['codex', ...extraTargets]) {
+      assert.equal(shared.targets[name].path, undefined);
+      assert.equal(shared.detected[name][0].path, undefined);
+    }
 
-  const { stdout } = await cli('installed', '--device', 'local');
+    const targets = extraTargets.length ? [decomposedTarget, composedTarget, 'codex'] : ['codex'];
+    const label = `- demo  [managed: codex | local: ${targets.join(', ')} | in vault]`;
+    const local = await cli('installed');
+    assert.ok(local.stdout.split('\n').includes(label), local.stdout);
+    assert.ok(local.stdout.includes(`codex: ${path.join(targetPath, 'demo')} -> ${path.join(vaultPath, 'skills', 'demo')}`));
 
-  assert.match(stdout, /demo  \[managed: codex \| local: codex \| in vault\]/);
-});
+    await initializeLocalPathState({ vaultPath, deviceId: 'controller' });
+    await writeFile(path.join(home, '.config', 'skillsync', 'config.json'), JSON.stringify({
+      version: 1, repoPath: vaultPath, deviceId: 'controller',
+    }));
+    const remote = await cli('installed', '--device', 'local');
+    assert.ok(remote.stdout.split('\n').includes(label), remote.stdout);
+    assert.ok(!remote.stdout.includes(root), remote.stdout);
+  });
+}
 
 for (const restriction of ['assets', 'parent']) {
   test(`uninstall refuses read-only standalone ${restriction} before changing files or assignments`, {
