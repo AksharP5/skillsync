@@ -311,6 +311,7 @@ export async function checkPendingGitHistory(vaultPath) {
   if (!commits) return { commits: 0 };
   const { stdout: patch } = await git([
     'log',
+    '--full-history',
     '--format=',
     '--patch',
     '--cc',

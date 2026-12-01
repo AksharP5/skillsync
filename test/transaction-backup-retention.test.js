@@ -53,6 +53,31 @@ test('failed backup attempts leave the last successful snapshot available', asyn
       await fs.writeFile(path.join(unfinished, 'manifest.json'), JSON.stringify({ state: 'in-progress' }));
     }
   }
+  // Damaged metadata can still contain a completed state left from a previous run.
+  for (const state of ['rolled-back', 'recovered']) {
+    for (const field of ['id', 'version', 'device_id', 'roots', 'entries']) {
+      const id = `20990201000000000-${state}-${field}`;
+      const directory = path.join(backups, id);
+      await fs.mkdir(directory);
+      const manifest = { id, version: 1, device_id: 'local', roots: [target], state, entries: [{ destination, type: 'missing' }] };
+      delete manifest[field];
+      await fs.writeFile(path.join(directory, 'manifest.json'), JSON.stringify(manifest));
+    }
+  }
+  for (const type of ['file', 'directory']) {
+    for (let i = 0; i < 5; i++) {
+      const id = `2099030100000000${i}-${type}`;
+      const directory = path.join(backups, id);
+      await fs.mkdir(directory);
+      const stored = path.join(directory, 'payload');
+      if (i % 2 && type === 'file') await fs.mkdir(stored);
+      if (i % 2 && type === 'directory') await fs.writeFile(stored, 'wrong type');
+      await fs.writeFile(path.join(directory, 'manifest.json'), JSON.stringify({
+        id, version: 1, device_id: 'local', roots: [target], state: 'recovered',
+        entries: [{ destination, type, stored, mode: 0o644 }],
+      }));
+    }
+  }
   const corrupt = path.join(backups, '20000101000000000-damaged');
   await fs.mkdir(corrupt);
   await fs.writeFile(path.join(corrupt, 'manifest.json'), '{');

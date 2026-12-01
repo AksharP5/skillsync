@@ -1,16 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, link, lstat, mkdir, readFile, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, loadLocalDevice } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { syncVault } from '../src/core/sync.js';
 
 async function syncedTarget(t, prefix, { createTarget = false } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), prefix));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, prefix);
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   await mkdir(vaultPath);

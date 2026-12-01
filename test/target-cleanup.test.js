@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   applyLinks,
@@ -16,8 +16,7 @@ import {
 import { rebuildRegistry } from '../src/core/registry.js';
 
 async function pendingUninstall(t, mode = 'symlink') {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-target-cleanup-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-target-cleanup-');
   const { targetPath, options } = await seedAssignedTarget(root, {
     deviceId: 'test-device', mode, skills: { example: '# Example\n' },
   });

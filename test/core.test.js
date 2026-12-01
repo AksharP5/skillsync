@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   lstat,
-  mkdtemp,
   mkdir,
   readdir,
   readFile,
@@ -13,11 +12,11 @@ import {
   unlink,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { makeSkill } from '../test-support/skill.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addSkillToVault,
   deleteSkillFromVault,
@@ -79,10 +78,6 @@ import {
   skillDeviceState,
 } from '../src/core/matrix.js';
 import { syncVault } from '../src/core/sync.js';
-
-async function tempDir() {
-  return mkdtemp(path.join(tmpdir(), 'skillsync-test-'));
-}
 
 test('addSkillToVault copies a SKILL.md folder and updates registry', async () => {
   const root = await tempDir();
@@ -285,9 +280,8 @@ test('deleting vault skills removes their dangling links behind a target alias a
   assert.equal(await readlink(local), external);
 });
 
-test('adding two targets accepts exactly disjoint roots or equal roots with equal modes', async (t) => {
+test('adding two targets accepts exactly disjoint roots or equal roots with equal modes', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   const physical = path.join(root, 'skills');
   const alias = path.join(root, 'alias');
   await mkdir(physical);
@@ -422,9 +416,8 @@ test('scanTargets records unmanaged local skills from a separate scan path', asy
   assert.deepEqual(device.installed['bog-hyperframes'], ['hermes']);
 });
 
-test('scan preserves each local path and publishes one path-free record per skill name', async (t) => {
+test('scan preserves each local path and publishes one path-free record per skill name', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   const vaultPath = path.join(root, 'vault');
   const scanPath = path.join(root, 'scan');
   const options = { vaultPath, deviceId: 'local' };
@@ -1820,9 +1813,8 @@ test('vault checks reject stale registry entries, secrets, and symlinks', async 
   await assert.rejects(() => checkVault(vault), /Invalid JSON: state\/broken.json/);
 });
 
-test('Git vaults accept the empty plain-vault references directory and reject other local state', async (t) => {
+test('Git vaults accept the empty plain-vault references directory and reject other local state', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   const vault = path.join(root, 'vault');
   const local = path.join(vault, '.skillsync-local');
   await rebuildRegistry(vault);

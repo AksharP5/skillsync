@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, lstat, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, lstat, readFile, readlink, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import {
   addTarget,
@@ -19,8 +19,7 @@ import { syncVault } from '../src/core/sync.js';
 const permissionFailure = { skip: process.platform === 'win32' || !process.getuid || process.getuid() === 0 };
 
 async function fixture(t, mode = 'symlink', gitBacked = false) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-target-state-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-target-state-');
   if (gitBacked) await git(['init', '--quiet', path.join(root, 'vault')]);
   const seeded = await seedAssignedTarget(root, {
     targetDirectory: 'old', skills: { demo: '# Demo\n' }, mode, autoImport: false,

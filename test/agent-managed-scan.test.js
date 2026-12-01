@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { writeNamedSkill } from '../test-support/skill.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget, applyLinks, deviceStatePath, inspectTargets, installSkill, listUnusedSkills, loadLocalDevice, markDeviceApplied,
   scanTargets, sweepUnusedSkills, uninstallSkill,
@@ -44,8 +44,7 @@ async function makeClaudeSkills(targetPath) {
 }
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-agent-managed-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-agent-managed-');
   return {
     root,
     claudeSkills: path.join(root, '.claude', 'skills'),

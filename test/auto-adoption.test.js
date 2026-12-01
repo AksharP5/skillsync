@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { writeNamedSkill } from '../test-support/skill.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, autoImportNewLocalSkills, loadLocalDevice, migrateLegacyLocalPathState, scanTargets } from '../src/core/device.js';
 import { loadRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
@@ -12,8 +12,7 @@ import { syncVault } from '../src/core/sync.js';
 for (const mode of ['symlink', 'copy']) {
   for (const aliasTarget of [false, true]) {
     test(`auto-adoption consolidates a ${mode} skill with an aliased ${aliasTarget ? 'target' : 'scan'} root`, async (t) => {
-      const root = await mkdtemp(path.join(tmpdir(), 'skillsync-adoption-alias-'));
-      t.after(() => rm(root, { recursive: true, force: true }));
+      const root = await tempDir(t, 'skillsync-adoption-alias-');
       const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
       const physical = path.join(root, 'physical', 'skills');
       const alias = path.join(root, 'alias', 'skills');
@@ -51,8 +50,7 @@ for (const mode of ['symlink', 'copy']) {
   }
 
   test(`adding another scan alias preserves the ${mode} baseline for an aliased target`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-baseline-alias-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-baseline-alias-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
     const scanPath = path.join(root, 'agent');
     const physical = path.join(root, 'physical');
@@ -75,8 +73,7 @@ for (const mode of ['symlink', 'copy']) {
 
 for (const legacyManifest of [false, true]) {
   test(`auto-adoption refreshes incomplete baselines from ${legacyManifest ? 'legacy manifests' : 'version 1 local state'}`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-baseline-upgrade-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-baseline-upgrade-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
     const scanPath = path.join(root, 'hermes');
     const targetPath = path.join(scanPath, 'personal');
@@ -116,8 +113,7 @@ for (const legacyManifest of [false, true]) {
 
 for (const alias of [false, true]) {
   test(`auto-adoption baselines every same-name path through ${alias ? 'directory aliases' : 'separate directories'}`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-auto-adoption-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-auto-adoption-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'test-device' };
     const scanPath = path.join(root, 'hermes');
     const targetPath = path.join(scanPath, 'personal');
@@ -143,8 +139,7 @@ for (const alias of [false, true]) {
   });
 
   test(`auto-adoption finds a newly added same-name path through ${alias ? 'a directory alias' : 'a parent scan'}`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-auto-adoption-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-auto-adoption-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'test-device' };
     const scanPath = path.join(root, 'hermes');
     const targetPath = path.join(scanPath, 'personal');
@@ -167,26 +162,24 @@ for (const alias of [false, true]) {
 
 for (const autoImport of [false, true]) {
   test(`auto-adoption does not inspect ${autoImport ? 'unbaselined' : 'disabled'} targets`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-auto-adoption-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-auto-adoption-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'test-device' };
     const targetPath = path.join(root, 'target');
     await addTarget({ ...options, name: 'codex', targetPath, autoImport });
     if (!autoImport) await scanTargets(options);
-    await mkdir(path.join(targetPath, 'broken-skill', 'SKILL.md'), { recursive: true });
+    await writeNamedSkill(path.join(targetPath, 'broken-skill'), 'constructor');
 
     assert.deepEqual(await autoImportNewLocalSkills(options), {
       adopted: [],
       conflicts: [],
       replaceUnmanagedPaths: [],
     });
-    await assert.rejects(() => scanTargets(options), { code: 'EISDIR' });
+    await assert.rejects(() => scanTargets(options), /Detected skill name/);
   });
 }
 
 test('auto-adoption requires a skill to occupy its configured projection path', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-auto-adoption-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-auto-adoption-');
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   const options = { vaultPath, deviceId: 'test-device' };
@@ -215,8 +208,7 @@ test('auto-adoption requires a skill to occupy its configured projection path', 
 });
 
 test('a new skill that fails the content check is skipped without blocking the sync', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-adoption-check-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-adoption-check-');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
   const target = path.join(root, 'skills');
   await addTarget({ ...options, name: 'codex', targetPath: target });

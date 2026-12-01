@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, lstat, mkdir, readFile, readdir, readlink, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { makeSkill } from '../test-support/skill.js';
+import { crossFilesystemTempDir, permissionsRequired, removeTestDirectory, tempDir } from '../test-support/temp-dir.js';
 import { checkVault } from '../src/core/check.js';
 import { sweepUnusedSkills } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
@@ -16,19 +16,8 @@ import {
   setVaultPolicy,
 } from '../src/core/registry.js';
 
-const permissionsRequired = { skip: !process.getuid || process.getuid() === 0 };
-
-async function cleanup(directory) {
-  await chmod(directory, 0o700);
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (entry.isDirectory()) await cleanup(path.join(directory, entry.name));
-  }
-  await rm(directory, { recursive: true, force: true });
-}
-
 async function fixture(t, kind = 'git') {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-vault-delete-'));
-  t.after(() => cleanup(root));
+  const root = await tempDir(t, 'skillsync-vault-delete-', { restoreWritePermissions: true });
   const vaultPath = path.join(root, 'vault');
   const sourcePath = await makeSkill(root, 'source', '# Demo\n');
   await mkdir(path.join(sourcePath, 'assets'));
@@ -37,13 +26,8 @@ async function fixture(t, kind = 'git') {
   await chmod(path.join(sourcePath, 'assets'), 0o555);
   await chmod(sourcePath, 0o555);
   if (kind === 'separate') {
-    const sharedMemory = await stat('/dev/shm').catch(() => null);
-    if (!sharedMemory || sharedMemory.dev === (await stat(root)).dev) {
-      t.skip('requires a writable /dev/shm on another filesystem');
-      return null;
-    }
-    const metadata = await mkdtemp('/dev/shm/skillsync-delete-git-');
-    t.after(() => cleanup(metadata));
+    const metadata = await crossFilesystemTempDir(t, root, 'skillsync-delete-git-', { restoreWritePermissions: true });
+    if (!metadata) return null;
     await git(['init', '--separate-git-dir', path.join(metadata, 'git'), vaultPath]);
   } else if (kind === 'worktree') {
     const repo = path.join(root, 'repo');
@@ -192,7 +176,7 @@ test('failed private backup creation across filesystems restores the skill befor
 
 test('deleting a stale directory symlink preserves the link without changing its target', permissionsRequired, async (t) => {
   const { vaultPath, sourcePath, skillPath } = await fixture(t);
-  await cleanup(skillPath);
+  await removeTestDirectory(skillPath, { restoreWritePermissions: true });
   await symlink(sourcePath, skillPath);
 
   await deleteSkillFromVault({ vaultPath, skillName: 'demo' });
@@ -207,7 +191,7 @@ test('deleting a stale directory symlink preserves the link without changing its
 
 test('deleting an already absent skill clears stale metadata and stays idempotent', async (t) => {
   const { vaultPath, skillPath } = await fixture(t);
-  await cleanup(skillPath);
+  await removeTestDirectory(skillPath, { restoreWritePermissions: true });
   const devicePath = path.join(vaultPath, 'devices', 'assigned.json');
   await writeFile(devicePath, JSON.stringify({
     version: 1, device_id: 'assigned', generation: 2, installed: {}, global_installed: ['demo'],

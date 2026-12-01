@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { writeNamedSkill } from '../test-support/skill.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   applyLinks,
@@ -20,8 +20,7 @@ import { addSkillToVault, loadRegistry, setVaultPolicy } from '../src/core/regis
 import { syncVault } from '../src/core/sync.js';
 
 async function renamedSkillVault(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-projection-identity-');
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'original');
   await writeNamedSkill(sourcePath, 'original');

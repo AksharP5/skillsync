@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { makeSkill } from '../test-support/skill.js';
@@ -14,8 +14,7 @@ const execFileAsync = promisify(execFile);
 const cliPath = path.resolve('src/cli.js');
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-stale-delete-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-stale-delete-');
   const remote = path.join(root, 'remote.git');
   const a = path.join(root, 'a');
   const b = path.join(root, 'b');

@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { makeSkill } from '../test-support/skill.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   cloneUrlForSource,
   discoverSkillFolders,
@@ -14,10 +14,6 @@ import {
   splitSourceRef,
   supportedImportSources,
 } from '../src/core/source.js';
-
-async function tempDir() {
-  return mkdtemp(path.join(tmpdir(), 'skillsync-source-test-'));
-}
 
 test('resolves supported local agent import sources', () => {
   assert.deepEqual(supportedImportSources(), ['hermes', 'codex', 'opencode']);
@@ -87,9 +83,8 @@ test('discovers skill folders and respects root SKILL.md stopping behavior', asy
   assert.deepEqual(full.map((skill) => skill.relative).sort(), ['.', 'nested']);
 });
 
-test('requesting skills by folder, declared name or both selects each matching path once', async (t) => {
+test('requesting skills by folder, declared name or both selects each matching path once', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   await makeSkill(root, 'alpha', '---\nname: first\n---\n');
   await makeSkill(root, 'beta', '---\nname: second\n---\n');
   const skills = await discoverSkillFolders(root);
@@ -106,17 +101,15 @@ test('requesting skills by folder, declared name or both selects each matching p
   }
 });
 
-test('source discovery treats a missing agent directory as empty', async (t) => {
+test('source discovery treats a missing agent directory as empty', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   assert.deepEqual(await discoverSkillFolders(path.join(root, 'not-installed')), []);
 });
 
 test('source discovery rejects unreadable containers instead of returning partial results', {
   skip: !process.getuid || process.getuid() === 0,
-}, async (t) => {
+}, async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   await makeSkill(root, 'readable');
   const restricted = path.join(root, 'restricted');
   await makeSkill(restricted, 'hidden');
@@ -128,9 +121,8 @@ test('source discovery rejects unreadable containers instead of returning partia
   }
 });
 
-test('discovery preserves frontmatter names and nested folder defaults', async (t) => {
+test('discovery preserves frontmatter names and nested folder defaults', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   await writeFile(path.join(root, 'SKILL.md'), '---\nname: declared-root\n---\n# Root\n');
   await makeSkill(root, 'nested-default');
   await makeSkill(root, 'nested-folder', '---\nname: declared-nested\n---\n# Nested\n');

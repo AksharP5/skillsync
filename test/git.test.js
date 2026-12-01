@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   applyLinks,
@@ -29,10 +29,6 @@ import { addSkillToVault, ensureVault, loadRegistry, rebuildRegistry } from '../
 import { syncVault } from '../src/core/sync.js';
 import { checkVault, checkVaultForPush } from '../src/core/check.js';
 import { assignPluginProfile, savePluginProfile } from '../src/core/plugins.js';
-
-async function tempDir() {
-  return mkdtemp(path.join(tmpdir(), 'skillsync-git-test-'));
-}
 
 async function configureUser(repoPath) {
   await git(['config', 'user.email', 'test@example.invalid'], repoPath);
@@ -79,8 +75,7 @@ async function writeDesiredDevice(vaultPath, deviceId, installed = {}, generatio
 }
 
 async function pushRaceFixture(t, duringPush = '') {
-  const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t);
   const remote = path.join(root, 'remote.git');
   const local = path.join(root, 'local');
   const other = path.join(root, 'other');
@@ -163,9 +158,8 @@ test('sync keeps registry hashes stable across clones with different ignored fil
   assert.equal((await loadRegistry(vault)).skills.captions.hash, JSON.parse(before).skills.captions.hash);
 });
 
-test('synced hashes scope ignored files to normalized directories and retain tracked files', async (t) => {
+test('synced hashes scope ignored files to normalized directories and retain tracked files', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   const vault = path.join(root, 'vault with spaces');
   await git(['init', vault]);
   await writeFile(path.join(vault, '.gitignore'), '*.cache\n');
@@ -419,9 +413,8 @@ for (const unavailable of ['neither', 'initial', 'retry']) {
   });
 }
 
-test('a push never introduces an unreadable plugin report but tolerates one already upstream', async (t) => {
+test('a push never introduces an unreadable plugin report but tolerates one already upstream', async () => {
   const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
   const upstream = path.join(root, 'upstream');
   const local = path.join(root, 'local');
   const report = path.join('plugins', 'state', 'other.json');
@@ -449,8 +442,7 @@ test('a push never introduces an unreadable plugin report but tolerates one alre
 
 for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, true]) {
   test(`sync preserves a ${staged ? 'staged' : 'working-tree'} edit conflicting with an upstream ${remoteChange}`, async (t) => {
-    const root = await tempDir();
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t);
     const remote = path.join(root, 'remote.git');
     const local = path.join(root, 'local');
     const other = path.join(root, 'other');
@@ -536,8 +528,7 @@ for (const { name, pull, commits } of [
   },
 ]) {
   test(`sync merges registry conflicts when ${name}`, async (t) => {
-    const root = await tempDir();
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t);
     const remote = path.join(root, 'remote.git');
     const local = path.join(root, 'local');
     const upstream = path.join(root, 'upstream');
@@ -593,8 +584,7 @@ for (const { name, pull, commits } of [
 }
 
 test('an unresolved rebase preserves the primary failure and supports recovery after a blocked abort', async (t) => {
-  const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t);
   const remote = path.join(root, 'remote.git');
   const local = path.join(root, 'local');
   const other = path.join(root, 'other');
@@ -658,44 +648,48 @@ test('an unresolved rebase preserves the primary failure and supports recovery a
   }
 });
 
-test('sync refuses pending commits that contain a removed credential', async () => {
+test('sync checks every pending commit on linear and merged histories before pushing', async (t) => {
   const root = await tempDir();
   const remote = path.join(root, 'remote.git');
   const seed = path.join(root, 'seed');
-  const pending = path.join(root, 'pending');
+  t.after(() => rm(root, { recursive: true, force: true }));
 
   await git(['init', '--bare', remote]);
   await git(['clone', remote, seed]);
   await configureUser(seed);
   await ensureVault(seed);
+  await writeFile(path.join(seed, 'notes.txt'), 'safe notes\n');
   await git(['add', '-A'], seed);
   await git(['commit', '-m', 'initial vault'], seed);
   await git(['push', '-u', 'origin', 'HEAD:main'], seed);
   await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
 
-  await git(['clone', remote, pending]);
-  await configureUser(pending);
-  await commitFile(
-    pending,
-    'notes.txt',
-    'sk-proj-1234567890abcdefghijklmnop\n',
-    'add notes',
-  );
-  await commitFile(pending, 'notes.txt', 'safe notes\n', 'sanitize notes');
-
-  await assert.rejects(
-    () => syncVault({ vaultPath: pending, pull: false }),
-    /Pending Git history check failed:[\s\S]*Possible API key/,
-  );
-
-  const remoteHead = await git(['rev-parse', 'refs/heads/main'], remote);
-  const seedHead = await git(['rev-parse', 'HEAD'], seed);
-  assert.equal(remoteHead.stdout, seedHead.stdout);
+  for (const merged of [false, true]) for (const unsafe of [false, true]) {
+    const pending = path.join(root, `clone-${merged}-${unsafe}`);
+    await git(['clone', remote, pending]);
+    await configureUser(pending);
+    const before = (await git(['rev-parse', 'HEAD'], pending)).stdout;
+    if (merged) await git(['switch', '-c', 'notes'], pending);
+    await commitFile(pending, 'notes.txt', unsafe ? 'sk-proj-1234567890abcdefghijklmnop\n' : 'draft notes\n', 'draft');
+    await commitFile(pending, 'notes.txt', 'safe notes\n', 'finish notes');
+    if (merged) {
+      await git(['switch', 'main'], pending);
+      await git(['merge', '--no-ff', '-m', 'merge notes', 'notes'], pending);
+    }
+    const sync = syncVault({ vaultPath: pending, pull: false });
+    if (unsafe) {
+      await assert.rejects(sync, /Pending Git history check failed:[\s\S]*Possible API key/, merged ? 'merged history' : 'linear history');
+      assert.equal((await git(['rev-parse', 'main'], remote)).stdout, before);
+    } else {
+      assert.equal((await sync).pushed, true);
+      assert.equal((await git(['rev-parse', 'main'], remote)).stdout, (await git(['rev-parse', 'HEAD'], pending)).stdout);
+      assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, 'safe notes\n');
+    }
+  }
 });
 
 test('approved filesystem destinations and adoption history stay private across conflicting synced reports', async (t) => {
-  const root = await tempDir();
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const deviceId = 'victim';
   const options = { vaultPath, deviceId };
@@ -782,8 +776,7 @@ test('approved filesystem destinations and adoption history stay private across 
 
 for (const directory of ['devices', 'state']) for (const callerHasClaude of [false, true]) {
   test(`legacy instruction paths in ${directory}/ are pinned before pulling a changed report ${callerHasClaude ? 'with' : 'without'} Claude on the caller's PATH`, async (t) => {
-    const root = await tempDir();
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t);
     const remote = path.join(root, 'remote.git');
     const first = path.join(root, 'first');
     const victim = path.join(root, 'victim');
@@ -867,8 +860,7 @@ for (const directory of ['devices', 'state']) for (const callerHasClaude of [fal
 
 for (const linked of [false, true]) {
   test(`a ${linked ? 'linked' : 'main'} worktree keeps private state outside the index and refuses a trackable copy`, async (t) => {
-    const root = await tempDir();
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t);
     const main = path.join(root, 'main');
     const vault = linked ? path.join(root, 'linked') : main;
     await initializeVaultRepo(main);
