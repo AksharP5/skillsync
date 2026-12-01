@@ -2,19 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
-import { devNull, tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { devNull } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, loadLocalDevice, newDevice, saveDevice } from '../src/core/device.js';
 import { git, gitPrivatePath, withGitPrivatePathCache } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
 test('sync reuses private paths while reading fresh state and resolving Git metadata on each tick', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-git-paths-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-git-paths-');
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   const options = { vaultPath, deviceId: 'local', pull: false, pushChanges: false };
@@ -54,8 +54,7 @@ test('sync reuses private paths while reading fresh state and resolving Git meta
 });
 
 test('private path reuse keeps linked worktree metadata separate', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-worktree-paths-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-worktree-paths-');
   const repo = path.join(root, 'repo');
   const worktree = path.join(root, 'worktree');
   await git(['init', '--quiet', repo]);
@@ -72,8 +71,7 @@ test('private path reuse keeps linked worktree metadata separate', async (t) => 
 });
 
 test('private Git paths preserve every character of the requested filename', async (t) => {
-  const vault = await mkdtemp(path.join(tmpdir(), 'skillsync-private-names-'));
-  t.after(() => rm(vault, { recursive: true, force: true }));
+  const vault = await tempDir(t, 'skillsync-private-names-');
   await git(['init', '--quiet', vault]);
   const parent = path.join(vault, '.git', 'skillsync');
   await withGitPrivatePathCache(async () => {
@@ -86,8 +84,7 @@ test('private Git paths preserve every character of the requested filename', asy
 
 for (const linkedVault of [false, true]) {
   test(`a Git hook syncs and preserves remnants in its configured ${linkedVault ? 'linked' : 'plain'} vault`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-git-hook-vault-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-git-hook-vault-');
     const remote = path.join(root, 'remote.git');
     const peer = path.join(root, 'peer');
     const clone = path.join(root, 'clone');
@@ -164,8 +161,7 @@ for (const linkedVault of [false, true]) {
 }
 
 test('a receive hook publishes and clones independent vault history', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-receive-hook-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-receive-hook-');
   const upstream = path.join(root, 'upstream.git');
   const vault = path.join(root, 'vault');
   const receiver = path.join(root, 'receiver.git');

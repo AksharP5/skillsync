@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, applyLinks, defaultDeviceId, installSkill, loadLocalDevice } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -14,8 +14,7 @@ import { syncVault } from '../src/core/sync.js';
 const execFileAsync = promisify(execFile);
 
 async function fixture(t, { emptyRemote = false } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-setup-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-setup-identity-');
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const targetPath = path.join(root, 'custom-codex', 'skills');

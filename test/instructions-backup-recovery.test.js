@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
@@ -62,8 +63,7 @@ test('a later instruction backup failure restores active files and permits the s
   });
 
 test('failed instruction restoration keeps its backup and still restores other active files', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-instruction-restore-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-instruction-restore-');
   const destinations = ['first.md', 'second.md', 'third.md'].map((name) => path.join(root, name));
   const contents = ['# First\n', '# Second\n', '# Third\n'];
   for (const [index, destination] of destinations.entries()) {

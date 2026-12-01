@@ -298,6 +298,8 @@ Claude Code auto-updates its official marketplaces, but third-party marketplaces
 
 ### Failures and removals
 
+If a local plugin inspection fails, `skillsync plugins status` identifies the last reported inventory or says that no report exists. It only lists missing or disabled plugins for the assigned profile revision.
+
 When an install fails, `skillsync sync`, the service log, and `skillsync plugins use` show why, and `skillsync plugins status` lists it as failed with the reason, for example a plugin that needs approval in `/plugin`. The service does not retry that install until the profile changes. Run `skillsync sync` or `skillsync plugins use` to retry it now. A sync that cannot reach Codex or Claude Code reports it and keeps syncing skills.
 
 To stop syncing a plugin:
@@ -639,6 +641,8 @@ skillsync status
 skillsync installed
 skillsync installed --device workstation
 ```
+
+On the current device, `skillsync installed` shows when sync will switch a managed skill between copy and symlink mode. If a managed copy contains local edits, it reports them before suggesting a mode change.
 
 The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. It uses a macOS LaunchAgent or a Linux systemd user service.
 
