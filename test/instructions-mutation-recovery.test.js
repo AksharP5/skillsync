@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { lstat, mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   forkGlobalInstructionsProfile,
   globalInstructionsVaultPath,
@@ -15,8 +15,7 @@ import {
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-instruction-mutation-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-instruction-mutation-');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
   const destination = path.join(root, 'AGENTS.md');
   await writeFile(destination, '# Original\n');

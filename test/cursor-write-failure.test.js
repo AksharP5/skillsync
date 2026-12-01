@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdtemp, readFile, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, readFile, readdir, readlink, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   applyGlobalInstructions,
   globalInstructionsVaultPath,
@@ -12,8 +12,7 @@ import {
 import { assertPartialInstructionWriteFails } from '../test-support/instruction-write-failure.js';
 
 test('a failed Cursor refresh preserves the complete rule until retry succeeds', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-cursor-write-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-cursor-write-');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'worker' };
   const codex = path.join(root, 'AGENTS.md');
   const cursor = path.join(root, 'rules', 'skillsync.mdc');

@@ -1,16 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, link, lstat, mkdir, mkdtemp, readFile, rm, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, link, lstat, mkdir, readFile, stat, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, loadLocalDevice } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { syncVault } from '../src/core/sync.js';
 
 test('idle sync preserves device state files and still reports new local skills', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-state-noop-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-state-noop-');
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   await mkdir(vaultPath);
@@ -48,8 +47,7 @@ test('idle sync preserves device state files and still reports new local skills'
 
 for (const [kind, createLink] of [['symlink', symlink], ['hard link', link]]) {
   test(`idle sync replaces a private state ${kind} without chmodding its source`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-state-link-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-state-link-');
     const vaultPath = path.join(root, 'vault');
     const options = { vaultPath, deviceId: 'local', pull: false, pushChanges: false };
     await mkdir(vaultPath);
