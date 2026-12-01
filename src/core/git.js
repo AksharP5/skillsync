@@ -1,11 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir } from 'node:fs/promises';
+import { chmod, mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
-import { assertSafePathSegment, exists, hashDirectory, readJson, writePrivateJson } from './fs.js';
+import { assertSafePathSegment, exists, hashDirectory, pathInfo, readJson, writePrivateJson } from './fs.js';
 import { withDirectoryLease } from './lease.js';
+import { recoverMatrixAssignments, writeMatrixAssignments } from './matrix-assignment-transaction.js';
 
 const privatePathCache = new AsyncLocalStorage();
 
@@ -86,8 +87,29 @@ export async function commandExists(command) {
   }
 }
 
-export async function git(args, cwd, options = {}) {
-  return run('git', args, { cwd, ...options });
+export async function git(args, cwd, { env, ...options } = {}) {
+  return run('git', args, {
+    cwd,
+    ...options,
+    // Git hooks inherit their repository's checkout, object store, and history selectors.
+    env: {
+      GIT_DIR: undefined,
+      GIT_COMMON_DIR: undefined,
+      GIT_WORK_TREE: undefined,
+      GIT_IMPLICIT_WORK_TREE: undefined,
+      GIT_INDEX_FILE: undefined,
+      GIT_PREFIX: undefined,
+      GIT_OBJECT_DIRECTORY: undefined,
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+      GIT_QUARANTINE_PATH: undefined,
+      GIT_GRAFT_FILE: undefined,
+      GIT_SHALLOW_FILE: undefined,
+      GIT_NO_REPLACE_OBJECTS: undefined,
+      GIT_REPLACE_REF_BASE: undefined,
+      GIT_NAMESPACE: undefined,
+      ...env,
+    },
+  });
 }
 
 export async function gh(args, cwd, options = {}) {
@@ -96,6 +118,14 @@ export async function gh(args, cwd, options = {}) {
 
 export async function isGitRepo(repoPath) {
   return exists(path.join(repoPath, '.git'));
+}
+
+export async function assertGitWorktreeRoot(repoPath) {
+  const { stdout } = await git(['rev-parse', '--show-toplevel'], repoPath);
+  const root = stdout.replace(/\n$/, '');
+  if (await realpath(repoPath) !== await realpath(root)) {
+    throw new Error(`Vault path must be the Git worktree root. Git uses ${root} for ${repoPath}. Choose the checkout root when rerunning setup or connect.`);
+  }
 }
 
 export async function ignoredGitPaths(repoPath) {
@@ -160,18 +190,56 @@ export async function recordInventoryPublication(vaultPath) {
   await writePrivateJson(await inventoryRevisionPath(vaultPath), randomUUID());
 }
 
+// Matrix saves hold this gate before references. Git hooks run outside references.
+export async function withMatrixPublication(vaultPath, operation) {
+  const root = await gitPrivatePath(vaultPath, 'matrix-publication');
+  if (!root) return operation();
+  return withDirectoryLease(root, { label: 'matrix publication' }, operation);
+}
+
+function matrixAssignmentJournal(root) {
+  return path.join(root, 'matrix-assignments.json');
+}
+
+function matrixAssignmentOptions(vaultPath, root) {
+  return {
+    vaultPath,
+    journal: matrixAssignmentJournal(root),
+    readHead: async () => {
+      if (!await isGitRepo(vaultPath)) return null;
+      const { stdout } = await git(['rev-parse', '--revs-only', 'HEAD'], vaultPath);
+      return stdout.trim() || null;
+    },
+    beginReports: () => beginInventoryUpdate(vaultPath),
+    finishReports: () => recordInventoryPublication(vaultPath),
+  };
+}
+
+// Callers already hold the references lease.
+export function writeMatrixAssignmentBatch(vaultPath, referencesRoot, updates) {
+  return writeMatrixAssignments(matrixAssignmentOptions(vaultPath, referencesRoot), updates);
+}
+
+export async function recoverPendingMatrixAssignments(vaultPath) {
+  const root = await vaultReferencesRoot(vaultPath);
+  if (await pathInfo(matrixAssignmentJournal(root))) await withVaultReferences(vaultPath, () => {});
+}
+
 // Cooperating writers hold this lease from their fresh reads through commit/rollback.
 // Projection callbacks may acquire references; references owners must not acquire projection.
 export async function withVaultReferences(vaultPath, operation) {
   const root = await vaultReferencesRoot(vaultPath);
   await mkdir(root, { recursive: true, mode: 0o700 });
   await chmod(root, 0o700);
-  return withDirectoryLease(root, { label: 'references update' }, operation);
+  return withDirectoryLease(root, { label: 'references update' }, async () => {
+    await recoverMatrixAssignments(matrixAssignmentOptions(vaultPath, root));
+    return operation(root);
+  });
 }
 
 export async function cloneRepo(repo, repoPath) {
   if (await isGitRepo(repoPath)) return;
-  await run('git', ['clone', '--', repo, repoPath], { inherit: true });
+  await git(['clone', '--', repo, repoPath], undefined, { inherit: true });
 }
 
 async function rebaseInProgress(repoPath) {
@@ -303,10 +371,15 @@ export async function statusPorcelain(repoPath) {
 
 export async function commitAllIfChanged(repoPath, message) {
   if (!await isGitRepo(repoPath)) return false;
-  await assertNoGitConflicts(repoPath);
-  if (!await statusPorcelain(repoPath)) return false;
-  await git(['add', '-A'], repoPath);
-  if (!await statusPorcelain(repoPath)) return false;
-  await git(['commit', '-m', message], repoPath);
-  return true;
+  return withMatrixPublication(repoPath, async () => {
+    const staged = await withVaultReferences(repoPath, async () => {
+      await assertNoGitConflicts(repoPath);
+      if (!await statusPorcelain(repoPath)) return false;
+      await git(['add', '-A'], repoPath);
+      return Boolean(await statusPorcelain(repoPath));
+    });
+    if (!staged) return false;
+    await git(['commit', '-m', message], repoPath);
+    return true;
+  });
 }

@@ -26,6 +26,7 @@ import {
   expandHome,
   pathInfo,
   readJson,
+  readOptionalFile,
   removePath,
   writeAtomic,
   writePrivateJson,
@@ -88,6 +89,12 @@ function profileId(profile) {
   return assertSafePathSegment(profile, 'Instruction profile');
 }
 
+export function instructionProfilePathError(relativePath) {
+  if (relativePath !== `globals/agents/${LEGACY_GLOBAL_INSTRUCTIONS_PROFILE}.md`) return null;
+  return `${relativePath} uses the reserved shared profile name. `
+    + 'Rename it to another profile under globals/agents/, or move it to globals/AGENTS.md if that file does not exist.';
+}
+
 export function globalInstructionsVaultPath(
   vaultPath,
   profile = LEGACY_GLOBAL_INSTRUCTIONS_PROFILE,
@@ -138,18 +145,9 @@ export async function globalInstructionsHash(filePath) {
   return contentHash(await readFile(filePath));
 }
 
-async function optionalGlobalInstructionsHash(filePath) {
-  return globalInstructionsHash(filePath).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-}
-
-async function optionalRealpath(filePath) {
-  return realpath(filePath).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
+function nullIfMissing(error) {
+  if (error.code === 'ENOENT') return null;
+  throw error;
 }
 
 async function sameContents(left, right) {
@@ -160,21 +158,78 @@ async function sameContents(left, right) {
   return Boolean(contents[0] && contents[1] && contents[0].equals(contents[1]));
 }
 
-async function readOptionalFile(filePath) {
-  return readFile(filePath).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-}
-
 function resolvedDestination(targetPath) {
   return path.resolve(expandHome(targetPath || DEFAULT_GLOBAL_INSTRUCTIONS_PATH));
 }
 
 async function canonicalDestination(targetPath) {
   const destination = resolvedDestination(targetPath);
-  const parent = await optionalRealpath(path.dirname(destination));
+  const parent = await realpath(path.dirname(destination)).catch(nullIfMissing);
   return parent ? path.join(parent, path.basename(destination)) : destination;
+}
+
+function isAscii(name) {
+  return !/[^\x00-\x7F]/.test(name);
+}
+
+function possiblySameInstructionName(left, right) {
+  return !isAscii(left) || !isAscii(right) || left.toLowerCase() === right.toLowerCase();
+}
+
+async function hasUniqueEntryIdentity(directory, entries, identity) {
+  if (identity.ino <= 0n) return false;
+  let found = false;
+  for (const entry of entries) {
+    const info = await pathInfo(path.join(directory, entry), { bigint: true });
+    if (!info || info.dev !== identity.dev || info.ino !== identity.ino) continue;
+    if (found) return false;
+    found = true;
+  }
+  return found;
+}
+
+// Compare canonical parents without following the instruction links themselves.
+async function sameInstructionEntry(left, right) {
+  if (left === right) return true;
+  const directory = path.dirname(left);
+  if (directory !== path.dirname(right)) return false;
+  const leftName = path.basename(left);
+  const rightName = path.basename(right);
+  const ascii = isAscii(leftName) && isAscii(rightName);
+  const lowercaseName = ascii ? leftName.toLowerCase() : null;
+  if (ascii && lowercaseName !== rightName.toLowerCase()) return false;
+
+  const [first, second] = await Promise.all([left, right].map((file) => pathInfo(file, { bigint: true })));
+  if (!first || !second || first.dev !== second.dev || first.ino !== second.ino) return false;
+
+  // The filesystem decides which non-ASCII names reach an entry.
+  if (!ascii && first.ino > 0n && first.nlink === 1n && second.nlink === 1n) return true;
+
+  const entries = await readdir(directory);
+  // Distinct directory entries can share an inode through hard links.
+  if (entries.includes(leftName) && entries.includes(rightName)) return false;
+  const candidates = ascii
+    ? entries.filter((entry) => isAscii(entry) && entry.toLowerCase() === lowercaseName)
+    : entries;
+  if ((!ascii || candidates.length === 1) && await hasUniqueEntryIdentity(directory, candidates, first)) {
+    return true;
+  }
+  throw new Error(`Cannot verify that these instruction paths reach the same entry: ${left} and ${right}`);
+}
+
+async function instructionPathsAt(paths, targetPath) {
+  const destination = resolvedDestination(targetPath);
+  const name = path.basename(destination);
+  const matching = [];
+  let canonical;
+  for (const resolved of new Set(paths.map(resolvedDestination))) {
+    if (resolved === destination) matching.push(resolved);
+    else if (possiblySameInstructionName(path.basename(resolved), name)) {
+      canonical ??= await canonicalDestination(destination);
+      if (await sameInstructionEntry(await canonicalDestination(resolved), canonical)) matching.push(resolved);
+    }
+  }
+  return matching;
 }
 
 function profileFromVaultPath(vaultPath, source) {
@@ -209,30 +264,27 @@ async function assertOutsideVaultProfiles(vaultPath, destination) {
 
 // Ownership follows only this link's own target, so a link to another managed link
 // (such as CLAUDE.md -> AGENTS.md) is not mistaken for a profile link.
-async function ownedProfileAt(destination, vaultPath) {
+async function inspectInstructionLink(destination, vaultPath, selected) {
   const info = await pathInfo(destination);
-  if (!info?.isSymbolicLink()) return null;
+  const result = { info, profile: null, link: null, matches: false };
+  if (!info?.isSymbolicLink()) return result;
   const [link, parent, canonicalVault] = await Promise.all([
     readlink(destination),
     realpath(path.dirname(destination)),
-    optionalRealpath(vaultPath),
+    realpath(vaultPath).catch(nullIfMissing),
   ]);
-  const target = path.resolve(parent, link);
-  const targetParent = await optionalRealpath(path.dirname(target));
-  return profileFromVaultPath(
-    canonicalVault || vaultPath,
-    targetParent ? path.join(targetParent, path.basename(target)) : target,
-  );
-}
-
-async function isSelectedProfileLink(destination, vaultPath, profile) {
-  if (await ownedProfileAt(destination, vaultPath) !== profile) return false;
-  const source = projectedInstructionsSource(vaultPath, profile, destination);
-  const resolved = await Promise.all([
-    optionalRealpath(destination),
-    optionalRealpath(source),
-  ]);
-  return Boolean(resolved[0] && resolved[0] === resolved[1]);
+  result.link = link;
+  const target = await canonicalDestination(path.resolve(parent, link));
+  result.profile = profileFromVaultPath(canonicalVault || vaultPath, target);
+  if (result.profile && result.profile === selected) {
+    const source = projectedInstructionsSource(vaultPath, selected, destination);
+    const [actual, expected] = await Promise.all([
+      realpath(destination).catch(nullIfMissing),
+      realpath(source).catch(nullIfMissing),
+    ]);
+    result.matches = actual !== null && actual === expected;
+  }
+  return result;
 }
 
 export async function deviceHasClaude({
@@ -242,10 +294,11 @@ export async function deviceHasClaude({
 }
 
 export async function unlinkableGlobalInstructionsPaths(paths) {
-  const claude = resolvedDestination(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
-  if (!paths.some((targetPath) => resolvedDestination(targetPath) === claude)
+  const name = path.basename(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
+  if (!paths.some((targetPath) => possiblySameInstructionName(path.basename(resolvedDestination(targetPath)), name))
     || !await deviceHasClaude()) return paths;
-  return paths.filter((targetPath) => resolvedDestination(targetPath) !== claude);
+  const managed = new Set(await instructionPathsAt(paths, DEFAULT_CLAUDE_INSTRUCTIONS_PATH));
+  return managed.size ? paths.filter((targetPath) => !managed.has(resolvedDestination(targetPath))) : paths;
 }
 
 export async function discoverGlobalInstructions({
@@ -263,13 +316,13 @@ export async function discoverGlobalInstructions({
   const discovered = [];
   for (const candidate of candidates) {
     const destination = resolvedDestination(candidate.path);
-    const info = await pathInfo(destination);
+    const { info, profile } = await inspectInstructionLink(destination, vaultPath);
     discovered.push({
       ...candidate,
       destination,
       exists: Boolean(info),
-      profile: info ? await ownedProfileAt(destination, vaultPath) : null,
-      hash: info ? await optionalGlobalInstructionsHash(destination) : null,
+      profile,
+      hash: info ? await globalInstructionsHash(destination).catch(nullIfMissing) : null,
     });
   }
   return discovered;
@@ -297,8 +350,7 @@ async function reconcileProviders({
 
   if (claudeEnabled && !linkedPath) {
     const source = (await requireProfile(vaultPath, agents.profile)).source;
-    const info = await pathInfo(destination);
-    const owned = info ? await ownedProfileAt(destination, vaultPath) : null;
+    const { info, profile: owned } = await inspectInstructionLink(destination, vaultPath);
     if (info && !owned && !await sameContents(source, destination)) {
       return {
         changed: false,
@@ -323,7 +375,7 @@ async function reconcileProviders({
     } catch (error) {
       if (created && !backup) {
         try {
-          if (await ownedProfileAt(destination, vaultPath) === agents.profile) await unlink(destination);
+          if ((await inspectInstructionLink(destination, vaultPath)).profile === agents.profile) await unlink(destination);
         } catch (rollbackError) {
           throw new AggregateError([error, rollbackError],
             `${error.message}\nCould not remove the provisional Claude link at ${destination}: ${rollbackError.message}`);
@@ -340,8 +392,8 @@ async function reconcileProviders({
   }
 
   if (!claudeEnabled && automaticPath) {
-    const link = await ownedProfileAt(destination, vaultPath) ? await readlink(destination) : null;
-    if (link !== null) await unlink(destination);
+    const { profile, link } = await inspectInstructionLink(destination, vaultPath);
+    if (profile) await unlink(destination);
     try {
       await configureGlobalInstructions({
         vaultPath,
@@ -354,7 +406,7 @@ async function reconcileProviders({
       });
     } catch (error) {
       try {
-        if (link !== null) await symlink(link, destination, 'file');
+        if (profile) await symlink(link, destination, 'file');
       } catch (rollbackError) {
         throw new AggregateError([error, rollbackError],
           `${error.message}\nCould not restore the Claude link at ${destination}: ${rollbackError.message}`);
@@ -394,10 +446,11 @@ export async function listGlobalInstructionProfiles(vaultPath) {
   });
   for (const entry of entries) {
     if (!entry.isFile() || path.extname(entry.name) !== '.md') continue;
-    const id = profileId(path.basename(entry.name, '.md'));
-    const profilePath = globalInstructionsVaultPath(vaultPath, id);
+    const error = instructionProfilePathError(`globals/agents/${entry.name}`);
+    if (error) throw new Error(error);
+    const profilePath = path.join(directory, entry.name);
     profiles.push({
-      id,
+      id: profileId(path.basename(entry.name, '.md')),
       path: profilePath,
       hash: await globalInstructionsHash(profilePath),
     });
@@ -491,37 +544,45 @@ export async function inspectGlobalInstructions({
 }) {
   const source = globalInstructionsVaultPath(vaultPath, profile);
   const destination = resolvedDestination(targetPath);
-  const [sourceInfo, destinationInfo] = await Promise.all([
+  const [sourceInfo, link] = await Promise.all([
     pathInfo(source),
-    pathInfo(destination),
+    inspectInstructionLink(destination, vaultPath, profile),
   ]);
   const [content, localContent] = await Promise.all([
     sourceInfo?.isFile() ? projectedInstructionsContent(vaultPath, profile, targetPath) : null,
-    destinationInfo ? readOptionalFile(destination) : null,
+    link.info ? readOptionalFile(destination) : null,
   ]);
   return {
     profile,
     source,
     destination,
     canonicalExists: Boolean(sourceInfo?.isFile()),
-    destinationExists: Boolean(destinationInfo),
-    destinationOwned: await isSelectedProfileLink(destination, vaultPath, profile),
-    destinationProfile: await ownedProfileAt(destination, vaultPath),
+    destinationExists: Boolean(link.info),
+    destinationOwned: link.matches,
+    destinationProfile: link.profile,
     sameContents: Boolean(content && localContent && content.equals(localContent)),
   };
 }
 
 async function backupPath(destination) {
   const timestamp = new Date().toISOString().replace(/[-:.TZ]/g, '');
-  const base = `${destination}.skillsync-backup-${timestamp}`;
-  let candidate = base;
-  let suffix = 1;
-  while (await pathInfo(candidate)) {
-    candidate = `${base}-${suffix}`;
-    suffix += 1;
+  const marker = `.skillsync-backup-${timestamp}`;
+  const moveToBackup = async (base) => {
+    let candidate = base;
+    let suffix = 1;
+    while (await pathInfo(candidate)) {
+      candidate = `${base}-${suffix}`;
+      suffix += 1;
+    }
+    await rename(destination, candidate);
+    return candidate;
+  };
+  try {
+    return await moveToBackup(`${destination}${marker}`);
+  } catch (error) {
+    if (error.code !== 'ENAMETOOLONG') throw error;
+    return moveToBackup(path.join(path.dirname(destination), `instructions${marker}`));
   }
-  await rename(destination, candidate);
-  return candidate;
 }
 
 async function createOwnedInstructionsSymlink(source, destination, { replace = false } = {}) {
@@ -548,8 +609,8 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
   const unmanaged = new Map();
   for (const targetPath of targetPaths) {
     const destination = resolvedDestination(targetPath);
-    const info = await pathInfo(destination);
-    if (!info || await ownedProfileAt(destination, vaultPath)) continue;
+    const { info, profile } = await inspectInstructionLink(destination, vaultPath);
+    if (!info || profile) continue;
     if (info.isDirectory()) {
       throw new Error(`Global instructions destination is a directory: ${destination}`);
     }
@@ -642,7 +703,7 @@ async function selectProfile({
   for (const targetPath of configured) {
     if (destinations.has(await canonicalDestination(targetPath))) continue;
     const destination = resolvedDestination(targetPath);
-    const owned = await ownedProfileAt(destination, vaultPath);
+    const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
     if (!owned) continue;
     removed.push({ destination, content: await projectedInstructionsContent(vaultPath, owned, targetPath) });
   }
@@ -779,28 +840,43 @@ async function unlinkPath({
   vaultPath,
   deviceId = defaultDeviceId(),
   targetPath,
+  includeDetachStatus = false,
 }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const agents = device.instructions.agents;
-  const destination = resolvedDestination(targetPath);
-  if (!agents?.paths?.some((candidate) => resolvedDestination(candidate) === destination)) {
-    throw new Error(`Global instructions path is not linked: ${targetPath}`);
+  const configured = agents?.paths || [];
+  let destination = resolvedDestination(targetPath);
+  if (!configured.some((candidate) => resolvedDestination(candidate) === destination)) {
+    const matching = await instructionPathsAt(configured, destination);
+    if (!matching.length) throw new Error(`Global instructions path is not linked: ${targetPath}`);
+    if (matching.length > 1) {
+      throw new Error(`Several configured global instructions paths reach ${targetPath}. Use one of the configured paths.`);
+    }
+    destination = matching[0];
   }
-  if (agents.profile && !(await unlinkableGlobalInstructionsPaths(agents.paths))
-    .some((candidate) => resolvedDestination(candidate) === destination)) {
+  if (agents.profile && !(await unlinkableGlobalInstructionsPaths([destination])).length) {
     throw new Error('Claude instructions are automatically managed while Claude Code is installed. Use skillsync instructions disable to leave standalone local copies.');
   }
-  const paths = agents.paths.filter((candidate) => resolvedDestination(candidate) !== destination);
+  const paths = configured.filter((candidate) => resolvedDestination(candidate) !== destination);
   if (!paths.length) {
     throw new Error('Cannot unlink the only global instructions path; disable the profile instead');
   }
   const remainingDestinations = new Set(await Promise.all(paths.map(canonicalDestination)));
-  const stillLinked = remainingDestinations.has(await canonicalDestination(targetPath));
+  const canonical = await canonicalDestination(destination);
+  let stillLinked = remainingDestinations.has(canonical);
+  if (!stillLinked) {
+    for (const remaining of remainingDestinations) {
+      if (!await sameInstructionEntry(remaining, canonical)) continue;
+      stillLinked = true;
+      break;
+    }
+  }
   const applied = agents?.applied_profile;
-  const owned = await ownedProfileAt(destination, vaultPath);
-  if (!stillLinked && applied && owned === applied) {
+  const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
+  const detached = !stillLinked && Boolean(applied) && owned === applied;
+  if (detached) {
     await requireProfile(vaultPath, applied);
-    const content = await projectedInstructionsContent(vaultPath, applied, targetPath);
+    const content = await projectedInstructionsContent(vaultPath, applied, destination);
     await writeAtomic(destination, content);
   } else if (!stillLinked && owned) {
     throw new Error(`Refusing to unlink a different global instructions profile: ${destination}`);
@@ -811,6 +887,7 @@ async function unlinkPath({
     targetPaths: paths,
     appliedProfile: applied,
   });
+  if (includeDetachStatus) return { destination, paths, detached };
   return { destination, paths };
 }
 
@@ -836,7 +913,7 @@ async function applyInstructions({
   if (!selected) {
     for (const targetPath of paths) {
       const destination = resolvedDestination(targetPath);
-      const owned = await ownedProfileAt(destination, vaultPath);
+      const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
       if (!owned) continue;
       const content = await projectedInstructionsContent(vaultPath, owned, targetPath);
       await writeAtomic(destination, content);
@@ -858,18 +935,16 @@ async function applyInstructions({
   const updates = new Map();
   for (const targetPath of paths) {
     const destination = resolvedDestination(targetPath);
-    const destinationInfo = await pathInfo(destination);
-    if (destinationInfo) {
-      if (await isSelectedProfileLink(destination, vaultPath, selected)) continue;
-      if (!await ownedProfileAt(destination, vaultPath)) {
-        throw new Error(`Refusing to overwrite unmanaged global instructions: ${destination}`);
-      }
+    const { info, profile, matches } = await inspectInstructionLink(destination, vaultPath, selected);
+    if (matches) continue;
+    if (info && !profile) {
+      throw new Error(`Refusing to overwrite unmanaged global instructions: ${destination}`);
     }
     const canonical = await canonicalDestination(targetPath);
     await assertOutsideVaultProfiles(vaultPath, canonical);
     updates.set(canonical, {
       destination,
-      replace: Boolean(destinationInfo),
+      replace: Boolean(info),
     });
   }
   if (paths.some(isCursorRulePath)) {

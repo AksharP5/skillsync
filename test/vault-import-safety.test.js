@@ -1,27 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { crossFilesystemTempDir, permissionsRequired, tempDir } from '../test-support/temp-dir.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { checkVault } from '../src/core/check.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { addSkillToVault, buildRegistry, loadRegistry } from '../src/core/registry.js';
 
-const permissionsRequired = { skip: !process.getuid || process.getuid() === 0 };
-
-async function cleanup(directory) {
-  await chmod(directory, 0o700);
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (entry.isDirectory()) await cleanup(path.join(directory, entry.name));
-  }
-  await rm(directory, { recursive: true, force: true });
-}
-
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-vault-import-'));
-  t.after(() => cleanup(root));
+  const root = await tempDir(t, 'skillsync-vault-import-', { restoreWritePermissions: true });
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'source');
   const replacement = path.join(root, 'replacement');
@@ -95,13 +84,8 @@ test('failed registry access during overwrite restores the original skill and re
 
 async function separateGitFixture(t, { existing = false } = {}) {
   const options = await fixture(t);
-  const sharedMemory = await stat('/dev/shm').catch(() => null);
-  if (!sharedMemory || sharedMemory.dev === (await stat(options.root)).dev) {
-    t.skip('requires a writable /dev/shm on another filesystem');
-    return null;
-  }
-  const metadata = await mkdtemp('/dev/shm/skillsync-import-git-');
-  t.after(() => cleanup(metadata));
+  const metadata = await crossFilesystemTempDir(t, options.root, 'skillsync-import-git-', { restoreWritePermissions: true });
+  if (!metadata) return null;
   if (existing) await addSkillToVault({ ...options, name: 'demo' });
   await git(['init', '--separate-git-dir', path.join(metadata, 'git'), options.vaultPath]);
   return options;
@@ -203,25 +187,19 @@ for (const separate of [false, true]) {
     const initial = await addSkillToVault({ vaultPath, sourcePath, name: 'demo' });
     await chmod(initial.path, 0o775);
     const original = await stat(initial.path);
-    const realChmod = fs.chmod;
-    const mocked = t.mock.method(fs, 'chmod', async (directory, mode) => {
+    await scopedMock(t, 'chmod', async (realChmod, directory, mode) => {
       const info = await stat(directory);
       if (info.dev === original.dev && info.ino === original.ino) {
         throw Object.assign(new Error('Shared directory is owned by another user'), { code: 'EPERM' });
       }
       return realChmod(directory, mode);
-    });
-    syncBuiltinESMExports();
-    try {
+    }, async () => {
       const result = await addSkillToVault({ vaultPath, sourcePath: replacement, name: 'demo', overwrite: true });
       assert.equal(result.status, 'overwritten');
       assert.equal(await readFile(path.join(result.path, 'SKILL.md'), 'utf8'), '# Replacement\n');
       assert.equal(await readFile(path.join(result.backup, 'notes.md'), 'utf8'), '# User notes\n');
       assert.equal((await stat(result.backup)).mode & 0o777, 0o775);
       assert.equal((await checkVault(vaultPath)).skills, 1);
-    } finally {
-      mocked.mock.restore();
-      syncBuiltinESMExports();
-    }
+    });
   });
 }

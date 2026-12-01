@@ -1,20 +1,21 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, applyLinks, defaultDeviceId, installSkill, loadLocalDevice } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
+import { syncVault } from '../src/core/sync.js';
 
 const execFileAsync = promisify(execFile);
 
 async function fixture(t, { emptyRemote = false } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-setup-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-setup-identity-');
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const targetPath = path.join(root, 'custom-codex', 'skills');
@@ -25,12 +26,6 @@ async function fixture(t, { emptyRemote = false } = {}) {
     ...process.env,
     HOME: root,
     XDG_CONFIG_HOME: path.join(root, '.config'),
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'SkillSync Test',
-    GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'SkillSync Test',
-    GIT_COMMITTER_EMAIL: 'test@example.invalid',
   };
   const realGit = (await execFileAsync('/bin/sh', ['-c', 'command -v git'], { env })).stdout.trim();
   const git = (args, cwd) => execFileAsync(realGit, args, { cwd, env });
@@ -55,7 +50,7 @@ async function fixture(t, { emptyRemote = false } = {}) {
   await mkdir(bin);
   await writeFile(path.join(bin, 'gh'), `#!/bin/sh
 if [ "$1" = auth ] && [ "$2" = status ]; then exit 0; fi
-if [ "$1" = repo ] && [ "$2" = view ]; then printf '%s\\n' "$SKILLSYNC_TEST_REPO_VIEW"; exit 0; fi
+if [ "$1" = repo ] && [ "$2" = view ] && [ "$3" = test/skills ]; then printf '%s\\n' "$SKILLSYNC_TEST_REPO_VIEW"; exit 0; fi
 exit 1
 `, { mode: 0o755 });
   await writeFile(path.join(bin, 'git'), `#!/bin/sh
@@ -83,19 +78,134 @@ esac
   return { root, vaultPath, targetPath, deviceId, configPath, cli, git, remote };
 }
 
-test('setup retries publishing an initialized vault even when the checkout is clean', async (t) => {
-  const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote: true });
-  const args = ['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'];
+test('refuses a vault path that Git resolves to another worktree before changing either directory', async (t) => {
+  const { root, vaultPath, configPath, deviceId, cli, git, remote } = await fixture(t);
+  const nested = path.join(vaultPath, 'incomplete checkout');
+  await mkdir(path.join(nested, '.git'), { recursive: true });
+  const alternate = path.join(root, 'alternate checkout');
+  await mkdir(alternate);
+  const gitDir = (await git(['rev-parse', '--absolute-git-dir'], vaultPath)).stdout.replace(/\n$/, '');
+  await git(['config', 'core.worktree', vaultPath], vaultPath);
+  await writeFile(path.join(alternate, '.git'), `gitdir: ${gitDir}\n`);
+  const draft = path.join(vaultPath, 'worktree-only.txt');
+  await writeFile(draft, 'uncommitted notes\n');
+  const originalConfig = await readFile(configPath, 'utf8');
+  const originalStatus = (await git(['status', '--porcelain'], vaultPath)).stdout;
+  const refs = (cwd) => git(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], cwd);
+  const originalRefs = await Promise.all([vaultPath, remote].map(async (cwd) => (await refs(cwd)).stdout));
+  const offline = { GIT_ALLOW_PROTOCOL: 'file' };
+  const wrongRoot = /Vault path must be the Git worktree root/;
 
-  await assert.rejects(cli(args, { SKILLSYNC_TEST_FAIL_PUSH: '1' }), /test push unavailable/);
-  assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
-  await assert.rejects(git(['rev-parse', '--verify', 'refs/heads/main'], remote));
+  for (const selected of [nested, alternate]) {
+    assert.equal((await git(['rev-parse', '--show-toplevel'], selected)).stdout, `${await realpath(vaultPath)}\n`);
+    for (const args of [
+      ['connect', 'test/skills', '--path', selected],
+      ['setup', '--repo', 'test/skills', '--path', selected, '--yes'],
+    ]) {
+      await assert.rejects(cli(args, offline), wrongRoot);
+    }
+    assert.equal(await readFile(configPath, 'utf8'), originalConfig);
 
-  await git(['config', 'push.default', 'current'], vaultPath);
-  assert.match((await cli(args)).stdout, /SkillSync setup complete/);
-  const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
-  assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout, localHead);
-  assert.equal((await git(['rev-parse', '@{u}'], vaultPath)).stdout, localHead);
+    await saveConfig({ repo: 'https://github.com/test/skills', repoPath: selected, deviceId }, configPath);
+    const saved = await readFile(configPath, 'utf8');
+    for (const args of [['status'], ['sync', '--no-pull'], ['doctor']]) {
+      await assert.rejects(cli(args, offline), (error) => wrongRoot.test(error.stderr + error.stdout));
+    }
+    await assert.rejects(syncVault({ vaultPath: selected, deviceId, pull: false, pushChanges: false }), wrongRoot);
+    assert.equal(await readFile(configPath, 'utf8'), saved);
+    await writeFile(configPath, originalConfig);
+    assert.deepEqual(await readdir(selected), ['.git']);
+  }
+
+  assert.deepEqual(await Promise.all([vaultPath, remote].map(async (cwd) => (await refs(cwd)).stdout)), originalRefs);
+  assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, originalStatus);
+  assert.equal(await readFile(draft, 'utf8'), 'uncommitted notes\n');
+});
+
+test('connect accepts linked worktrees and independent checkouts inside another repository', async (t) => {
+  const { root, vaultPath, configPath, cli, git } = await fixture(t);
+  const linked = path.join(root, 'linked worktree');
+  await git(['worktree', 'add', '-b', 'linked', linked], vaultPath);
+  const enclosing = path.join(root, 'unrelated repository');
+  await git(['init', '-b', 'main', enclosing]);
+  const empty = path.join(enclosing, 'existing empty directory');
+  await mkdir(empty);
+  for (const selected of [linked, empty, path.join(enclosing, 'independent vault \t\n')]) {
+    await cli(['connect', 'test/skills', '--path', selected], { GIT_ALLOW_PROTOCOL: 'file' });
+    assert.equal((await git(['rev-parse', '--show-toplevel'], selected)).stdout, `${await realpath(selected)}\n`);
+    assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, selected);
+    assert.equal(await readFile(path.join(selected, 'skills', 'demo', 'SKILL.md'), 'utf8'), '# Demo\n');
+  }
+});
+
+test('connect clones the verified GitHub repository into the requested checkout path', async (t) => {
+  const { root, vaultPath, configPath, cli, git } = await fixture(t);
+  const cwd = await realpath(root);
+  const verifiedRepo = 'https://github.com/test/skills';
+  const head = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+  for (const [repo, destination] of [
+    ['test/skills', 'Shared vault'],
+    ['https://github.com/test/skills.git', path.join(root, 'Équipe')],
+    ['git@github.com:test/skills.git', '開発 資料'],
+    ['ssh://git@github.com/test/skills.git', path.join(root, 'Dépôt partagé')],
+  ]) {
+    await cli(['connect', repo, '--path', destination], { GIT_ALLOW_PROTOCOL: 'file' });
+    const checkout = path.resolve(cwd, destination);
+    assert.equal((await git(['rev-parse', 'HEAD'], checkout)).stdout, head);
+    assert.equal(await readFile(path.join(checkout, 'skills', 'demo', 'SKILL.md'), 'utf8'), '# Demo\n');
+    const saved = JSON.parse(await readFile(configPath, 'utf8'));
+    assert.equal(saved.repo, verifiedRepo);
+    assert.equal((await git(['remote', 'get-url', 'origin'], checkout)).stdout.trim(), verifiedRepo);
+    assert.equal(saved.repoPath, checkout);
+  }
+});
+
+test('setup republishes a clean checkout after the initial push fails', async (t) => {
+  for (const emptyRemote of [false, true]) for (const pushDefault of ['current', 'simple']) {
+    const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote });
+    if (!emptyRemote) await git(['branch', '--unset-upstream'], vaultPath);
+    await git(['config', 'push.default', pushDefault], vaultPath);
+    const args = ['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'];
+    const refs = () => git(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], remote);
+    const before = (await refs()).stdout;
+
+    await assert.rejects(cli(args, { SKILLSYNC_TEST_FAIL_PUSH: '1' }), /test push unavailable/);
+    assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
+    assert.equal((await refs()).stdout, before);
+    await assert.rejects(git(['rev-parse', '--verify', '@{u}'], vaultPath));
+
+    assert.match((await cli(args)).stdout, /SkillSync setup complete/);
+    const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+    assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout, localHead);
+    assert.equal((await git(['rev-parse', '@{u}'], vaultPath)).stdout, localHead);
+  }
+});
+
+test('initial setup checks intermediate commits before publishing to an empty or seeded remote', async (t) => {
+  for (const emptyRemote of [true, false]) for (const rejectedDraft of [false, true]) {
+    const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote });
+    if (!emptyRemote) await git(['branch', '--unset-upstream'], vaultPath);
+    await git(['config', 'push.default', 'current'], vaultPath);
+    const refs = () => git(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], remote);
+    const before = (await refs()).stdout;
+    const draft = rejectedDraft ? 'sk-proj-1234567890abcdefghijklmnop' : 'draft notes';
+    for (const [message, text] of [['write draft', draft], ['finish draft', 'reviewed notes']]) {
+      await writeFile(path.join(vaultPath, 'notes.txt'), text + '\n');
+      await git(['add', 'notes.txt'], vaultPath);
+      await git(['commit', '-m', message], vaultPath);
+    }
+
+    const setup = cli(['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'], { GIT_ALLOW_PROTOCOL: 'file' });
+    if (rejectedDraft) {
+      await assert.rejects(setup, /Pending Git history check failed/);
+      assert.equal((await refs()).stdout, before);
+    } else {
+      await setup;
+      const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+      assert.equal((await git(['rev-parse', 'main'], remote)).stdout, localHead);
+      assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, 'reviewed notes\n');
+    }
+  }
 });
 
 for (const command of ['setup', 'connect']) {

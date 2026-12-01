@@ -1,11 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { readFile, stat, utimes, writeFile } from 'node:fs/promises';
 
+import { tempDir } from '../test-support/temp-dir.js';
+import { seedSharedPluginProfile } from '../test-support/plugin-profile.js';
 import {
-  assignPluginProfile,
   effectivePluginProfile,
   importablePluginSelectors,
   loadPluginAssignment,
@@ -15,45 +14,109 @@ import {
   normalizePluginSelector,
   pluginProfileHash,
   pluginStatePath,
-  savePluginProfile,
   setPluginProfileAutoAdopt,
   syncPlugins,
 } from '../src/core/plugins.js';
 
-async function tempDir() {
-  return mkdtemp(path.join(tmpdir(), 'skillsync-plugins-test-'));
+async function seedAssignedProfile(t, deviceIds, { plugins, autoAdopt }) {
+  const vaultPath = await tempDir(t);
+  return { vaultPath, ...await seedSharedPluginProfile(vaultPath, deviceIds, { plugins, autoAdopt }) };
 }
 
-test('plugin sync reads other device reports only for auto-adoption and skips unreadable ones', async (t) => {
-  const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
-  await savePluginProfile({ vaultPath, name: 'shared', plugins: ['demo@local'] });
-  await assignPluginProfile({ vaultPath, deviceId: 'local', profile: 'shared' });
-  const unrelatedReport = pluginStatePath(vaultPath, 'other');
-  await mkdir(path.dirname(unrelatedReport), { recursive: true });
-  await writeFile(unrelatedReport, '{invalid');
-  const options = {
-    vaultPath, deviceId: 'local',
+function codexInventory(installed) {
+  return { stdout: JSON.stringify({ installed }), stderr: '', code: 0 };
+}
+
+function fakeCodex(plugins, addedPlugin = (pluginId) => ({ pluginId, enabled: true })) {
+  const installed = plugins.map((plugin) => typeof plugin === 'string' ? { pluginId: plugin, enabled: true } : plugin);
+  const calls = [];
+  return {
+    calls,
     commandAvailable: async () => true,
-    runCommand: async () => ({ stdout: JSON.stringify({ installed: [{ pluginId: 'demo@local' }] }) }),
+    async runCommand(command, args, options) {
+      assert.equal(command, 'codex');
+      calls.push({ command, args, options });
+      if (args[1] === 'list') return codexInventory(installed);
+      if (args[1] === 'add') {
+        installed.push(addedPlugin(args[2]));
+        return { stdout: '{}', stderr: '', code: 0 };
+      }
+      throw new Error(`Unexpected Codex command: ${args.join(' ')}`);
+    },
   };
+}
 
-  const report = await syncPlugins(options);
-  assert.equal(report.applied_profile, 'shared');
-  assert.deepEqual(report.errors, []);
+function installCalls({ calls }) {
+  return calls.filter(({ args }) => args[1] === 'add').map(({ args }) => args);
+}
 
-  await setPluginProfileAutoAdopt({ vaultPath, name: 'shared', enabled: true });
-  const adopting = await syncPlugins(options);
-  assert.equal(adopting.applied_profile, 'shared');
-  assert.deepEqual(adopting.errors, ['Skipped the unreadable Codex plugin report for other']);
+function curatedReportEntries(...names) {
+  return names.map((name) => ({
+    selector: name + '@openai-curated',
+    name,
+    marketplace: 'openai-curated',
+    enabled: true,
+  }));
+}
+
+test('plugin sync adopts only readable reports for the device named by the file', async (t) => {
+  const vaultPath = await tempDir();
+  const deviceId = 'local';
+  const otherDeviceId = 'other';
+  const selected = 'demo@local';
+  const discovered = 'extra@local';
+  const options = { vaultPath, commandAvailable: async () => true };
+  const list = (selectors) => ({
+    stdout: JSON.stringify({ installed: selectors.map((pluginId) => ({ pluginId })) }),
+  });
+  await seedSharedPluginProfile(vaultPath, [deviceId, otherDeviceId], { plugins: [selected] });
+  await syncPlugins({
+    ...options,
+    deviceId: otherDeviceId,
+    runCommand: async () => list([selected, discovered]),
+  });
+  const reportPath = pluginStatePath(vaultPath, otherDeviceId);
+  const report = await loadPluginState(vaultPath, otherDeviceId);
+  const withDeviceId = (id) => JSON.stringify({ ...report, device_id: id });
+
+  for (const { name, contents, error } of [
+    { name: 'matching device ID', contents: JSON.stringify(report) },
+    { name: 'malformed JSON', contents: '{invalid', error: SyntaxError },
+    { name: 'local device ID', contents: withDeviceId(deviceId), error: /local != other$/ },
+    { name: 'third device ID', contents: withDeviceId('third'), error: /third != other$/ },
+    { name: 'missing device ID', contents: withDeviceId(undefined), error: /unknown != other$/ },
+  ]) {
+    await t.test(name, async () => {
+      await writeFile(reportPath, contents);
+      if (error) await assert.rejects(loadPluginState(vaultPath, otherDeviceId), error);
+      else assert.deepEqual(await loadPluginState(vaultPath, otherDeviceId), report);
+
+      for (const autoAdopt of [false, true]) {
+        await setPluginProfileAutoAdopt({ vaultPath, name: 'shared', enabled: autoAdopt });
+        const additions = [];
+        const state = await syncPlugins({
+          ...options,
+          deviceId,
+          runCommand: async (_command, args) => {
+            if (args[1] === 'add') additions.push(args[2]);
+            return list([selected, ...additions]);
+          },
+        });
+
+        assert.equal(state.applied_profile, 'shared');
+        assert.deepEqual(state.errors, autoAdopt && error
+          ? ['Skipped the unreadable Codex plugin report for other']
+          : []);
+        assert.deepEqual(additions, autoAdopt && !error ? [discovered] : []);
+        assert.equal(await readFile(reportPath, 'utf8'), contents);
+      }
+    });
+  }
 });
 
 test('idle plugin sync preserves the report file while inspecting fresh inventory', async (t) => {
-  const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
   const deviceId = 'local';
-  await savePluginProfile({ vaultPath, name: 'shared', plugins: ['demo@local'] });
-  await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
+  const { vaultPath } = await seedAssignedProfile(t, [deviceId], { plugins: ['demo@local'] });
   let enabled = true;
   let inspections = 0;
   const options = {
@@ -119,16 +182,13 @@ test('Codex plugin inventory excludes disabled and product-managed plugins from 
 
 test('plugin profiles are normalized and assigned per device', async () => {
   const vaultPath = await tempDir();
-  const saved = await savePluginProfile({
-    vaultPath,
-    name: 'shared',
+  const { profile: saved } = await seedSharedPluginProfile(vaultPath, ['arch'], {
     plugins: [
       'gmail@openai-curated',
       'github@openai-curated',
       'gmail@openai-curated',
     ],
   });
-  await assignPluginProfile({ vaultPath, deviceId: 'arch', profile: 'shared' });
 
   assert.deepEqual((await loadPluginProfile(vaultPath, 'shared')).plugins, [
     'github@openai-curated',
@@ -172,61 +232,22 @@ test('profile membership respects assignment, portability, live inventory and ex
   }
 });
 
-test('plugin sync installs only missing selections and preserves extra plugins', async () => {
-  const vaultPath = await tempDir();
+test('plugin sync installs only missing selections and preserves extra plugins', async (t) => {
   const deviceId = 'devbox';
-  await savePluginProfile({
-    vaultPath,
-    name: 'shared',
-    plugins: [
-      'gmail@openai-curated',
-      'github@openai-curated',
-    ],
-  });
-  await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
-
-  const installed = [
-    {
-      pluginId: 'github@openai-curated',
-      version: '1.0.0',
-      enabled: true,
-    },
-    {
-      pluginId: 'vercel@openai-curated',
-      version: '1.0.0',
-      enabled: true,
-    },
-  ];
-  const calls = [];
-  const runCommand = async (command, args, options) => {
-    calls.push({ command, args, options });
-    if (args[1] === 'list') {
-      return { stdout: JSON.stringify({ installed }), stderr: '', code: 0 };
-    }
-    if (args[1] === 'add') {
-      installed.push({
-        pluginId: args[2],
-        version: '0.1.3',
-        enabled: true,
-        authPolicy: 'ON_USE',
-      });
-      return { stdout: '{}', stderr: '', code: 0 };
-    }
-    throw new Error(`Unexpected Codex command: ${args.join(' ')}`);
-  };
-
-  const state = await syncPlugins({
-    vaultPath,
-    deviceId,
-    commandAvailable: async () => true,
-    runCommand,
+  const { vaultPath } = await seedAssignedProfile(t, [deviceId], {
+    plugins: ['gmail@openai-curated', 'github@openai-curated'],
   });
 
-  assert.deepEqual(
-    calls.filter(({ args }) => args[1] === 'add').map(({ args }) => args),
-    [['plugin', 'add', 'gmail@openai-curated', '--json']],
-  );
-  assert.equal(calls.some(({ args }) => args.includes('remove')), false);
+  const installed = ['github@openai-curated', 'vercel@openai-curated']
+    .map((pluginId) => ({ pluginId, version: '1.0.0', enabled: true }));
+  const codex = fakeCodex(installed, (pluginId) => ({
+    pluginId, version: '0.1.3', enabled: true, authPolicy: 'ON_USE',
+  }));
+
+  const state = await syncPlugins({ vaultPath, deviceId, ...codex });
+
+  assert.deepEqual(installCalls(codex), [['plugin', 'add', 'gmail@openai-curated', '--json']]);
+  assert.equal(codex.calls.some(({ args }) => args.includes('remove')), false);
   assert.equal(state.applied_profile, 'shared');
   assert.deepEqual(state.missing, []);
   assert.deepEqual(state.disabled, []);
@@ -241,41 +262,19 @@ test('plugin sync installs only missing selections and preserves extra plugins',
     profile_hash: state.profile_hash,
     applied_profile: 'shared',
     applied_profile_hash: state.profile_hash,
-    installed: [
-      {
-        selector: 'github@openai-curated',
-        name: 'github',
-        marketplace: 'openai-curated',
-        enabled: true,
-      },
-      {
-        selector: 'gmail@openai-curated',
-        name: 'gmail',
-        marketplace: 'openai-curated',
-        enabled: true,
-      },
-      {
-        selector: 'vercel@openai-curated',
-        name: 'vercel',
-        marketplace: 'openai-curated',
-        enabled: true,
-      },
-    ],
+    installed: curatedReportEntries('github', 'gmail', 'vercel'),
     missing: [],
     disabled: [],
   });
 });
 
 test('plugin reports ignore package updates and product-managed inventory', async (t) => {
-  const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
   const deviceId = 'mac';
   const pluginId = 'github@openai-curated';
-  await savePluginProfile({ vaultPath, name: 'shared', plugins: [pluginId] });
-  await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
+  const { vaultPath } = await seedAssignedProfile(t, [deviceId], { plugins: [pluginId] });
   const publish = (installed) => syncPlugins({
     vaultPath, deviceId, commandAvailable: async () => true,
-    runCommand: async () => ({ stdout: JSON.stringify({ installed }) }),
+    runCommand: async () => codexInventory(installed),
   });
   await publish([{ pluginId }]);
   const first = await loadPluginState(vaultPath, deviceId);
@@ -287,122 +286,49 @@ test('plugin reports ignore package updates and product-managed inventory', asyn
       }
     }
   }
-  assert.deepEqual(first.installed, [{
-    selector: 'github@openai-curated',
-    name: 'github',
-    marketplace: 'openai-curated',
-    enabled: true,
-  }]);
+  assert.deepEqual(first.installed, curatedReportEntries('github'));
 });
 
-test('auto-adopted plugins propagate from any assigned device without rewriting the profile', async () => {
-  const vaultPath = await tempDir();
-  await savePluginProfile({
-    vaultPath,
-    name: 'shared',
-    plugins: ['github@openai-curated'],
-    autoAdopt: true,
+test('auto-adopted plugins propagate from any assigned device without rewriting the profile', async (t) => {
+  const { vaultPath } = await seedAssignedProfile(t, ['mac', 'vps'], {
+    plugins: ['github@openai-curated'], autoAdopt: true,
   });
-  await assignPluginProfile({ vaultPath, deviceId: 'mac', profile: 'shared' });
-  await assignPluginProfile({ vaultPath, deviceId: 'vps', profile: 'shared' });
 
-  const runner = (initial) => {
-    const installed = initial.map((pluginId) => ({ pluginId, enabled: true }));
-    const added = [];
-    return {
-      added,
-      runCommand: async (_command, args) => {
-        if (args[1] === 'list') {
-          return { stdout: JSON.stringify({ installed }), stderr: '', code: 0 };
-        }
-        added.push(args[2]);
-        installed.push({ pluginId: args[2], enabled: true });
-        return { stdout: '{}', stderr: '', code: 0 };
-      },
-    };
-  };
-  const vps = runner([
+  const vps = fakeCodex([
     'github@openai-curated',
     'notion@openai-curated',
     'sites@openai-bundled',
   ]);
-  const vpsState = await syncPlugins({
-    vaultPath,
-    deviceId: 'vps',
-    commandAvailable: async () => true,
-    runCommand: vps.runCommand,
-  });
-  const mac = runner(['github@openai-curated']);
-  const macState = await syncPlugins({
-    vaultPath,
-    deviceId: 'mac',
-    commandAvailable: async () => true,
-    runCommand: mac.runCommand,
-  });
+  const mac = fakeCodex(['github@openai-curated']);
 
-  assert.deepEqual(vps.added, []);
-  assert.deepEqual(mac.added, ['notion@openai-curated']);
+  const vpsState = await syncPlugins({ vaultPath, deviceId: 'vps', ...vps });
+  const macState = await syncPlugins({ vaultPath, deviceId: 'mac', ...mac });
+
+  assert.deepEqual(installCalls(vps), []);
+  assert.deepEqual(installCalls(mac).map((args) => args[2]), ['notion@openai-curated']);
   assert.equal(vpsState.profile_hash, macState.profile_hash);
   assert.deepEqual((await loadPluginProfile(vaultPath, 'shared')).plugins, [
     'github@openai-curated',
   ]);
 });
 
-test('plugin sync reports disabled selections without deleting or reinstalling them', async () => {
-  const vaultPath = await tempDir();
+test('plugin sync reports disabled selections without deleting or reinstalling them', async (t) => {
   const deviceId = 'mac';
-  await savePluginProfile({
-    vaultPath,
-    name: 'shared',
-    plugins: ['gmail@openai-curated'],
-  });
-  await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
-  const calls = [];
-  const state = await syncPlugins({
-    vaultPath,
-    deviceId,
-    commandAvailable: async () => true,
-    runCommand: async (_command, args) => {
-      calls.push(args);
-      return {
-        stdout: JSON.stringify({
-          installed: [{
-            pluginId: 'gmail@openai-curated',
-            enabled: false,
-          }],
-        }),
-        stderr: '',
-        code: 0,
-      };
-    },
-  });
+  const { vaultPath } = await seedAssignedProfile(t, [deviceId], { plugins: ['gmail@openai-curated'] });
+  const codex = fakeCodex([{ pluginId: 'gmail@openai-curated', enabled: false }]);
+  const state = await syncPlugins({ vaultPath, deviceId, ...codex });
 
-  assert.deepEqual(calls, [['plugin', 'list', '--json']]);
+  assert.deepEqual(codex.calls.map(({ args }) => args), [['plugin', 'list', '--json']]);
   assert.equal(state.applied_profile, null);
   assert.deepEqual(state.missing, []);
   assert.deepEqual(state.disabled, ['gmail@openai-curated']);
 });
 
-test('plugin sync never writes raw authentication failures to the vault', async () => {
-  const vaultPath = await tempDir();
+test('plugin sync never writes raw authentication failures to the vault', async (t) => {
   const deviceId = 'vps';
-  await savePluginProfile({
-    vaultPath,
-    name: 'shared',
-    plugins: ['gmail@openai-curated'],
-  });
-  await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
-  const state = await syncPlugins({
-    vaultPath,
-    deviceId,
-    commandAvailable: async () => true,
-    runCommand: async (_command, args) => {
-      if (args[1] === 'list') {
-        return { stdout: '{"installed":[]}', stderr: '', code: 0 };
-      }
-      throw new Error('OAuth device code SECRET-123');
-    },
-  });
+  const { vaultPath } = await seedAssignedProfile(t, [deviceId], { plugins: ['gmail@openai-curated'] });
+  const codex = fakeCodex([], () => { throw new Error('OAuth device code SECRET-123'); });
+  const state = await syncPlugins({ vaultPath, deviceId, ...codex });
 
   assert.deepEqual(state.errors, [
     'Could not install gmail@openai-curated; install or authenticate it from Codex /plugins',
@@ -412,126 +338,70 @@ test('plugin sync never writes raw authentication failures to the vault', async 
   assert.equal(Object.hasOwn(reported, 'errors'), false);
 });
 
-test('failed inspection leaves the last durable report unchanged', async () => {
-  const vaultPath = await tempDir();
-  const deviceId = 'vps';
-  await savePluginProfile({
-    vaultPath,
-    name: 'shared',
-    plugins: ['github@openai-curated'],
-    autoAdopt: true,
-  });
-  await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
-  await syncPlugins({
-    vaultPath,
-    deviceId,
-    commandAvailable: async () => true,
-    runCommand: async () => ({
-      stdout: JSON.stringify({
-        installed: [
-          { pluginId: 'github@openai-curated', enabled: true },
-          { pluginId: 'notion@openai-curated', enabled: true },
-        ],
-      }),
-      stderr: '',
-      code: 0,
-    }),
-  });
-  const reported = await loadPluginState(vaultPath, deviceId);
-
-  const state = await syncPlugins({
-    vaultPath,
-    deviceId,
-    commandAvailable: async () => false,
-  });
-
-  assert.equal(state.available, false);
-  assert.deepEqual(state.errors, ['Codex CLI is not installed']);
-  assert.deepEqual(state.installed.map(({ selector }) => selector), [
-    'github@openai-curated',
-    'notion@openai-curated',
-  ]);
-  assert.deepEqual(await loadPluginState(vaultPath, deviceId), reported);
-  assert.equal(Object.hasOwn(reported, 'available'), false);
-  assert.equal(Object.hasOwn(reported, 'errors'), false);
-});
-
-test('malformed plugin inventories preserve the last report and auto-adopted selections', async (t) => {
-  const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
-  const deviceId = 'vps';
-  const profile = await savePluginProfile({
-    vaultPath,
-    name: 'shared',
-    plugins: ['github@openai-curated'],
-    autoAdopt: true,
-  });
-  const assignment = await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
-  await syncPlugins({
-    vaultPath,
-    deviceId,
-    commandAvailable: async () => true,
-    runCommand: async () => ({
-      stdout: JSON.stringify({
-        installed: [
-          { pluginId: 'github@openai-curated', enabled: true },
-          { pluginId: 'notion@openai-curated', enabled: true },
-        ],
-      }),
-    }),
-  });
-  const reported = await loadPluginState(vaultPath, deviceId);
-
-  for (const payload of [
-    null,
-    {},
-    { installed: null },
-    { installed: {} },
-    { installed: [{}] },
-    { installed: [{ pluginId: 'github@openai-curated' }, {}] },
-  ]) {
-    const calls = [];
-    const state = await syncPlugins({
-      vaultPath,
-      deviceId,
-      commandAvailable: async () => true,
-      runCommand: async (_command, args) => {
-        calls.push(args);
-        return { stdout: JSON.stringify(payload) };
-      },
+const reportedSelectors = ['github@openai-curated', 'notion@openai-curated'];
+for (const { title, deviceId = 'vps', priorReport = true, malformedPayloads } of [
+  { title: 'failed inspection leaves the last durable report unchanged' },
+  {
+    title: 'malformed plugin inventories preserve the last report and auto-adopted selections',
+    malformedPayloads: [
+      null,
+      {},
+      { installed: null },
+      { installed: {} },
+      { installed: [{}] },
+      { installed: [{ pluginId: 'github@openai-curated' }, {}] },
+    ],
+  },
+  { title: 'failed first inspection does not create a device report', deviceId: 'new-device', priorReport: false },
+]) {
+  test(title, async (t) => {
+    const { vaultPath, profile, assignments } = await seedAssignedProfile(t, [deviceId], {
+      plugins: ['github@openai-curated'], autoAdopt: priorReport,
     });
+    const options = { vaultPath, deviceId };
+    if (priorReport) {
+      const installed = reportedSelectors.map((pluginId) => ({ pluginId, enabled: true }));
+      await syncPlugins({
+        ...options,
+        commandAvailable: async () => true,
+        runCommand: async () => codexInventory(installed),
+      });
+    }
+    const reported = priorReport ? await loadPluginState(vaultPath, deviceId) : null;
+    const reportPath = pluginStatePath(vaultPath, deviceId);
+    const reportBytes = priorReport ? await readFile(reportPath) : null;
+    const error = malformedPayloads ? 'Could not inspect Codex plugins on this device' : 'Codex CLI is not installed';
 
-    assert.equal(state.available, false, JSON.stringify(payload));
-    assert.deepEqual(state.errors, ['Could not inspect Codex plugins on this device']);
-    assert.deepEqual(calls, [['plugin', 'list', '--json']]);
-    assert.deepEqual(await loadPluginState(vaultPath, deviceId), reported);
-  }
-  assert.deepEqual(effectivePluginProfile(profile, {
-    assignments: [assignment],
-    states: [await loadPluginState(vaultPath, deviceId)],
-  }).plugins, ['github@openai-curated', 'notion@openai-curated']);
-});
-
-test('failed first inspection does not create a device report', async () => {
-  const vaultPath = await tempDir();
-  const deviceId = 'new-device';
-  await savePluginProfile({
-    vaultPath,
-    name: 'shared',
-    plugins: ['github@openai-curated'],
+    for (const payload of malformedPayloads ?? [undefined]) {
+      const calls = [];
+      const state = await syncPlugins({
+        ...options,
+        commandAvailable: async () => Boolean(malformedPayloads),
+        runCommand: async (_command, args) => {
+          calls.push(args);
+          return { stdout: JSON.stringify(payload) };
+        },
+      });
+      assert.equal(state.available, false, JSON.stringify(payload));
+      assert.deepEqual(state.errors, [error]);
+      assert.deepEqual(calls, malformedPayloads ? [['plugin', 'list', '--json']] : []);
+      assert.deepEqual(await loadPluginState(vaultPath, deviceId), reported);
+      if (priorReport) assert.deepEqual(await readFile(reportPath), reportBytes);
+      else await assert.rejects(readFile(reportPath), { code: 'ENOENT' });
+      if (priorReport && !malformedPayloads) {
+        assert.deepEqual(state.installed.map(({ selector }) => selector), reportedSelectors);
+        assert.equal(Object.hasOwn(reported, 'available'), false);
+        assert.equal(Object.hasOwn(reported, 'errors'), false);
+      }
+    }
+    if (malformedPayloads) {
+      assert.deepEqual(effectivePluginProfile(profile, {
+        assignments,
+        states: [await loadPluginState(vaultPath, deviceId)],
+      }).plugins, reportedSelectors);
+    }
   });
-  await assignPluginProfile({ vaultPath, deviceId, profile: 'shared' });
-
-  const state = await syncPlugins({
-    vaultPath,
-    deviceId,
-    commandAvailable: async () => false,
-  });
-
-  assert.equal(state.available, false);
-  assert.deepEqual(state.errors, ['Codex CLI is not installed']);
-  assert.equal(await loadPluginState(vaultPath, deviceId), null);
-});
+}
 
 test('devices without a plugin assignment remain unmanaged', async () => {
   const vaultPath = await tempDir();
