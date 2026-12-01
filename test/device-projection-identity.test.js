@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   applyLinks,
@@ -25,8 +25,7 @@ async function makeSkill(directory, name) {
 
 for (const mode of ['symlink', 'copy']) {
   test(`renamed ${mode} projections protect the canonical skill until remote removal is reported`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-identity-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-projection-identity-');
     const vaultPath = path.join(root, 'vault');
     const sourcePath = path.join(root, 'original');
     const targetPath = path.join(root, 'remote');
@@ -66,8 +65,7 @@ for (const mode of ['symlink', 'copy']) {
 }
 
 test('scans resolve vault identity through aliased vault and scan roots', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-projection-identity-');
   const canonicalVault = path.join(root, 'vault');
   const vaultPath = path.join(root, 'vault-alias');
   const sourcePath = path.join(root, 'original');
@@ -88,8 +86,7 @@ test('scans resolve vault identity through aliased vault and scan roots', async 
 });
 
 test('scans keep frontmatter names for unmanaged paths with unrelated markers or links', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-projection-identity-');
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'original');
   const targetPath = path.join(root, 'target');
