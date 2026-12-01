@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { addTarget, loadDevice, loadLocalDevice, scanTargets } from '../src/core/device.js';
+import { addTarget, loadDevice, loadLocalDevice, planLinks, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 test('invalid detected names preserve the last valid inventory and remain recoverable', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-names-'));
@@ -14,28 +15,61 @@ test('invalid detected names preserve the last valid inventory and remain recove
   const scanPath = path.join(root, 'scan');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
   await addTarget({ ...options, name: 'codex', targetPath: scanPath, autoImport: false });
+  await mkdir(path.join(scanPath, 'seen'), { recursive: true });
+  await writeFile(path.join(scanPath, 'seen', 'SKILL.md'), '# Seen\n');
   const baseline = await scanTargets(options);
   const reportPath = path.join(options.vaultPath, 'state', 'local.json');
   const report = await readFile(reportPath, 'utf8');
-  for (const [directory, content] of [
-    ['constructor', '# Constructor\n'],
-    ['example', '---\nname: __proto__\n---\n'],
-    ['example', '---\nname: ..\n---\n'],
-  ]) {
-    const skillPath = path.join(scanPath, directory);
-    await mkdir(skillPath, { recursive: true });
-    await writeFile(path.join(skillPath, 'SKILL.md'), content);
-    await assert.rejects(scanTargets(options), /Detected skill name/);
-    assert.equal(await readFile(reportPath, 'utf8'), report);
-    assert.deepEqual((await loadLocalDevice(options.vaultPath, options.deviceId)).detected, baseline.detected);
-    await rm(skillPath, { recursive: true });
+  await mkdir(path.join(scanPath, 'pending'));
+  await writeFile(path.join(scanPath, 'pending', 'SKILL.md'), '# Pending\n');
+  for (const reserved of ['__proto__', 'prototype', 'constructor', '.', '..']) {
+    const spelling = `--${reserved.toUpperCase()}--`;
+    for (const [directory, content] of [
+      [spelling, '# Use the directory name\n'],
+      ['example', `---\nname: "${spelling}"\n---\n`],
+    ]) {
+      const skillPath = path.join(scanPath, directory);
+      await mkdir(skillPath);
+      await writeFile(path.join(skillPath, 'SKILL.md'), content);
+      await assert.rejects(scanTargets(options), /Detected skill name/);
+      assert.equal(await readFile(reportPath, 'utf8'), report);
+      assert.deepEqual((await loadLocalDevice(options.vaultPath, options.deviceId)).detected, baseline.detected);
+      await rm(skillPath, { recursive: true });
+    }
   }
   await mkdir(path.join(scanPath, 'corrected'));
   await writeFile(path.join(scanPath, 'corrected', 'SKILL.md'), '# Corrected\n');
-  assert.deepEqual((await scanTargets(options)).detected.codex.map((skill) => skill.name), ['corrected']);
+  assert.deepEqual((await scanTargets(options)).detected.codex.map((skill) => skill.name), ['corrected', 'pending', 'seen']);
 });
 
 for (const throughSymlink of [false, true]) {
+  test(`a realpath failure on a ${throughSymlink ? 'symlinked' : 'direct'} skill preserves the report until retry`, async (t) => {
+    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-realpath-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const scan = path.join(root, 'scan');
+    const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
+    await mkdir(path.join(scan, 'seen'), { recursive: true });
+    await writeFile(path.join(scan, 'seen', 'SKILL.md'), '# Seen\n');
+    await addTarget({ ...options, name: 'codex', targetPath: scan, autoImport: false });
+    await scanTargets(options);
+    const report = path.join(options.vaultPath, 'state', 'local.json');
+    const before = await readFile(report);
+    const pending = path.join(scan, 'pending');
+    const source = throughSymlink ? path.join(root, 'pending') : pending;
+    await mkdir(source);
+    await writeFile(path.join(source, 'SKILL.md'), '# Pending\n');
+    if (throughSymlink) await symlink(source, pending, 'dir');
+
+    const error = Object.assign(new Error('Cannot resolve the skill directory'), { code: 'EIO' });
+    await scopedMock(t, 'realpath', (realpath, file, ...args) => {
+      if (file === pending) throw error;
+      return realpath(file, ...args);
+    }, () => assert.rejects(scanTargets(options), (failure) => failure === error));
+    assert.deepEqual(await readFile(report), before);
+    const retry = await scanTargets(options);
+    assert.deepEqual(retry.detected.codex.map((skill) => skill.name), ['pending', 'seen']);
+  });
+
   test(`failed ${throughSymlink ? 'symlink target inspection' : 'directory read'} preserves inventory and prevents cleanup`, {
     skip: !process.getuid || process.getuid() === 0,
   }, async (t) => {
@@ -77,7 +111,7 @@ for (const throughSymlink of [false, true]) {
   });
 }
 
-test('scans allow missing roots and ignore dangling directory symlinks', async (t) => {
+test('missing scan roots and unresolvable links leave neighboring skills and links intact', async (t) => {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-safety-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const scanPath = path.join(root, 'scan');
@@ -86,9 +120,13 @@ test('scans allow missing roots and ignore dangling directory symlinks', async (
   assert.deepEqual((await scanTargets(options)).detected.codex, []);
   await mkdir(path.join(scanPath, 'example'), { recursive: true });
   await writeFile(path.join(scanPath, 'example', 'SKILL.md'), '# Example\n');
-  await symlink(path.join(root, 'missing'), path.join(scanPath, 'dangling'), 'dir');
-
-  const device = await scanTargets(options);
-
-  assert.deepEqual(device.detected.codex.map((skill) => skill.name), ['example']);
+  const links = [
+    ['dangling', path.join(root, 'missing')],
+    ['not-directory', 'example/SKILL.md/child'],
+    ['cycle-a', 'cycle-b'], ['cycle-b', 'cycle-a'],
+  ];
+  for (const [name, to] of links) await symlink(to, path.join(scanPath, name), 'dir');
+  assert.deepEqual((await scanTargets(options)).detected.codex.map((skill) => skill.name), ['example']);
+  assert.deepEqual((await planLinks(options)).operations, []);
+  for (const [name, to] of links) assert.equal(await fs.readlink(path.join(scanPath, name)), to);
 });
