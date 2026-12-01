@@ -7,6 +7,7 @@ import path from 'node:path';
 import { loadConfig, saveConfig, defaultRepoPath } from './core/config.js';
 import {
   addTarget,
+  applyMatrixAssignments,
   defaultDeviceId,
   inspectTargets,
   hasSymlinkBelowRoot,
@@ -47,12 +48,13 @@ import {
   ensureDir,
   exists,
   expandHome,
+  pathInfo,
   readJson,
   readSkillName,
   removePath,
 } from './core/fs.js';
 import { cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
-import { generateGroups, loadGroupsConfig } from './core/groups.js';
+import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
   DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
   DEFAULT_CURSOR_RULE_PATH,
@@ -128,7 +130,7 @@ const deviceOptions = { '--device': deviceIdArg, '-d': deviceIdArg };
 const targetOptions = { '--target': targetList, '-t': targetList, '--global': true, '-g': true };
 const conflictOptions = { '--conflict': oneOf('skip', 'use-vault', 'overwrite-vault', 'rename'), '--as': skillNameArg };
 const instructionsSpec = {
-  run: instructionsCommand,
+  run: instructionsFromArgs,
   usage: 'skillsync instructions <status|profiles|import|use|use-device|fork|link|unlink|enable|disable>',
   default: 'status',
   subcommands: {
@@ -334,7 +336,7 @@ runCommand(args).catch((error) => {
   process.exit(1);
 });
 
-// The CLI and the TUI both enter commands here, so every invocation is validated.
+// Validate command-line tokens before dispatch. Menu fields can enter handlers as validated values.
 async function runCommand([command = 'ui', ...rest]) {
   if (!Object.hasOwn(commands, command)) throw new Error(`Unknown command: ${command}. Run: skillsync help`);
   const spec = commands[command];
@@ -814,6 +816,7 @@ function localSkillTargetSummary(skill) {
 async function groupsCommand(rest) {
   const config = await configured();
   await loadGroupsConfig(config.repoPath);
+  await checkExistingPackOutputs(config.repoPath);
   await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: true });
   await refreshChangedRegistryEntries(config.repoPath);
   const result = await generateGroups({ vaultPath: config.repoPath, write: true });
@@ -828,15 +831,63 @@ async function groupsCommand(rest) {
   }
 }
 
+async function readPack(packPath) {
+  const pack = await readJson(packPath);
+  if (!Array.isArray(pack?.skills)) throw new Error(`Invalid pack manifest: ${packPath}`);
+  try {
+    assertSafePathSegment(pack.name, 'Pack name');
+  } catch (error) {
+    throw new Error(`Invalid pack manifest: ${packPath}. ${error.message}`, { cause: error });
+  }
+  return pack;
+}
+
+function samePackEntry(entry, other) {
+  return Boolean(entry?.ino) && entry.ino === other?.ino && entry.dev === other.dev;
+}
+
+async function packAliasEntry(packPath, name) {
+  const directory = path.dirname(packPath);
+  const namedPath = path.join(directory, `${name}.json`);
+  const [entry, named] = await Promise.all([
+    pathInfo(packPath, { bigint: true }),
+    pathInfo(namedPath, { bigint: true }),
+  ]);
+  if (!samePackEntry(entry, named)) return null;
+  if (entry.nlink === 1n) return entry;
+
+  // Hard links elsewhere are harmless if there is just one directory entry in packs.
+  let found = false;
+  for (const file of await readdir(directory)) {
+    const info = await pathInfo(path.join(directory, file), { bigint: true });
+    if (!samePackEntry(entry, info)) continue;
+    if (found) return null;
+    found = true;
+  }
+  return found ? entry : null;
+}
+
 async function loadPack(config, packName) {
   assertSafePathSegment(packName, 'Pack name');
-  const packPath = path.join(config.repoPath, 'packs', `${packName}.json`);
+  const packsDir = path.join(config.repoPath, 'packs');
+  const packPath = path.join(packsDir, `${packName}.json`);
   if (!await exists(packPath)) {
     throw new Error(`Pack not found: ${packName}. Run: skillsync groups`);
   }
-  const pack = await readJson(packPath);
-  if (!pack?.name || !Array.isArray(pack.skills)) {
-    throw new Error(`Invalid pack manifest: ${packPath}`);
+  const pack = await readPack(packPath);
+  if (pack.name === packName) return pack;
+
+  const alias = await packAliasEntry(packPath, pack.name);
+  if (!alias) {
+    throw new Error(`Pack name mismatch: ${packPath} declares ${JSON.stringify(pack.name)}, requested ${JSON.stringify(packName)}. Run: skillsync groups`);
+  }
+  const { packs } = await loadGroupsConfig(config.repoPath);
+  for (const name of Object.keys(packs || {})) {
+    if (name === pack.name) continue;
+    const entry = await pathInfo(path.join(packsDir, `${name}.json`), { bigint: true });
+    if (samePackEntry(alias, entry)) {
+      throw new Error(`Ambiguous pack name ${JSON.stringify(packName)}: ${JSON.stringify(name)} and ${JSON.stringify(pack.name)} select the same file.`);
+    }
   }
   return pack;
 }
@@ -857,7 +908,12 @@ async function packCommand(rest) {
   if (sub === 'list') {
     const packs = await listPacks(config);
     for (const file of packs) {
-      const pack = await readJson(path.join(config.repoPath, 'packs', file));
+      const packPath = path.join(config.repoPath, 'packs', file);
+      const pack = await readPack(packPath);
+      if (file !== `${pack.name}.json` && !await packAliasEntry(packPath, pack.name)) {
+        console.warn(`Skipping pack name mismatch: ${packPath} declares ${JSON.stringify(pack.name)}.`);
+        continue;
+      }
       console.log(`${pack.name}\t${pack.skills.length} skills\t${pack.title || ''}`);
     }
     return;
@@ -1244,11 +1300,20 @@ async function currentSkillMatrix(config) {
   });
 }
 
-async function instructionsCommand(rest = []) {
-  const subcommand = rest[0] || 'status';
+function instructionsFromArgs(rest) {
+  const [subcommand, operand] = rest;
+  const { options = {} } = instructionsSpec.subcommands[subcommand];
+  const flags = Object.fromEntries(Object.entries(options).map(([flag, parse]) => [
+    flag, parse === true ? rest.includes(flag) : flagValue(rest, flag),
+  ]));
+  if (subcommand === 'import') flags.to = flagList(rest, ['--to']);
+  return instructionsCommand({ subcommand, args: [operand], flags });
+}
+
+async function instructionsCommand({ subcommand, args: [operand] = [], flags = {} }) {
   const config = await loadConfig();
-  const targetDeviceId = flagValue(rest, '--device', config.deviceId);
-  if ((subcommand === 'use' || subcommand === 'use-device') && targetDeviceId !== config.deviceId && rest.includes('--path')) {
+  const targetDeviceId = flags['--device'] ?? config.deviceId;
+  if ((subcommand === 'use' || subcommand === 'use-device') && targetDeviceId !== config.deviceId && flags['--path']) {
     throw new Error('--path applies only to the current device. Set it on the destination device.');
   }
   await configured({ config });
@@ -1332,17 +1397,13 @@ async function instructionsCommand(rest = []) {
   }
   if (subcommand === 'import') {
     const device = await loadLocalDevice(config.repoPath, config.deviceId);
-    const explicitSource = rest.includes('--from') || rest.includes('--path');
-    const sourcePath = flagValue(
-      rest,
-      '--from',
-      flagValue(rest, '--path', device.instructions.agents?.path || DEFAULT_GLOBAL_INSTRUCTIONS_PATH),
-    );
-    const targetPaths = flagList(rest, ['--to']);
+    const explicitSource = flags['--from'] ?? flags['--path'];
+    const sourcePath = explicitSource ?? (device.instructions.agents?.path || DEFAULT_GLOBAL_INSTRUCTIONS_PATH);
+    const targetPaths = flags.to ?? [];
     const result = await importGlobalInstructionsProfile({
       vaultPath: config.repoPath,
       deviceId: config.deviceId,
-      profile: flagValue(rest, '--name', config.deviceId),
+      profile: flags['--name'] ?? config.deviceId,
       sourcePath,
       targetPaths: targetPaths.length
         ? targetPaths
@@ -1351,7 +1412,7 @@ async function instructionsCommand(rest = []) {
           : device.instructions.agents?.paths?.length
           ? device.instructions.agents.paths
           : [sourcePath],
-      separate: rest.includes('--separate'),
+      separate: flags['--separate'],
     });
     await syncInstructionChanges(config);
     console.log(result.deduplicated
@@ -1363,16 +1424,16 @@ async function instructionsCommand(rest = []) {
     return;
   }
   if (subcommand === 'use' || subcommand === 'use-device') {
-    let profile = rest[1];
+    let profile = operand;
     if (subcommand === 'use-device') {
-      const sourceDeviceId = rest[1];
+      const sourceDeviceId = operand;
       const sourceDevice = await requireKnownDevice(config.repoPath, sourceDeviceId);
       profile = sourceDevice.instructions.agents?.profile;
       if (!profile) throw new Error(`${sourceDeviceId} is not using a global instructions profile`);
     }
     await requireKnownDevice(config.repoPath, targetDeviceId);
     if (targetDeviceId === config.deviceId) {
-      const targetPath = flagValue(rest, '--path');
+      const targetPath = flags['--path'];
       const result = await selectGlobalInstructionsProfile({
         vaultPath: config.repoPath,
         deviceId: targetDeviceId,
@@ -1397,14 +1458,14 @@ async function instructionsCommand(rest = []) {
     const result = await forkGlobalInstructionsProfile({
       vaultPath: config.repoPath,
       deviceId: config.deviceId,
-      profile: rest[1] || config.deviceId,
+      profile: operand || config.deviceId,
     });
     await syncInstructionChanges(config);
     console.log(`Forked global instructions into profile ${result.profile}.`);
     return;
   }
   if (subcommand === 'link') {
-    const targetPath = rest[1];
+    const targetPath = operand;
     const result = await addGlobalInstructionsPath({
       vaultPath: config.repoPath,
       deviceId: config.deviceId,
@@ -1418,20 +1479,23 @@ async function instructionsCommand(rest = []) {
     return;
   }
   if (subcommand === 'unlink') {
-    const targetPath = rest[1];
+    const targetPath = operand;
     const result = await removeGlobalInstructionsPath({
       vaultPath: config.repoPath,
       deviceId: config.deviceId,
       targetPath,
+      includeDetachStatus: true,
     });
     await syncInstructionChanges(config);
-    console.log(`Unlinked ${result.destination}; a standalone local copy remains.`);
+    console.log(result.detached
+      ? `Unlinked ${result.destination}; a standalone local copy remains.`
+      : `Unlinked ${result.destination} from this device's configuration.`);
     return;
   }
   if (subcommand === 'enable') {
-    const targetPath = flagValue(rest, '--path', DEFAULT_GLOBAL_INSTRUCTIONS_PATH);
-    const fromLocal = rest.includes('--from-local');
-    const useVault = rest.includes('--use-vault');
+    const targetPath = flags['--path'] ?? DEFAULT_GLOBAL_INSTRUCTIONS_PATH;
+    const fromLocal = flags['--from-local'];
+    const useVault = flags['--use-vault'];
     const profiles = await listGlobalInstructionProfiles(config.repoPath);
     let strategy = fromLocal
       ? 'from-local'
@@ -1440,11 +1504,7 @@ async function instructionsCommand(rest = []) {
         : !profiles.length
           ? 'from-local'
           : undefined;
-    let profile = flagValue(
-      rest,
-      '--profile',
-      strategy === 'from-local' ? config.deviceId : 'shared',
-    );
+    let profile = flags['--profile'] ?? (strategy === 'from-local' ? config.deviceId : 'shared');
     const inspected = await inspectGlobalInstructions({
       vaultPath: config.repoPath,
       profile,
@@ -1472,7 +1532,7 @@ async function instructionsCommand(rest = []) {
         ],
       }, 'cancel');
       if (strategy === 'cancel') return;
-      if (strategy === 'from-local' && !rest.includes('--profile')) {
+      if (strategy === 'from-local' && !flags['--profile']) {
         profile = config.deviceId;
       }
     }
@@ -2187,6 +2247,15 @@ async function daemon(rest) {
   }
 }
 
+// Prompt fields hold literal paths even when their basename looks like a CLI flag.
+function promptPath(value) {
+  return value.startsWith('-') ? path.resolve(value) : value;
+}
+
+function promptOption(value, flag, usage) {
+  return text(value, `Missing value for ${flag}. Usage: ${usage}`);
+}
+
 async function runUi() {
   if (!process.stdin.isTTY) return listSkills();
   const { confirm, input } = await import('@inquirer/prompts');
@@ -2227,7 +2296,10 @@ async function runUi() {
     if (choice === 'devices') await devicesScreen(config);
     if (choice === 'targets') await targetsScreen(config);
     if (choice === 'settings') await settingsScreen(config);
-    if (choice === 'add') await runCommand(['add', await input({ message: 'Skill folder path:' })]);
+    if (choice === 'add') {
+      const source = await input({ message: 'Skill folder path:' });
+      await runCommand(['add', promptPath(source)]);
+    }
     if (choice === 'import-local') {
       const source = await chooseImportSource();
       if (source) await runCommand(['import', source]);
@@ -2708,43 +2780,7 @@ async function applyMatrixDraft({ config, changes }) {
     deviceId: config.deviceId,
     pull: true,
   });
-  const registry = await loadRegistry(config.repoPath);
-  const devices = new Map((await listDevices(config.repoPath))
-    .map((device) => [device.device_id, device]));
-  for (const change of changes) {
-    if (!Object.hasOwn(registry.skills, change.skillName)) {
-      throw new Error(`${change.skillName} was removed from the vault while the matrix editor was open. Reopen the editor and try again.`);
-    }
-    const device = devices.get(change.deviceId);
-    if (!device) {
-      throw new Error(`${change.displayName} was removed while the matrix editor was open. Reopen the editor and try again.`);
-    }
-    const currentTargets = skillAssignmentTargets(device, change.skillName);
-    if (JSON.stringify(currentTargets) !== JSON.stringify(change.before)) {
-      throw new Error(`${change.skillName} on ${change.displayName} changed while the matrix editor was open. Reopen the editor to review its current assignments and try again.`);
-    }
-    for (const target of change.after) {
-      if (!isGlobalInstallTarget(target) && !Object.hasOwn(device.targets, target)) {
-        throw new Error(`${target} is no longer configured on ${change.displayName}. Reopen the editor and choose its current destinations.`);
-      }
-    }
-  }
-  for (const change of changes) {
-    if (change.after.length) {
-      await setSkillTargets({
-        vaultPath: config.repoPath,
-        deviceId: change.deviceId,
-        skillName: change.skillName,
-        targets: change.after,
-      });
-    } else {
-      await uninstallSkillAndPrune({
-        vaultPath: config.repoPath,
-        deviceId: change.deviceId,
-        skillName: change.skillName,
-      });
-    }
-  }
+  await applyMatrixAssignments({ vaultPath: config.repoPath, changes });
   return publishLocalChanges(config);
 }
 
@@ -2987,12 +3023,12 @@ async function targetsScreen(config) {
       message: 'Automatically adopt new local skills created in this target?',
       default: true,
     });
-    await runCommand([
-      'target',
+    const { usage } = commands.target.subcommands.add;
+    await target([
       'add',
-      name,
-      targetPath,
-      ...(scanPath ? ['--scan-path', scanPath] : []),
+      targetNameArg(name),
+      pathArgument(promptPath(targetPath), `Usage: ${usage}`),
+      ...(scanPath ? ['--scan-path', promptOption(promptPath(scanPath), '--scan-path', usage)] : []),
       ...(autoAdopt ? [] : ['--no-auto-adopt']),
     ]);
   } else if (choice.startsWith('target:')) {
@@ -3010,11 +3046,11 @@ async function targetsScreen(config) {
       ],
     });
     if (action === 'auto-adopt') {
-      await runCommand(['target', 'auto-adopt', name, targetConfig.auto_import ? 'off' : 'on']);
+      await target(['auto-adopt', targetNameArg(name), targetConfig.auto_import ? 'off' : 'on']);
     }
     if (action === 'remove'
       && await confirm({ message: `Remove target ${name}?`, default: false })) {
-      await runCommand(['target', 'remove', name]);
+      await target(['remove', targetNameArg(name)]);
     }
   }
 }
@@ -3117,7 +3153,7 @@ async function instructionProfileSettingsScreen(config, device) {
   }, 'back');
   if (!choice || choice === 'back') return;
   if (choice.startsWith('use:')) {
-    await runCommand(['instructions', 'use', choice.slice('use:'.length)]);
+    await instructionsCommand({ subcommand: 'use', args: [instructionProfileArg(choice.slice('use:'.length))] });
     return;
   }
   if (choice === 'import') {
@@ -3129,7 +3165,14 @@ async function instructionProfileSettingsScreen(config, device) {
       message: 'Profile name',
       default: config.deviceId,
     });
-    await runCommand(['instructions', 'import', '--name', name, '--from', sourcePath]);
+    const { usage } = instructionsSpec.subcommands.import;
+    await instructionsCommand({
+      subcommand: 'import',
+      flags: {
+        '--name': instructionProfileArg(promptOption(name, '--name', usage)),
+        '--from': promptOption(promptPath(sourcePath), '--from', usage),
+      },
+    });
     return;
   }
   if (choice === 'fork') {
@@ -3137,7 +3180,7 @@ async function instructionProfileSettingsScreen(config, device) {
       message: 'New independent profile name',
       default: `${config.deviceId}-personal`,
     });
-    await runCommand(['instructions', 'fork', name]);
+    await instructionsCommand({ subcommand: 'fork', args: [instructionProfileArg(name)] });
     return;
   }
   if (choice === 'link') {
@@ -3152,18 +3195,18 @@ async function instructionProfileSettingsScreen(config, device) {
       message: 'Additional global instructions path',
       default: suggestedPath,
     });
-    await runCommand(['instructions', 'link', targetPath]);
+    await runCommand(['instructions', 'link', promptPath(targetPath)]);
     return;
   }
   if (choice === 'unlink') {
     const targetPath = await select({
-      message: 'Path to leave as a standalone copy',
+      message: 'Global instructions path to unlink',
       choices: unlinkablePaths.map((candidate) => ({
         name: candidate,
         value: candidate,
       })),
     });
-    await runCommand(['instructions', 'unlink', targetPath]);
+    await runCommand(['instructions', 'unlink', promptPath(targetPath)]);
     return;
   }
   if (choice === 'disable'

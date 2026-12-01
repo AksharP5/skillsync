@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { checkVault } from '../src/core/check.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { addSkillToVault, buildRegistry, loadRegistry } from '../src/core/registry.js';
@@ -203,25 +203,19 @@ for (const separate of [false, true]) {
     const initial = await addSkillToVault({ vaultPath, sourcePath, name: 'demo' });
     await chmod(initial.path, 0o775);
     const original = await stat(initial.path);
-    const realChmod = fs.chmod;
-    const mocked = t.mock.method(fs, 'chmod', async (directory, mode) => {
+    await scopedMock(t, 'chmod', async (realChmod, directory, mode) => {
       const info = await stat(directory);
       if (info.dev === original.dev && info.ino === original.ino) {
         throw Object.assign(new Error('Shared directory is owned by another user'), { code: 'EPERM' });
       }
       return realChmod(directory, mode);
-    });
-    syncBuiltinESMExports();
-    try {
+    }, async () => {
       const result = await addSkillToVault({ vaultPath, sourcePath: replacement, name: 'demo', overwrite: true });
       assert.equal(result.status, 'overwritten');
       assert.equal(await readFile(path.join(result.path, 'SKILL.md'), 'utf8'), '# Replacement\n');
       assert.equal(await readFile(path.join(result.backup, 'notes.md'), 'utf8'), '# User notes\n');
       assert.equal((await stat(result.backup)).mode & 0o777, 0o775);
       assert.equal((await checkVault(vaultPath)).skills, 1);
-    } finally {
-      mocked.mock.restore();
-      syncBuiltinESMExports();
-    }
+    });
   });
 }
