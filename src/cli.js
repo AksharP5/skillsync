@@ -960,6 +960,7 @@ function projectionDetailLabel(projection) {
     return `${prefix} -> ${source}`;
   }
   if (projection.status === 'missing') return `${prefix} (missing; run skillsync sync)`;
+  if (projection.status === 'wrong-mode') return `${prefix} (run skillsync sync to switch to ${projection.mode} mode)`;
   if (projection.status === 'wrong-source') {
     const resolved = projection.resolved ? ` -> ${projection.resolved}` : '';
     return `${prefix}${resolved} (wrong SkillSync source; run skillsync sync)`;
