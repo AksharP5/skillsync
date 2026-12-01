@@ -1269,7 +1269,7 @@ for (const canonicalExists of [false, true]) {
   test(`a misplaced shared profile survives check, status and cleanup with canonical profile ${canonicalExists ? 'present' : 'absent'}`, async (t) => {
     const home = await tempDir(t);
     const vault = path.join(home, 'vault');
-    await writeConfig(home, vault);
+    await seedConfiguredVault(home, vault);
     await ensureVault(vault);
     const canonical = path.join(vault, 'globals', 'AGENTS.md');
     const namedDirectory = path.join(vault, 'globals', 'agents');
