@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -31,6 +32,36 @@ test('launchd retries only busy failures and stops after at most twenty attempts
       else await assert.rejects(result, (caught) => caught === error);
       assert.equal(calls, attempts);
       assert.deepEqual(waits, Array(attempts - 1).fill(250));
+    }
+  }
+});
+
+test('LaunchAgent plist decoding preserves the label, arguments and PATH', (t) => {
+  const [parser, ...args] = process.platform === 'darwin'
+    ? ['/usr/bin/plutil', '-convert', 'json', '-o', '-', '--', '-']
+    : ['python3', '-c', 'import json, plistlib, sys; json.dump(plistlib.loads(sys.stdin.buffer.read()), sys.stdout)'];
+  for (const value of ['plain', '&<>"\'', '&#13;', '\r', '\r\n', '\t', '\n', '\u{1D11E}']) {
+    const directory = `/opt/tool${value}dir`;
+    const command = `${directory}/skillsync`;
+    const label = `dev.${value}.daemon`;
+    const pathValue = `/local/${value}bin`;
+    const input = renderLaunchAgent({ label, command, args: [value, 'daemon'], pathValue });
+    const result = spawnSync(parser, args, { input, encoding: 'utf8' });
+    if (result.error?.code === 'ENOENT' && process.platform !== 'darwin') return t.skip('No system plist parser');
+    assert.ifError(result.error);
+    assert.equal(result.status, 0, result.stderr);
+    const plist = JSON.parse(result.stdout);
+    assert.equal(plist.Label, label);
+    assert.deepEqual(plist.ProgramArguments, [command, value, 'daemon']);
+    assert.equal(plist.EnvironmentVariables.PATH, [directory, pathValue, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter));
+  }
+});
+
+test('LaunchAgent rendering rejects characters XML 1.0 cannot represent in any string field', () => {
+  for (const value of ['\0', '\b', '\v', '\f', '\x1f', '\ud800', '\udfff', '\ufffe', '\uffff']) {
+    for (const fields of [{ label: value }, { command: `/bin/${value}` }, { args: [value] }, { pathValue: `/opt/${value}` }]) {
+      assert.throws(() => renderLaunchAgent({ label: 'dev.skillsync', command: '/bin/node', pathValue: '/bin', ...fields }),
+        /cannot appear in a LaunchAgent property list/);
     }
   }
 });

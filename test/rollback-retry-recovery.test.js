@@ -148,3 +148,51 @@ test('a failed capture preserves live files and earlier rollback even when its c
     for (const file of files) assert.equal(await fs.readFile(file, 'utf8'), 'before');
   }
 });
+
+test('interrupting rollback snapshot capture keeps local edits and releases the space for retry', async (t) => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-rollback-capture-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const vaultPath = path.join(root, 'vault');
+  const target = path.join(root, 'target');
+  await fs.mkdir(target);
+  const destinations = ['first', 'second'].map(name => path.join(target, name));
+  const options = { vaultPath, deviceId: 'local', roots: [target] };
+  for (const destination of destinations) await fs.writeFile(destination, 'original');
+  const operations = destinations.map(destination => ({ type: 'remove', destination }));
+  const { backupId } = await applyFilesystemPlan({ ...options, operations });
+  const transactions = path.join(vaultPath, '.skillsync-local', 'transactions');
+  const backup = path.join(transactions, 'backups', 'local', backupId);
+  const before = await fs.readdir(backup);
+  for (const destination of destinations) await fs.writeFile(destination, 'edited ' + path.basename(destination));
+
+  for (const phase of [...destinations, 'manifest']) {
+    const method = phase === 'manifest' ? 'rename' : 'copyFile';
+    const original = fs[method];
+    const failure = Object.assign(new Error('Rollback backup volume full'), { code: 'ENOSPC' });
+    const mock = t.mock.method(fs, method, async (from, to, ...args) => {
+      if (from === phase) {
+        await fs.writeFile(to, 'partial copy');
+        throw failure;
+      }
+      if (phase === 'manifest' && to.startsWith(path.join(backup, 'replaced-')) && path.basename(to) === 'manifest.json') throw failure;
+      return original(from, to, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(rollbackLatestFilesystemBackup(options), error => error === failure);
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await fs.readdir(backup), before, phase);
+    await assert.rejects(fs.lstat(path.join(transactions, 'in-progress.json')), { code: 'ENOENT' });
+    for (const destination of destinations) {
+      assert.equal(await fs.readFile(destination, 'utf8'), 'edited ' + path.basename(destination));
+    }
+  }
+  const { replacedPath } = await rollbackLatestFilesystemBackup(options);
+  for (const [index, destination] of destinations.entries()) {
+    assert.equal(await fs.readFile(destination, 'utf8'), 'original');
+    assert.equal(await fs.readFile(path.join(replacedPath, 'entries', String(index)), 'utf8'), 'edited ' + path.basename(destination));
+  }
+});
