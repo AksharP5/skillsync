@@ -26,6 +26,7 @@ import {
   expandHome,
   pathInfo,
   readJson,
+  readOptionalFile,
   removePath,
   writeAtomic,
   writePrivateJson,
@@ -86,6 +87,12 @@ export function globalInstructionProviderPaths(
 
 function profileId(profile) {
   return assertSafePathSegment(profile, 'Instruction profile');
+}
+
+export function instructionProfilePathError(relativePath) {
+  if (relativePath !== `globals/agents/${LEGACY_GLOBAL_INSTRUCTIONS_PROFILE}.md`) return null;
+  return `${relativePath} uses the reserved shared profile name. `
+    + 'Rename it to another profile under globals/agents/, or move it to globals/AGENTS.md if that file does not exist.';
 }
 
 export function globalInstructionsVaultPath(
@@ -149,10 +156,6 @@ async function sameContents(left, right) {
     readOptionalFile(right),
   ]);
   return Boolean(contents[0] && contents[1] && contents[0].equals(contents[1]));
-}
-
-async function readOptionalFile(filePath) {
-  return readFile(filePath).catch(nullIfMissing);
 }
 
 function resolvedDestination(targetPath) {
@@ -443,10 +446,11 @@ export async function listGlobalInstructionProfiles(vaultPath) {
   });
   for (const entry of entries) {
     if (!entry.isFile() || path.extname(entry.name) !== '.md') continue;
-    const id = profileId(path.basename(entry.name, '.md'));
-    const profilePath = globalInstructionsVaultPath(vaultPath, id);
+    const error = instructionProfilePathError(`globals/agents/${entry.name}`);
+    if (error) throw new Error(error);
+    const profilePath = path.join(directory, entry.name);
     profiles.push({
-      id,
+      id: profileId(path.basename(entry.name, '.md')),
       path: profilePath,
       hash: await globalInstructionsHash(profilePath),
     });

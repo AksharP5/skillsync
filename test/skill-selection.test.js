@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, loadLocalDevice, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -31,7 +32,7 @@ async function fixture(t, confirmed, toInstall = ['new-skill']) {
   await publishGitVault(vaultPath, remote, 'seed fixture');
 
   await writeCliConfig(home, vaultPath, 'local');
-  await writeFile(path.join(root, 'prompts.mjs'), `import assert from 'node:assert/strict';
+  const preload = await writePromptPreload(root, `import assert from 'node:assert/strict';
 let menus = 0;
 export async function select({message}) {
   if (message === 'SkillSync') return menus++ === 0 ? 'skills' : 'quit';
@@ -52,13 +53,6 @@ export async function confirm({message, default: defaultValue}) {
 }
 export async function input() { throw Error('Unexpected input'); }
 `);
-  await writeFile(path.join(root, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true};
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(root, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
   const browse = () => runCli(home, [], { nodeArgs: ['--import', preload], timeout: 15000 });
   const sync = () => runCli(home, ['sync'], { timeout: 15000 });
   return { vaultPath, targetPath, browse, sync };

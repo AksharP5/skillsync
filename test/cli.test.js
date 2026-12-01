@@ -12,6 +12,7 @@ import {
   readFile,
   readlink,
   realpath,
+  rename,
   rm,
   symlink,
   unlink,
@@ -21,6 +22,7 @@ import path from 'node:path';
 
 import { cliEnv, cliPath, runCli, writeCliConfig } from '../test-support/cli.js';
 import { seedReadmeVault } from '../test-support/git-vault.js';
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import {
@@ -31,11 +33,13 @@ import {
   loadDevice,
   loadLocalDevice,
   scanTargets,
+  setGlobalInstructionsProfile,
   setTargetAutoImport,
 } from '../src/core/device.js';
 import { exists, writeJson } from '../src/core/fs.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { generateGroups } from '../src/core/groups.js';
+import { sweepUnusedGlobalInstructionProfiles } from '../src/core/instructions.js';
 import {
   assignPluginProfile,
   loadPluginAssignment,
@@ -259,17 +263,6 @@ exit 1
   };
 }
 
-async function interactivePreload(home, prompts) {
-  await writeFile(path.join(home, 'prompts.mjs'), prompts);
-  await writeFile(path.join(home, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url:new URL('./prompts.mjs',import.meta.url).href,shortCircuit:true};
-  return nextResolve(specifier,context);
-}`);
-  await writeFile(path.join(home, 'preload.mjs'), `import {register} from 'node:module';
-register('./loader.mjs',import.meta.url); process.stdin.isTTY=true;`);
-  return path.join(home, 'preload.mjs');
-}
-
 for (const mode of ['existing', 'owned', 'cancel']) {
   test(`interactive setup respects the ${mode} vault choice`, async (t) => {
     const home = await tempDir(t);
@@ -278,7 +271,7 @@ for (const mode of ['existing', 'owned', 'cancel']) {
     await git(['init', '--bare', '-b', 'main', repo]);
     const url = `file://${repo}`;
     const env = await setupEnv(home, url);
-    const preload = await interactivePreload(home, `import assert from 'node:assert/strict';
+    const preload = await writePromptPreload(home, `import assert from 'node:assert/strict';
 const mode = process.env.SKILLSYNC_TEST_SETUP_MODE;
 export async function select({choices}) {
   if (mode === 'cancel') return null;
@@ -1256,6 +1249,52 @@ exit 1
   });
 }
 
+for (const canonicalExists of [false, true]) {
+  test(`a misplaced shared profile survives check, status and cleanup with canonical profile ${canonicalExists ? 'present' : 'absent'}`, async (t) => {
+    const home = await tempDir(t);
+    const vault = path.join(home, 'vault');
+    await seedConfiguredVault(home, vault);
+    await ensureVault(vault);
+    const canonical = path.join(vault, 'globals', 'AGENTS.md');
+    const namedDirectory = path.join(vault, 'globals', 'agents');
+    const misplaced = path.join(namedDirectory, 'shared.md');
+    await mkdir(namedDirectory, { recursive: true });
+    await writeFile(misplaced, '# Manually written\n');
+    if (canonicalExists) await writeFile(canonical, '# Original shared\n');
+
+    for (const run of [
+      () => runCli(home, ['check']),
+      () => runCli(home, ['instructions', 'status']),
+      () => runCli(home, ['sync', '--no-pull']),
+      () => sweepUnusedGlobalInstructionProfiles(vault),
+    ]) {
+      await assert.rejects(run, (error) => {
+        assert.match(error.message, /globals\/agents\/shared\.md/);
+        assert.match(error.message, /globals\/AGENTS\.md/);
+        return true;
+      });
+      assert.equal(await readFile(misplaced, 'utf8'), '# Manually written\n');
+      if (canonicalExists) assert.equal(await readFile(canonical, 'utf8'), '# Original shared\n');
+      else await assert.rejects(readFile(canonical), { code: 'ENOENT' });
+    }
+
+    const repaired = canonicalExists ? path.join(namedDirectory, 'team.md') : canonical;
+    await rename(misplaced, repaired);
+    await setGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'reader', profile: 'shared' });
+    if (canonicalExists) {
+      await setGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'writer', profile: 'team' });
+    }
+    await runCli(home, ['check']);
+    const { stdout } = await runCli(home, ['instructions', 'status']);
+    assert.match(stdout, /^- shared: .* \[reader\]$/m);
+    if (canonicalExists) {
+      assert.match(stdout, /^- team: .* \[writer\]$/m);
+      assert.equal(await readFile(canonical, 'utf8'), '# Original shared\n');
+    }
+    assert.equal(await readFile(repaired, 'utf8'), '# Manually written\n');
+  });
+}
+
 test('instructions enable adopts the global AGENTS.md and disable leaves a local copy', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, '.skillsync', 'repo');
@@ -1559,7 +1598,7 @@ if [ "$2" = 'command -v agent' ]; then [ "$SKILLSYNC_TEST_CURSOR" = true ]; exit
 exec /bin/sh "$@"
 `);
     await chmod(path.join(bin, 'sh'), 0o755);
-    const preload = await interactivePreload(home, `export async function select({message}) {
+    const preload = await writePromptPreload(home, `export async function select({message}) {
   const actions = {'SkillSync':'settings','Settings':'toggle-instructions','Global AGENTS.md profiles':'link'};
   if (!actions[message]) throw Error('Unexpected prompt: ' + message);
   return actions[message];
