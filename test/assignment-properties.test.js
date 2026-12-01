@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, devicePath, installSkill, listUnusedSkills, loadDevice, setSkillTargets, sweepUnusedSkills, uninstallSkill } from '../src/core/device.js';
 import { matrixAssignmentChanges, skillAssignmentTargets } from '../src/core/matrix.js';
 import { loadRegistry, loadVaultConfig, rebuildRegistry } from '../src/core/registry.js';
@@ -12,8 +12,7 @@ const destinations = ['a', 'b', 'global'];
 const targetsOf = (mask) => destinations.filter((_, index) => mask & (1 << index));
 
 test('all assignment transitions preserve unrelated skills and advance generation exactly once per change', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-assignment-model-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-assignment-model-');
   const vaultPath = path.join(root, 'vault');
   const options = { vaultPath, deviceId: 'local', skillName: 'toString' };
   const manifest = devicePath(vaultPath, 'local');
@@ -89,8 +88,7 @@ test('all assignment transitions preserve unrelated skills and advance generatio
 });
 
 test('every target, global or detected reference on either device protects its skill from cleanup', async (t) => {
-  const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-presence-model-'));
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  const vaultPath = await tempDir(t, 'skillsync-presence-model-');
   const names = Array.from({ length: 64 }, (_, i) => `skill-${String(i).padStart(2, '0')}`);
   for (const name of names) {
     const folder = path.join(vaultPath, 'skills', name);

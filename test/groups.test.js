@@ -1,17 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, lstat, mkdir, readFile, readdir, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { writeJson } from '../src/core/fs.js';
 import { generateGroups } from '../src/core/groups.js';
 import { saveRegistry } from '../src/core/registry.js';
 
 async function createVault(t, packs) {
-  const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-groups-test-'));
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  const vaultPath = await tempDir(t, 'skillsync-groups-test-');
   await saveRegistry(vaultPath, { skills: { example: {} } });
   await writeJson(path.join(vaultPath, 'groups.json'), { packs });
   await generateGroups({ vaultPath });
@@ -113,6 +112,30 @@ test('generated packs and their links match the intersection of configured and a
         expected.map((name) => `- [${name}](../skills/${name}/SKILL.md)`));
     }
   }
+});
+
+test('packs and categories contain only registered names in sorted order', async (t) => {
+  const vaultPath = await createVault(t, {});
+  const names = ['2', '10', 'toString', 'hasOwnProperty', 'missing', '2'];
+  await saveRegistry(vaultPath, {
+    skills: { '2': {}, '10': {}, toString: {}, spare: {} },
+  });
+  await writeJson(path.join(vaultPath, 'groups.json'), {
+    packs: { chosen: names },
+    categories: { picked: names },
+  });
+
+  await generateGroups({ vaultPath });
+
+  const manifest = JSON.parse(await readFile(path.join(vaultPath, 'packs/chosen.json'), 'utf8'));
+  assert.deepEqual(manifest.skills, ['10', '2', 'toString']);
+  const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+  const picked = index.split('<details><summary>Picked (3)</summary>\n\n')[1]?.split('\n\n</details>')[0];
+  assert.equal(picked, [
+    '- [10](skills/10/SKILL.md)',
+    '- [2](skills/2/SKILL.md)',
+    '- [toString](skills/toString/SKILL.md)',
+  ].join('\n'));
 });
 
 test('catalog order is independent of locale and breaks equal title ties by pack name', async (t) => {
