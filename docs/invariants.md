@@ -22,6 +22,14 @@ The representation splits the set into a list of local targets and one global me
 
 An effective assignment change requires a strictly newer safe integer for the desired generation. No-op edits preserve the existing generation. A matrix batch checks every changed cell before writing, and vault deletion restores the skill if a device generation blocks removal. [Generation boundary](../test/assignment-generation-boundary.test.js)
 
+### Legacy device paths
+
+Assume cooperating writers, valid manifests, and a successful edit under the references lease. The filename determines the device ID. An effective assignment change, including removal during skill deletion, advances the desired generation once per affected device and preserves the applied generation.
+
+If a separate report exists, the edit leaves its bytes and the private state unchanged. If only a merged legacy manifest holds the report, the edit writes the previously tracked target, scan, and instruction paths to a separate report before replacing the desired manifest. The report records the effective auto-adopt setting so the format change preserves its default. The owner can use this report to initialize its private state. Its next successful report omits the paths.
+
+[Legacy path preservation](../test/vault-delete-assignments.test.js) · [Split reports](../test/core.test.js) · [Applied generation](../test/applied-generation.test.js)
+
 ## Cleanup eligibility
 
 For a single inventory revision, let `N` be the registered names, `T` the keys of all devices’ target assignment maps, `G` the names in their global assignments, and `D` the names in their reported scans. For distinct ASCII names, `listUnusedSkills` returns `N ∖ (T ∪ G ∪ D)`. Assume all manifests were read successfully, and use the current scan only when its revision matches.
@@ -46,7 +54,7 @@ Previously, changing the source from different to equal bytes after the first re
 
 For supported fixed-width UTC timestamps, the next backup timestamp is the maximum of the current time and one millisecond beyond every recognized previous timestamp. It therefore sorts after every recognized previous timestamp, even when the clock moves backward. Exhausting the supported year range fails before creating a backup.
 
-Let a completed backup be one whose manifest has state `applied`, `recovered` or `rolled-back`. Reserve one slot for the active backup. After examining the first *k* other completed backups in descending ID order, the algorithm retains exactly the first `min(k, 9)` of them. The base case retains none. Each next completed backup takes an available slot or is pruned. Each unfinished capture leaves the count unchanged. This proves retention of the active backup and the nine newest other completed histories when pruning succeeds. Rollback eligibility still requires `applied`.
+Let a completed backup have a valid manifest for this device and backup directory, whose file and directory payloads exist with the expected types, with state `applied`, `recovered` or `rolled-back`. Reserve one slot for the active backup. After examining the first *k* other completed backups in descending ID order, the algorithm retains exactly the first `min(k, 9)` of them. The base case retains none. Each next completed backup takes an available slot or is pruned. An unfinished capture, structurally invalid manifest, or missing or wrongly typed payload leaves the count unchanged. This type check cannot detect externally modified file contents. This proves retention of the active backup and the nine newest other completed histories when pruning succeeds. Rollback eligibility still requires `applied`.
 
 Previously, eleven failed captures could consume all the historical slots. A successful apply then pruned the earlier good snapshot. The regression checks restorability by rolling back twice and reading both versions. A separate test interrupts a twelve-operation plan after each operation and compares the restored directory tree, bytes, permissions and link text. [Capture failures](../test/transaction-backup-retention.test.js) · [Clock changes](../test/transaction-backup-order.test.js) · [Interrupted plans](../test/transaction-roundtrip.test.js)
 
