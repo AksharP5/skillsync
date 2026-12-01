@@ -1,27 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { crossFilesystemTempDir, permissionsRequired, tempDir } from '../test-support/temp-dir.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { checkVault } from '../src/core/check.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { addSkillToVault, buildRegistry, loadRegistry } from '../src/core/registry.js';
 
-const permissionsRequired = { skip: !process.getuid || process.getuid() === 0 };
-
-async function cleanup(directory) {
-  await chmod(directory, 0o700);
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (entry.isDirectory()) await cleanup(path.join(directory, entry.name));
-  }
-  await rm(directory, { recursive: true, force: true });
-}
-
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-vault-import-'));
-  t.after(() => cleanup(root));
+  const root = await tempDir(t, 'skillsync-vault-import-', { restoreWritePermissions: true });
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'source');
   const replacement = path.join(root, 'replacement');
@@ -95,13 +84,8 @@ test('failed registry access during overwrite restores the original skill and re
 
 async function separateGitFixture(t, { existing = false } = {}) {
   const options = await fixture(t);
-  const sharedMemory = await stat('/dev/shm').catch(() => null);
-  if (!sharedMemory || sharedMemory.dev === (await stat(options.root)).dev) {
-    t.skip('requires a writable /dev/shm on another filesystem');
-    return null;
-  }
-  const metadata = await mkdtemp('/dev/shm/skillsync-import-git-');
-  t.after(() => cleanup(metadata));
+  const metadata = await crossFilesystemTempDir(t, options.root, 'skillsync-import-git-', { restoreWritePermissions: true });
+  if (!metadata) return null;
   if (existing) await addSkillToVault({ ...options, name: 'demo' });
   await git(['init', '--separate-git-dir', path.join(metadata, 'git'), options.vaultPath]);
   return options;

@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, applyLinks, installSkill, loadDevice, scanTargets } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
@@ -14,8 +14,7 @@ import { addSkillToVault, ensureVault, loadRegistry } from '../src/core/registry
 const execFileAsync = promisify(execFile);
 
 async function fixture(t, { alias = true, mode = 'symlink' } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-alias-import-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-alias-import-');
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const agentRoot = path.join(root, '.codex', 'skills');

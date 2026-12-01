@@ -1,14 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
 
 test('rollback preserves post-apply edits regardless of which kind of entry replaces the projection', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-rollback-edits-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-rollback-edits-');
   const target = path.join(root, 'target');
   const source = path.join(root, 'source');
   await mkdir(source);

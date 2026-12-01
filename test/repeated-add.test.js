@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
@@ -14,8 +14,7 @@ import { addSkillToVault, ensureSkillInRegistry, ensureVault, loadRegistry, save
 const execFileAsync = promisify(execFile);
 
 test('repeated targeted adds preserve the registry and Git heads while real changes still sync', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-repeated-add-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-repeated-add-');
   const vault = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const source = path.join(root, 'demo');
@@ -89,8 +88,7 @@ test('repeated targeted adds preserve the registry and Git heads while real chan
 });
 
 test('ensuring an unchanged skill still repairs incorrect paths and missing timestamps', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-registry-entry-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-registry-entry-');
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'demo');
   await mkdir(sourcePath);

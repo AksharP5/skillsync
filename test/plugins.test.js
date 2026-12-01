@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
+import { readFile, stat, utimes, writeFile } from 'node:fs/promises';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { seedSharedPluginProfile } from '../test-support/plugin-profile.js';
 import {
   effectivePluginProfile,
@@ -19,13 +18,8 @@ import {
   syncPlugins,
 } from '../src/core/plugins.js';
 
-async function tempDir() {
-  return mkdtemp(path.join(tmpdir(), 'skillsync-plugins-test-'));
-}
-
 async function seedAssignedProfile(t, deviceIds, { plugins, autoAdopt }) {
-  const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  const vaultPath = await tempDir(t);
   return { vaultPath, ...await seedSharedPluginProfile(vaultPath, deviceIds, { plugins, autoAdopt }) };
 }
 
@@ -67,7 +61,6 @@ function curatedReportEntries(...names) {
 
 test('plugin sync adopts only readable reports for the device named by the file', async (t) => {
   const vaultPath = await tempDir();
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
   const deviceId = 'local';
   const otherDeviceId = 'other';
   const selected = 'demo@local';

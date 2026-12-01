@@ -1,13 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { tempDir } from '../test-support/temp-dir.js';
 import { devicePath, newDevice, saveDevice, uninstallSkills } from '../src/core/device.js';
 
 test('batch removal preserves unselected assignments and advances one revision', async (t) => {
-  const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-batch-uninstall-'));
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  const vaultPath = await tempDir(t, 'skillsync-batch-uninstall-');
   const options = { vaultPath, deviceId: 'local' };
   await saveDevice(vaultPath, {
     ...newDevice('local'), desired_generation: 5,
