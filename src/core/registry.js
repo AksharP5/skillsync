@@ -1,12 +1,14 @@
 import { constants } from 'node:fs';
-import { access, chmod, cp, lstat, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, lstat, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
 import { withDirectoryLease } from './lease.js';
 import { checkSkillFolder } from './check.js';
-import { normalizeGlobalInstalled, normalizeInstalled, readDeviceState, writeDeviceState } from './device-assignments.js';
+import {
+  legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
+} from './device-assignments.js';
 import { git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, withVaultReferences } from './git.js';
 import {
   assertSafePathSegment,
@@ -379,29 +381,79 @@ export async function refreshChangedRegistryEntries(vaultPath) {
 export async function deleteSkillFromVault({ vaultPath, skillName, eligible }) {
   assertSafePathSegment(skillName, 'Skill name');
   return withVaultReferences(vaultPath, async () => {
+    // Callers can edit the checkout during approval, so read deletion state afterwards.
     if (eligible && !await eligible()) return false;
-    return deleteSkill(vaultPath, skillName);
+    return deleteSkill(vaultPath, skillName, Boolean(eligible));
   });
 }
 
+// Directory listings supply the spellings. Native lookup decides whether another
+// spelling designates that entry on this filesystem.
+export async function aliasesOfSkillEntry(skillsDir, entry, spellings) {
+  const aliases = [];
+  for (const name of spellings) {
+    const info = await pathInfo(path.join(skillsDir, name), { bigint: true });
+    if (!info) continue;
+    if (!entry.ino || !info.ino) throw new Error(`Cannot verify filesystem identity for skill: ${name}`);
+    if (entry.dev === info.dev && entry.ino === info.ino) aliases.push(name);
+  }
+  return aliases;
+}
+
+async function inspectDeletionIdentity({
+  vaultPath, skillName, registry, devices, onlyRequestedName, ambiguityOnly = false,
+}) {
+  const skillsDir = path.join(vaultPath, 'skills');
+  const normalized = skillName.normalize('NFC');
+  const matches = (name) => name.normalize('NFC') === normalized;
+  const metadataNames = new Set(Object.keys(registry.skills).filter(matches));
+  for (const { installed, global_installed: globalInstalled } of devices) {
+    for (const name of Object.keys(installed)) if (matches(name)) metadataNames.add(name);
+    for (const name of globalInstalled) if (matches(name)) metadataNames.add(name);
+  }
+
+  // Only a second metadata spelling can widen the set of names we would delete.
+  if (ambiguityOnly && ![...metadataNames].some((name) => name !== skillName)) return null;
+  const folders = (await readdir(skillsDir)).filter(matches);
+  // readdir preserves case. A normalization-insensitive volume can list another spelling
+  // for this path, while on Linux the two spellings can be entirely separate skills.
+  const requested = await pathInfo(path.join(skillsDir, skillName), { bigint: true });
+  let folder = folders.includes(skillName) ? skillName : undefined;
+  if (!folder && requested) {
+    const aliases = await aliasesOfSkillEntry(skillsDir, requested, folders);
+    if (aliases.length === 1) folder = aliases[0];
+  }
+  // Keep the legacy spelling fallback for a lone folder that has no stored identity.
+  if (!folder && !requested && !onlyRequestedName && !metadataNames.size && folders.length === 1) folder = folders[0];
+  const names = new Set([skillName]);
+  if (folder && requested) {
+    const candidates = [...metadataNames].filter((name) => name !== skillName && (name === folder || !folders.includes(name)));
+    for (const name of await aliasesOfSkillEntry(skillsDir, requested, candidates)) names.add(name);
+  }
+  return { folder, requested, names, skillPath: path.join(skillsDir, folder ?? skillName) };
+}
+
+export async function hasAmbiguousSkillIdentity(options) {
+  const identity = await inspectDeletionIdentity({ ...options, onlyRequestedName: true, ambiguityOnly: true });
+  return identity !== null && identity.names.size > 1;
+}
+
 // Returns whether anything was removed: the folder, the registry entry, or any assignment.
-async function deleteSkill(vaultPath, skillName) {
+async function deleteSkill(vaultPath, skillName, onlyRequestedName) {
   await ensureVault(vaultPath);
   const registry = await loadRegistry(vaultPath);
-  const registered = Object.hasOwn(registry.skills, skillName);
-  const skillsDir = path.join(vaultPath, 'skills');
-  // Match the listing case-sensitively, so a case-insensitive filesystem cannot resolve `Demo`
-  // to `demo`, but compare Unicode-normalized, since macOS may list `café` in decomposed form.
-  const folders = await readdir(skillsDir).catch((error) => {
-    if (error.code === 'ENOENT') return [];
-    throw error;
+  const devices = await readAssignmentManifests(vaultPath);
+  const { folder, requested, names, skillPath } = await inspectDeletionIdentity({
+    vaultPath, skillName, registry, onlyRequestedName,
+    devices: devices.map(({ desired }) => desired),
   });
-  const folder = folders.find((entry) => entry.normalize('NFC') === skillName.normalize('NFC'));
-  const skillPath = path.join(skillsDir, folder ?? skillName);
-  const skill = folder === undefined ? null : await lstat(skillPath);
+  // Approval covered only the requested registry key.
+  if (onlyRequestedName && names.size > 1) return false;
+  const skill = folder === undefined ? null : requested ?? await lstat(skillPath);
+  const registered = [...names].some((name) => Object.hasOwn(registry.skills, name));
   const publish = async () => {
-    const { updates, publishesInventory } = await skillAssignmentRemovals(vaultPath, skillName);
-    delete registry.skills[skillName];
+    const { updates, publishesInventory } = await skillAssignmentRemovals(vaultPath, devices, names);
+    for (const name of names) delete registry.skills[name];
     if (registered) {
       updates.push({ filePath: path.join(vaultPath, REGISTRY_FILE), value: registry, write: writeJson });
     }
@@ -411,75 +463,41 @@ async function deleteSkill(vaultPath, skillName) {
   };
   if (!skill) return publish();
   await publishSkillChange({
-    vaultPath, skillPath, originalName: skillName, originalIsDirectory: skill.isDirectory(),
+    vaultPath, skillPath, originalName: folder, originalIsDirectory: skill.isDirectory(),
   }, publish);
   return true;
 }
 
-async function skillAssignmentRemovals(vaultPath, skillName) {
+async function readAssignmentManifests(vaultPath) {
   const devicesDir = path.join(vaultPath, 'devices');
-  await mkdir(devicesDir, { recursive: true });
-  const updates = [];
-  let publishesInventory = false;
+  const devices = [];
   for (const file of await readdir(devicesDir)) {
     if (!file.endsWith('.json')) continue;
     const filePath = path.join(devicesDir, file);
     const device = await readDeviceState(filePath);
-    const installed = normalizeInstalled(device?.installed);
-    const globalInstalled = normalizeGlobalInstalled(device);
-    const changed = Object.hasOwn(installed, skillName) || globalInstalled.includes(skillName);
-    if (!changed) continue;
-    delete installed[skillName];
-    const deviceId = assertSafePathSegment(file.slice(0, -'.json'.length), 'Device ID');
+    const desired = normalizeDesiredState(device, file.slice(0, -'.json'.length));
+    devices.push({ file, filePath, device, desired });
+  }
+  return devices;
+}
+
+async function skillAssignmentRemovals(vaultPath, devices, names) {
+  const updates = [];
+  let publishesInventory = false;
+  for (const { file, filePath, device, desired } of devices) {
+    const { installed, global_installed: globalInstalled, device_id: deviceId } = desired;
+    if (![...names].some((name) => Object.hasOwn(installed, name) || globalInstalled.includes(name))) continue;
+    assertSafePathSegment(deviceId, 'Device ID');
+    for (const name of names) delete installed[name];
+    desired.global_installed = globalInstalled.filter((name) => !names.has(name));
+    desired.generation = nextDesiredGeneration(desired.generation, deviceId);
     const statePath = path.join(vaultPath, 'state', file);
-    if (!await exists(statePath) && device && [
-      'display_name',
-      'last_seen',
-      'applied_generation',
-      'targets',
-      'detected',
-      'instructions',
-    ].some((key) => Object.hasOwn(device, key))) {
-      const targets = Object.fromEntries(Object.entries(device.targets || {}).map(([name, target]) => [
-        name,
-        {
-          path: target.path,
-          mode: target.mode || 'symlink',
-          ...(target.scan_path ? { scan_path: target.scan_path } : {}),
-          auto_adopt: Boolean(target.auto_adopt ?? target.auto_import),
-        },
-      ]));
+    const legacy = await exists(statePath) ? null : legacyReportedStateFromManifest(device, deviceId);
+    if (legacy) {
       publishesInventory = true;
-      updates.push({
-        filePath: statePath,
-        write: writeJson,
-        value: {
-          version: 1,
-          device_id: deviceId,
-          display_name: device.display_name || deviceId,
-          applied_generation: Number.isInteger(Number(device.applied_generation))
-            ? Math.max(0, Number(device.applied_generation))
-            : 0,
-          targets,
-          detected: device.detected && typeof device.detected === 'object' ? device.detected : {},
-          instructions: device.instructions || {},
-        },
-      });
+      updates.push({ filePath: statePath, value: legacy, write: writeJson });
     }
-    const desiredGeneration = Number(device.generation ?? device.desired_generation);
-    updates.push({
-      filePath,
-      write: writeJson,
-      value: {
-        version: 1,
-        device_id: deviceId,
-        generation: Number.isInteger(desiredGeneration) && desiredGeneration >= 0
-          ? desiredGeneration + 1
-          : 1,
-        installed,
-        global_installed: globalInstalled.filter((name) => name !== skillName),
-      },
-    });
+    updates.push({ filePath, value: desired, write: writeJson });
   }
   return { updates, publishesInventory };
 }

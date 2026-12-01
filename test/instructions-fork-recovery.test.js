@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
   forkGlobalInstructionsProfile,
@@ -19,6 +19,7 @@ async function fixture(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-fork-recovery-'));
   const secondDirectory = path.join(root, 'opencode');
   t.after(async () => {
+    await chmod(path.dirname(first), 0o755);
     await chmod(secondDirectory, 0o755);
     await rm(root, { recursive: true, force: true });
   });
@@ -57,31 +58,38 @@ test('a fork that fails before assignment releases its new name for the identica
   assert.equal(await readFile(second, 'utf8'), '# Complete original instructions\n');
 });
 
-test('a partly applied fork retains its complete profile and explains how to finish selection', permissionsRequired, async (t) => {
-  const { options, first, second, secondDirectory } = await fixture(t);
-  await chmod(secondDirectory, 0o555);
+for (const blockedIndex of [0, 1]) {
+  test(`a fork that cannot apply destination ${blockedIndex + 1} retains the profile for selection`, permissionsRequired, async (t) => {
+    const { options, first, second } = await fixture(t);
+    const links = [first, second];
+    const blockedDirectory = path.dirname(links[blockedIndex]);
+    await chmod(blockedDirectory, 0o555);
 
-  await assert.rejects(() => forkGlobalInstructionsProfile({ ...options, profile: 'personal' }), (error) => {
-    assert.equal(error.cause?.code, 'EACCES');
-    assert.match(error.message, /skillsync instructions use/);
-    assert.match(error.message, /personal/);
-    return true;
+    await assert.rejects(() => forkGlobalInstructionsProfile({ ...options, profile: 'personal' }), (error) => {
+      assert.equal(error.cause?.code, 'EACCES');
+      assert.match(error.message, /skillsync instructions use/);
+      assert.match(error.message, /personal/);
+      return true;
+    });
+
+    const destination = globalInstructionsVaultPath(options.vaultPath, 'personal');
+    assert.equal(await readFile(destination, 'utf8'), '# Complete original instructions\n');
+    const original = globalInstructionsVaultPath(options.vaultPath, 'original');
+    for (const [i, link] of links.entries()) {
+      assert.equal(await realpath(link), await realpath(i < blockedIndex ? destination : original));
+      assert.equal(await readFile(link, 'utf8'), '# Complete original instructions\n');
+    }
+    const agents = (await loadLocalDevice(options.vaultPath, options.deviceId)).instructions.agents;
+    assert.equal(agents.profile, 'personal');
+    assert.equal(agents.applied_profile, 'original');
+
+    await chmod(blockedDirectory, 0o755);
+    await selectGlobalInstructionsProfile({ ...options, profile: 'personal' });
+
+    assert.equal((await loadLocalDevice(options.vaultPath, options.deviceId)).instructions.agents.applied_profile, 'personal');
+    for (const link of links) assert.equal(await realpath(link), await realpath(destination));
   });
-
-  const destination = globalInstructionsVaultPath(options.vaultPath, 'personal');
-  assert.equal(await readFile(destination, 'utf8'), '# Complete original instructions\n');
-  assert.equal(await realpath(first), await realpath(destination));
-  assert.equal(await readFile(second, 'utf8'), '# Complete original instructions\n');
-  const agents = (await loadLocalDevice(options.vaultPath, options.deviceId)).instructions.agents;
-  assert.equal(agents.profile, 'personal');
-  assert.equal(agents.applied_profile, 'original');
-
-  await chmod(secondDirectory, 0o755);
-  await selectGlobalInstructionsProfile({ ...options, profile: 'personal' });
-
-  assert.equal((await loadLocalDevice(options.vaultPath, options.deviceId)).instructions.agents.applied_profile, 'personal');
-  assert.equal(await realpath(second), await realpath(destination));
-});
+}
 
 test('failed unused-fork cleanup preserves both errors and the complete profile', permissionsRequired, async (t) => {
   const { options, second, secondDirectory } = await fixture(t);
@@ -90,13 +98,10 @@ test('failed unused-fork cleanup preserves both errors and the complete profile'
   await chmod(secondDirectory, 0o555);
   const destination = globalInstructionsVaultPath(options.vaultPath, 'personal');
   const cleanupFailure = Object.assign(new Error('Injected profile cleanup failure'), { code: 'EIO' });
-  const originalRemove = fs.rm;
-  const mock = t.mock.method(fs, 'rm', async (file, ...args) => {
+  await scopedMock(t, 'rm', async (originalRemove, file, ...args) => {
     if (file === destination) throw cleanupFailure;
     return originalRemove(file, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     await assert.rejects(() => forkGlobalInstructionsProfile({ ...options, profile: 'personal' }), (error) => {
       assert.ok(error instanceof AggregateError);
       assert.equal(error.errors[0].code, 'EACCES');
@@ -105,10 +110,7 @@ test('failed unused-fork cleanup preserves both errors and the complete profile'
       assert.match(error.message, /skillsync instructions use/);
       return true;
     });
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
   assert.equal(await readFile(destination, 'utf8'), '# Complete original instructions\n');
   assert.equal(await readFile(second, 'utf8'), '# Editor replacement\n');
 });
