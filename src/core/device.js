@@ -360,10 +360,14 @@ async function saveLocalReportedDevice(vaultPath, device, options) {
 async function persistLocalReportedDevice(vaultPath, device, { saveDesired = false } = {}) {
   await ensureVault(vaultPath);
   const normalized = normalizeDevice(device, device.device_id);
+  const localState = localPathStateFromDevice(normalized);
+  for (const skills of Object.values(localState.detected)) {
+    skills.sort((left, right) => compareCodeUnits(left.name, right.name) || compareCodeUnits(left.path, right.path));
+  }
   const updates = [
     {
       filePath: await localPathStatePath(vaultPath, normalized.device_id),
-      value: localPathStateFromDevice(normalized),
+      value: localState,
       write: writePrivateJson,
     },
     {
@@ -479,13 +483,19 @@ function serializeReportedTargets(targets) {
   ]));
 }
 
+// Persist scan results in exact code-unit order, independent of display collation.
+function compareCodeUnits(left, right) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
 function serializeReportedDetected(detected) {
   return Object.fromEntries(Object.entries(detected || {}).map(([targetName, skills]) => [
     targetName,
     [...new Map((Array.isArray(skills) ? skills : []).map((skill) => [skill.name, {
       name: skill.name,
       in_vault: Boolean(skill.in_vault),
-    }])).values()],
+    }])).values()].sort((left, right) => compareCodeUnits(left.name, right.name)),
   ]));
 }
 
