@@ -53,7 +53,7 @@ import {
   readSkillName,
   removePath,
 } from './core/fs.js';
-import { cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
+import { assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
   DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
@@ -487,6 +487,7 @@ async function configured({ initialize = true, config } = {}) {
   if (!await isGitRepo(config.repoPath)) {
     throw new Error(`SkillSync vault checkout is missing Git metadata: ${config.repoPath}`);
   }
+  await assertGitWorktreeRoot(config.repoPath);
   if (initialize) {
     await ensureVault(config.repoPath);
     await migrateLegacyLocalPathState({
@@ -543,11 +544,13 @@ async function ensureOwnedVaultRepo(owner, name) {
 }
 
 async function ensureVaultCheckout(repo, repoPath) {
-  if (!await isGitRepo(repoPath)) {
+  const existing = await isGitRepo(repoPath);
+  if (!existing) {
     console.log(`Cloning ${repo} to ${repoPath}...`);
     await cloneRepo(repo, repoPath);
-    return;
   }
+  await assertGitWorktreeRoot(repoPath);
+  if (!existing) return;
   const { stdout } = await git(['remote', 'get-url', 'origin'], repoPath);
   const expected = githubRepoName(repo);
   const actual = githubRepoName(stdout.trim());
@@ -2158,6 +2161,7 @@ async function doctor() {
     const config = await loadConfig();
     console.log(`✓ config: ${config.repoPath}`);
     const repoOk = await isGitRepo(config.repoPath);
+    if (repoOk) await assertGitWorktreeRoot(config.repoPath);
     healthy &&= repoOk;
     console.log(`${repoOk ? '✓' : '✗'} vault git repo`);
     const result = await checkVault(config.repoPath);
