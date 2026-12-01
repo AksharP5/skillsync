@@ -336,7 +336,7 @@ runCommand(args).catch((error) => {
   process.exit(1);
 });
 
-// The CLI and the TUI both enter commands here, so every invocation is validated.
+// Validate command-line tokens before dispatch. Menu fields can enter handlers as validated values.
 async function runCommand([command = 'ui', ...rest]) {
   if (!Object.hasOwn(commands, command)) throw new Error(`Unknown command: ${command}. Run: skillsync help`);
   const spec = commands[command];
@@ -1283,7 +1283,7 @@ async function currentSkillMatrix(config) {
   });
 }
 
-async function instructionsCommand({ subcommand, args: [operand], flags }) {
+async function instructionsCommand({ subcommand, args: [operand] = [], flags = {} }) {
   const config = await loadConfig();
   const { repoPath: vaultPath, deviceId } = config;
   const targetDeviceId = flags['--device'] ?? deviceId;
@@ -2162,6 +2162,15 @@ async function daemon({ flags }) {
   }
 }
 
+// Prompt fields hold literal paths even when their basename looks like a CLI flag.
+function promptPath(value) {
+  return value.startsWith('-') ? path.resolve(value) : value;
+}
+
+function promptOption(value, flag, usage) {
+  return text(value, `Missing value for ${flag}. Usage: ${usage}`);
+}
+
 async function runUi() {
   if (!process.stdin.isTTY) return listSkills();
   const { confirm, input } = await import('@inquirer/prompts');
@@ -2202,7 +2211,10 @@ async function runUi() {
     if (choice === 'devices') await devicesScreen(config);
     if (choice === 'targets') await targetsScreen(config);
     if (choice === 'settings') await settingsScreen(config);
-    if (choice === 'add') await runCommand(['add', await input({ message: 'Skill folder path:' })]);
+    if (choice === 'add') {
+      const source = await input({ message: 'Skill folder path:' });
+      await runCommand(['add', promptPath(source)]);
+    }
     if (choice === 'import-local') {
       const source = await chooseImportSource();
       if (source) await runCommand(['import', source]);
@@ -2926,14 +2938,15 @@ async function targetsScreen(config) {
       message: 'Automatically adopt new local skills created in this target?',
       default: true,
     });
-    await runCommand([
-      'target',
-      'add',
-      name,
-      targetPath,
-      ...(scanPath ? ['--scan-path', scanPath] : []),
-      ...(autoAdopt ? [] : ['--no-auto-adopt']),
-    ]);
+    const { usage } = commands.target.subcommands.add;
+    await target({
+      subcommand: 'add',
+      args: [targetNameArg(name), pathArgument(promptPath(targetPath), `Usage: ${usage}`)],
+      flags: {
+        '--scan-path': scanPath ? promptOption(promptPath(scanPath), '--scan-path', usage) : undefined,
+        '--no-auto-adopt': !autoAdopt,
+      },
+    });
   } else if (choice.startsWith('target:')) {
     const name = choice.slice('target:'.length);
     const targetConfig = device.targets[name];
@@ -2949,11 +2962,11 @@ async function targetsScreen(config) {
       ],
     });
     if (action === 'auto-adopt') {
-      await runCommand(['target', 'auto-adopt', name, targetConfig.auto_import ? 'off' : 'on']);
+      await target({ subcommand: 'auto-adopt', args: [targetNameArg(name), targetConfig.auto_import ? 'off' : 'on'] });
     }
     if (action === 'remove'
       && await confirm({ message: `Remove target ${name}?`, default: false })) {
-      await runCommand(['target', 'remove', name]);
+      await target({ subcommand: 'remove', args: [targetNameArg(name)] });
     }
   }
 }
@@ -3056,7 +3069,7 @@ async function instructionProfileSettingsScreen(config, device) {
   }, 'back');
   if (!choice || choice === 'back') return;
   if (choice.startsWith('use:')) {
-    await runCommand(['instructions', 'use', choice.slice('use:'.length)]);
+    await instructionsCommand({ subcommand: 'use', args: [instructionProfileArg(choice.slice('use:'.length))] });
     return;
   }
   if (choice === 'import') {
@@ -3068,7 +3081,14 @@ async function instructionProfileSettingsScreen(config, device) {
       message: 'Profile name',
       default: config.deviceId,
     });
-    await runCommand(['instructions', 'import', '--name', name, '--from', sourcePath]);
+    const { usage } = instructionsSpec.subcommands.import;
+    await instructionsCommand({
+      subcommand: 'import',
+      flags: {
+        '--name': instructionProfileArg(promptOption(name, '--name', usage)),
+        '--from': promptOption(promptPath(sourcePath), '--from', usage),
+      },
+    });
     return;
   }
   if (choice === 'fork') {
@@ -3076,7 +3096,7 @@ async function instructionProfileSettingsScreen(config, device) {
       message: 'New independent profile name',
       default: `${config.deviceId}-personal`,
     });
-    await runCommand(['instructions', 'fork', name]);
+    await instructionsCommand({ subcommand: 'fork', args: [instructionProfileArg(name)] });
     return;
   }
   if (choice === 'link') {
@@ -3091,7 +3111,7 @@ async function instructionProfileSettingsScreen(config, device) {
       message: 'Additional global instructions path',
       default: suggestedPath,
     });
-    await runCommand(['instructions', 'link', targetPath]);
+    await runCommand(['instructions', 'link', promptPath(targetPath)]);
     return;
   }
   if (choice === 'unlink') {
@@ -3102,7 +3122,7 @@ async function instructionProfileSettingsScreen(config, device) {
         value: candidate,
       })),
     });
-    await runCommand(['instructions', 'unlink', targetPath]);
+    await runCommand(['instructions', 'unlink', promptPath(targetPath)]);
     return;
   }
   if (choice === 'disable'
