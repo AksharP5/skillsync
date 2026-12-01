@@ -1,7 +1,7 @@
-import { readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { assertSafePathSegment, ensureDir, exists, pathInfo, readJson, writeJson } from './fs.js';
+import { assertSafePathSegment, ensureDir, exists, pathInfo, readJson, writeAtomic } from './fs.js';
 import { loadRegistry } from './registry.js';
 
 const GROUPS_CONFIG_FILE = 'groups.json';
@@ -136,9 +136,9 @@ export async function generateGroups({ vaultPath, write = true } = {}) {
   const registry = await loadRegistry(vaultPath);
   const skillNames = Object.keys(registry.skills).sort();
   const config = await loadGroupsConfig(vaultPath);
-  const packs = normalizePacks(config.packs || DEFAULT_PACKS, skillNames);
-  const sourceMap = buildSourceMap(config.sources || {}, packs, skillNames);
-  const categories = buildCategories({ configuredCategories: config.categories || {}, packs, skillNames });
+  const packs = normalizePacks(config.packs ?? DEFAULT_PACKS, skillNames);
+  const sourceMap = buildSourceMap(config.sources ?? {}, packs, skillNames);
+  const categories = buildCategories({ configuredCategories: config.categories ?? {}, packs, skillNames });
   const docs = buildDocs({ skillNames, packs, sourceMap, categories });
 
   if (write) {
@@ -168,9 +168,22 @@ export async function loadGroupsConfig(vaultPath) {
           throw new Error(`Pack ${name} must be a skill array or an object`);
         }
         const skills = Array.isArray(pack) ? pack : pack.skills;
-        if (!Array.isArray(skills) || !skills.every((skill) => typeof skill === 'string')) {
+        if (!isSkillList(skills)) {
           throw new Error(`Skills for pack ${name} must be an array of names`);
         }
+        for (const field of ['title', 'description']) {
+          if (pack[field] !== undefined && typeof pack[field] !== 'string') {
+            throw new Error(`Pack ${name} ${field} must be a string`);
+          }
+        }
+      }
+    }
+    for (const field of ['sources', 'categories']) {
+      const groups = value[field];
+      if (groups === undefined) continue;
+      if (!object(groups)) throw new Error(`${field} must be an object keyed by group name`);
+      for (const [name, skills] of Object.entries(groups)) {
+        if (!isSkillList(skills)) throw new Error(`${field}.${name} must be an array of skill names`);
       }
     }
     return value;
@@ -179,13 +192,16 @@ export async function loadGroupsConfig(vaultPath) {
   }
 }
 
+function isSkillList(value) {
+  return Array.isArray(value) && value.every((name) => typeof name === 'string');
+}
+
 function normalizePacks(packConfig, skillNames) {
   const available = new Set(skillNames);
   const packs = Object.create(null);
   for (const [packName, raw] of Object.entries(packConfig)) {
-    assertSafePathSegment(packName, 'Pack name');
-    const pack = Array.isArray(raw) ? { title: titleCase(packName), skills: raw } : raw;
-    const skills = [...new Set((pack.skills || []).filter((name) => available.has(name)))].sort();
+    const pack = Array.isArray(raw) ? { skills: raw } : raw;
+    const skills = [...new Set(pack.skills.filter((name) => available.has(name)))].sort();
     if (!skills.length) continue;
     packs[packName] = {
       name: packName,
@@ -207,7 +223,6 @@ function buildSourceMap(sourceConfig, packs, skillNames) {
   }
 
   for (const [source, names] of Object.entries(sourceConfig)) {
-    if (!Array.isArray(names)) continue;
     const normalized = normalizeSource(source);
     for (const name of names) {
       if (sources.has(name)) sources.set(name, normalized);
@@ -226,7 +241,6 @@ function normalizeSource(source) {
 function buildCategories({ configuredCategories, packs, skillNames }) {
   const categories = Object.create(null);
   for (const [category, names] of Object.entries(configuredCategories)) {
-    if (!Array.isArray(names)) continue;
     categories[category] = [...new Set(names.filter((name) => skillNames.includes(name)))].sort();
   }
   for (const [packName, pack] of Object.entries(packs)) {
@@ -236,6 +250,11 @@ function buildCategories({ configuredCategories, packs, skillNames }) {
   const ungrouped = skillNames.filter((name) => !assigned.has(name));
   if (ungrouped.length) categories.ungrouped = [...(categories.ungrouped || []), ...ungrouped].sort();
   return categories;
+}
+
+function compareCodeUnits(left, right) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
 }
 
 function buildDocs({ skillNames, packs, sourceMap, categories }) {
@@ -283,7 +302,10 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
 
   groups.push('## Packs');
   groups.push('');
-  for (const pack of Object.values(packs).sort((a, b) => a.title.localeCompare(b.title))) {
+  const sortedPacks = Object.values(packs).sort((a, b) => (
+    compareCodeUnits(a.title, b.title) || compareCodeUnits(a.name, b.name)
+  ));
+  for (const pack of sortedPacks) {
     files.push(`packs/${pack.name}.json`, `groups/${pack.name}.md`);
     groups.push(`### [${linkText(pack.title)}](groups/${linkSegment(pack.name)}.md) (${pack.skills.length})`);
     groups.push('');
@@ -294,7 +316,8 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
 
   groups.push('## All groups / categories');
   groups.push('');
-  for (const [category, names] of Object.entries(categories).sort(([a], [b]) => a.localeCompare(b))) {
+  for (const category of Object.keys(categories).sort()) {
+    const names = categories[category];
     groups.push(`<details><summary>${titleCase(category)} (${names.length})</summary>`);
     groups.push('');
     groups.push(skillList(names));
@@ -306,6 +329,7 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
   return {
     readme,
     groups: `${groups.join('\n')}\n`,
+    generatedAt: now,
     packPages: Object.fromEntries(Object.values(packs).map((pack) => [pack.name, packPage(pack)])),
     packJson: Object.fromEntries(Object.values(packs).map((pack) => [pack.name, {
       name: pack.name,
@@ -320,16 +344,114 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
   };
 }
 
+export async function checkExistingPackOutputs(vaultPath) {
+  for (const [folder, extension] of [['packs', '.json'], ['groups', '.md']]) {
+    const directory = path.join(vaultPath, folder);
+    const names = await readdir(directory).catch((error) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    await inspectPackOutputs(directory, names.filter((name) => name.endsWith(extension)));
+  }
+}
+
+async function inspectPackOutputs(directory, filenames) {
+  const existing = new Map();
+  const missing = [];
+  for (const filename of filenames) {
+    const info = await pathInfo(path.join(directory, filename), { bigint: true });
+    if (!info) {
+      missing.push(filename);
+      continue;
+    }
+    const identity = `${info.dev}:${info.ino}`;
+    const previous = existing.get(identity);
+    if (previous) {
+      throw new Error(`Pack outputs ${JSON.stringify(previous)} and ${JSON.stringify(filename)} alias in ${directory}`);
+    }
+    existing.set(identity, filename);
+  }
+  return { existing, missing };
+}
+
+async function assertDistinctPackOutputs(directory, filenames) {
+  if (!filenames.length) return;
+  const listedNames = new Set((await readdir(directory)).map((name) => name.normalize('NFC')));
+  const { existing, missing } = await inspectPackOutputs(directory, filenames);
+  for (const filename of existing.values()) {
+    if (!listedNames.has(filename.toWellFormed().normalize('NFC'))) {
+      throw new Error(`Pack output ${JSON.stringify(filename)} aliases an existing filename in ${directory}. Rename the existing file to the configured spelling first.`);
+    }
+  }
+  // Missing names cannot alias a name already found above. When two are missing,
+  // check their native lookup in a child of the same output directory.
+  if (missing.length < 2) return;
+  const probe = await mkdtemp(path.join(directory, '.skillsync-pack-names-'));
+  try {
+    await writeFile(path.join(probe, '.gitignore'), '*\n', { flag: 'wx' });
+    const parentCaseAlias = await pathInfo(path.join(directory, path.basename(probe).toUpperCase()));
+    const probeCaseAlias = await pathInfo(path.join(probe, '.GITIGNORE'));
+    if (Boolean(parentCaseAlias) !== Boolean(probeCaseAlias)) {
+      throw new Error(`Cannot verify pack outputs in ${directory}: temporary subdirectory has different filename case rules`);
+    }
+    for (const filename of missing) {
+      try {
+        await writeFile(path.join(probe, filename), '', { flag: 'wx' });
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        throw new Error(`Pack output ${JSON.stringify(filename)} aliases another pack output in ${directory}`, { cause: error });
+      }
+    }
+  } finally {
+    await rm(probe, { recursive: true, force: true });
+  }
+}
+
 async function writeGroupFiles(vaultPath, docs, packs) {
-  await writeFile(path.join(vaultPath, 'README.md'), docs.readme);
-  await writeFile(path.join(vaultPath, 'GROUPS.md'), docs.groups);
-  await ensureDir(path.join(vaultPath, 'packs'));
-  await ensureDir(path.join(vaultPath, 'groups'));
-  for (const packName of Object.keys(packs)) {
-    await writeJson(path.join(vaultPath, 'packs', `${packName}.json`), docs.packJson[packName]);
-    await writeFile(path.join(vaultPath, 'groups', `${packName}.md`), docs.packPages[packName]);
+  const packNames = Object.keys(packs);
+  const packsPath = path.join(vaultPath, 'packs');
+  const groupsPath = path.join(vaultPath, 'groups');
+  await ensureDir(packsPath);
+  await ensureDir(groupsPath);
+  await assertDistinctPackOutputs(packsPath, packNames.map((name) => `${name}.json`));
+  await assertDistinctPackOutputs(groupsPath, packNames.map((name) => `${name}.md`));
+
+  await writeGeneratedFile(path.join(vaultPath, 'README.md'), docs.readme);
+  await writeGeneratedFile(path.join(vaultPath, 'GROUPS.md'), docs.groups, {
+    marker: '\nLast generated: ', generatedAt: docs.generatedAt,
+  });
+  for (const packName of packNames) {
+    const json = `${JSON.stringify(docs.packJson[packName], null, 2)}\n`;
+    await writeGeneratedFile(path.join(packsPath, `${packName}.json`), json, {
+      write: writeAtomic, marker: '\n  "generated_at": "', generatedAt: docs.generatedAt,
+    });
+    await writeGeneratedFile(path.join(groupsPath, `${packName}.md`), docs.packPages[packName]);
   }
   await removeObsoletePacks(vaultPath, packs);
+}
+
+async function writeGeneratedFile(filePath, text, { write = writeFile, marker, generatedAt } = {}) {
+  const contents = Buffer.from(text);
+  const info = await pathInfo(filePath);
+  // A same-format timestamp has the same length. Avoid reading larger or non-regular files.
+  if (info?.isFile() && info.size === contents.length) {
+    const previous = await readFile(filePath).catch((error) => {
+      if (['ENOENT', 'EACCES', 'EPERM'].includes(error.code)) return null;
+      throw error;
+    });
+    if (previous?.equals(contents) || (previous && marker && sameDatedContent(previous, contents, marker, generatedAt))) return;
+  }
+  await write(filePath, contents);
+}
+
+function sameDatedContent(previous, contents, marker, generatedAt) {
+  const start = contents.indexOf(marker) + Buffer.byteLength(marker);
+  const end = start + generatedAt.length;
+  if (!previous.subarray(0, start).equals(contents.subarray(0, start))
+    || !previous.subarray(end).equals(contents.subarray(end))) return false;
+  const date = previous.subarray(start, end).toString('utf8');
+  const time = Date.parse(date);
+  return Number.isFinite(time) && new Date(time).toISOString() === date;
 }
 
 async function removeObsoletePacks(vaultPath, packs) {
@@ -347,8 +469,7 @@ async function removeObsoletePacks(vaultPath, packs) {
     });
     if (pack?.generated_by !== 'skillsync groups'
       || pack.name !== packName
-      || !Array.isArray(pack.skills)
-      || !pack.skills.every((name) => typeof name === 'string')) continue;
+      || !isSkillList(pack.skills)) continue;
 
     const pagePath = path.join(vaultPath, 'groups', `${packName}.md`);
     const page = await pathInfo(pagePath);
