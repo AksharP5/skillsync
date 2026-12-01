@@ -5,11 +5,15 @@ import path from 'node:path';
 
 import {
   assignedTargets,
+  hasLegacyDeviceReport,
   isGlobalInstallTarget,
+  legacyReportedStateFromManifest,
   nextDesiredGeneration,
   nonNegativeInteger,
+  normalizeDesiredState,
   normalizeGlobalInstalled,
   normalizeInstalled,
+  normalizeTargets,
   readDeviceState,
   skillAssignmentTargets,
   writeDeviceState,
@@ -327,8 +331,9 @@ export async function saveDevice(vaultPath, device) {
 
 async function missingDeviceReport(vaultPath, device) {
   if (await exists(deviceStatePath(vaultPath, device.device_id))) return null;
+  const previous = await readDeviceState(devicePath(vaultPath, device.device_id));
   await readInventoryRevision(vaultPath);
-  return reportedStateFromDevice(device);
+  return legacyReportedStateFromManifest(previous, device.device_id) ?? reportedStateFromDevice(device);
 }
 
 async function persistDesiredDevice(vaultPath, device) {
@@ -390,24 +395,7 @@ async function persistLocalReportedDevice(vaultPath, device, { saveDesired = fal
 }
 
 function isLegacyDeviceManifest(value) {
-  return Boolean(value && typeof value === 'object' && [
-    'display_name',
-    'last_seen',
-    'desired_generation',
-    'applied_generation',
-    'targets',
-    'detected',
-  ].some((key) => Object.hasOwn(value, key)));
-}
-
-function normalizeDesiredState(value, deviceId) {
-  return {
-    version: 1,
-    device_id: deviceId,
-    generation: nonNegativeInteger(value?.generation ?? value?.desired_generation),
-    installed: normalizeInstalled(value?.installed),
-    global_installed: normalizeGlobalInstalled(value),
-  };
+  return hasLegacyDeviceReport(value) || Boolean(value && Object.hasOwn(value, 'desired_generation'));
 }
 
 function normalizeReportedState(value, deviceId, { legacy = false } = {}) {
@@ -455,23 +443,6 @@ function normalizeDevice(device, deviceId) {
 
 function bumpDesiredGeneration(device) {
   device.desired_generation = nextDesiredGeneration(device.desired_generation, device.device_id);
-}
-
-function normalizeTargets(targets, { defaultAutoImport = true } = {}) {
-  if (!targets || typeof targets !== 'object') return {};
-  return Object.fromEntries(Object.entries(targets).map(([name, target]) => [
-    name,
-    {
-      path: target.path,
-      mode: target.mode || 'symlink',
-      ...(target.scan_path ? { scan_path: target.scan_path } : {}),
-      auto_import: typeof target.auto_adopt === 'boolean'
-        ? target.auto_adopt
-        : typeof target.auto_import === 'boolean'
-          ? target.auto_import
-          : defaultAutoImport,
-    },
-  ]));
 }
 
 function serializeReportedTargets(targets) {
