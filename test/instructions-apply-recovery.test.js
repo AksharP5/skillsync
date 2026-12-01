@@ -1,18 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { saveConfig } from '../src/core/config.js';
 import { git } from '../src/core/git.js';
 import { globalInstructionsVaultPath } from '../src/core/instructions.js';
 import { ensureVault } from '../src/core/registry.js';
 
-const execute = promisify(execFile);
-const cliPath = path.resolve('src/cli.js');
 const permissionsRequired = { skip: !process.getuid || process.getuid() === 0 };
 
 async function fixture(t) {
@@ -25,22 +23,13 @@ async function fixture(t) {
   const home = path.join(root, 'home');
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
-  const env = {
-    ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'),
-    XDG_CONFIG_HOME: path.join(home, '.config'), PATH: '/usr/bin:/bin',
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
-  };
-  await git(['init', '--bare', '-b', 'main', remote], root, { env });
-  await git(['init', '-b', 'main', vaultPath], root, { env });
+  const env = cliEnv(home, { PATH: '/usr/bin:/bin' });
+  const fixtureGit = (args, cwd = root) => git(args, cwd, { env });
+  await initGitVault(vaultPath, remote, fixtureGit);
   await ensureVault(vaultPath);
-  await git(['add', '.'], vaultPath, { env });
-  await git(['commit', '-m', 'synthetic empty vault'], vaultPath, { env });
-  await git(['remote', 'add', 'origin', remote], vaultPath, { env });
-  await git(['push', '-u', 'origin', 'main'], vaultPath, { env });
+  await publishGitVault(vaultPath, remote, 'synthetic empty vault', fixtureGit);
   await saveConfig({ repoPath: vaultPath, deviceId: 'local' }, path.join(home, '.config/skillsync/config.json'));
-  const cli = (...args) => execute(process.execPath, [cliPath, 'instructions', ...args], { cwd: root, env, timeout: 15000 });
+  const cli = (...args) => runCli(home, ['instructions', ...args], { cwd: root, env, timeout: 15000 });
   const protect = async (directory) => {
     protectedDirectories.push(directory);
     await chmod(directory, 0o555);
