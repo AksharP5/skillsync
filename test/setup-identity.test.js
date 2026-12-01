@@ -1,7 +1,8 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, realpath, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -9,6 +10,7 @@ import { tempDir } from '../test-support/temp-dir.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, applyLinks, defaultDeviceId, installSkill, loadLocalDevice } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
+import { syncVault } from '../src/core/sync.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -24,12 +26,6 @@ async function fixture(t, { emptyRemote = false } = {}) {
     ...process.env,
     HOME: root,
     XDG_CONFIG_HOME: path.join(root, '.config'),
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'SkillSync Test',
-    GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'SkillSync Test',
-    GIT_COMMITTER_EMAIL: 'test@example.invalid',
   };
   const realGit = (await execFileAsync('/bin/sh', ['-c', 'command -v git'], { env })).stdout.trim();
   const git = (args, cwd) => execFileAsync(realGit, args, { cwd, env });
@@ -81,6 +77,66 @@ esac
   });
   return { root, vaultPath, targetPath, deviceId, configPath, cli, git, remote };
 }
+
+test('refuses a vault path that Git resolves to another worktree before changing either directory', async (t) => {
+  const { root, vaultPath, configPath, deviceId, cli, git, remote } = await fixture(t);
+  const nested = path.join(vaultPath, 'incomplete checkout');
+  await mkdir(path.join(nested, '.git'), { recursive: true });
+  const alternate = path.join(root, 'alternate checkout');
+  await mkdir(alternate);
+  const gitDir = (await git(['rev-parse', '--absolute-git-dir'], vaultPath)).stdout.replace(/\n$/, '');
+  await git(['config', 'core.worktree', vaultPath], vaultPath);
+  await writeFile(path.join(alternate, '.git'), `gitdir: ${gitDir}\n`);
+  const draft = path.join(vaultPath, 'worktree-only.txt');
+  await writeFile(draft, 'uncommitted notes\n');
+  const originalConfig = await readFile(configPath, 'utf8');
+  const originalStatus = (await git(['status', '--porcelain'], vaultPath)).stdout;
+  const refs = (cwd) => git(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], cwd);
+  const originalRefs = await Promise.all([vaultPath, remote].map(async (cwd) => (await refs(cwd)).stdout));
+  const offline = { GIT_ALLOW_PROTOCOL: 'file' };
+  const wrongRoot = /Vault path must be the Git worktree root/;
+
+  for (const selected of [nested, alternate]) {
+    assert.equal((await git(['rev-parse', '--show-toplevel'], selected)).stdout, `${await realpath(vaultPath)}\n`);
+    for (const args of [
+      ['connect', 'test/skills', '--path', selected],
+      ['setup', '--repo', 'test/skills', '--path', selected, '--yes'],
+    ]) {
+      await assert.rejects(cli(args, offline), wrongRoot);
+    }
+    assert.equal(await readFile(configPath, 'utf8'), originalConfig);
+
+    await saveConfig({ repo: 'https://github.com/test/skills', repoPath: selected, deviceId }, configPath);
+    const saved = await readFile(configPath, 'utf8');
+    for (const args of [['status'], ['sync', '--no-pull'], ['doctor']]) {
+      await assert.rejects(cli(args, offline), (error) => wrongRoot.test(error.stderr + error.stdout));
+    }
+    await assert.rejects(syncVault({ vaultPath: selected, deviceId, pull: false, pushChanges: false }), wrongRoot);
+    assert.equal(await readFile(configPath, 'utf8'), saved);
+    await writeFile(configPath, originalConfig);
+    assert.deepEqual(await readdir(selected), ['.git']);
+  }
+
+  assert.deepEqual(await Promise.all([vaultPath, remote].map(async (cwd) => (await refs(cwd)).stdout)), originalRefs);
+  assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, originalStatus);
+  assert.equal(await readFile(draft, 'utf8'), 'uncommitted notes\n');
+});
+
+test('connect accepts linked worktrees and independent checkouts inside another repository', async (t) => {
+  const { root, vaultPath, configPath, cli, git } = await fixture(t);
+  const linked = path.join(root, 'linked worktree');
+  await git(['worktree', 'add', '-b', 'linked', linked], vaultPath);
+  const enclosing = path.join(root, 'unrelated repository');
+  await git(['init', '-b', 'main', enclosing]);
+  const empty = path.join(enclosing, 'existing empty directory');
+  await mkdir(empty);
+  for (const selected of [linked, empty, path.join(enclosing, 'independent vault \t\n')]) {
+    await cli(['connect', 'test/skills', '--path', selected], { GIT_ALLOW_PROTOCOL: 'file' });
+    assert.equal((await git(['rev-parse', '--show-toplevel'], selected)).stdout, `${await realpath(selected)}\n`);
+    assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, selected);
+    assert.equal(await readFile(path.join(selected, 'skills', 'demo', 'SKILL.md'), 'utf8'), '# Demo\n');
+  }
+});
 
 test('connect clones the verified GitHub repository into the requested checkout path', async (t) => {
   const { root, vaultPath, configPath, cli, git } = await fixture(t);

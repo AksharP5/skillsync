@@ -12,6 +12,7 @@ import {
   readFile,
   readlink,
   realpath,
+  rename,
   rm,
   symlink,
   unlink,
@@ -19,6 +20,9 @@ import {
 } from 'node:fs/promises';
 import path from 'node:path';
 
+import { cliEnv, cliPath, runCli, writeCliConfig } from '../test-support/cli.js';
+import { seedReadmeVault } from '../test-support/git-vault.js';
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
@@ -28,11 +32,13 @@ import {
   loadDevice,
   loadLocalDevice,
   scanTargets,
+  setGlobalInstructionsProfile,
   setTargetAutoImport,
 } from '../src/core/device.js';
 import { exists, writeJson } from '../src/core/fs.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { generateGroups } from '../src/core/groups.js';
+import { sweepUnusedGlobalInstructionProfiles } from '../src/core/instructions.js';
 import {
   assignPluginProfile,
   loadPluginAssignment,
@@ -45,9 +51,7 @@ import { ensureVault, loadRegistry, rebuildRegistry, setVaultPolicy } from '../s
 const execFileAsync = promisify(execFile);
 
 test('pack installation saves one desired snapshot after validating every member', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, 'vault');
-  await writeConfig(home, vault);
+  const { home, vault } = await configuredVault(t, { checkout: 'vault' });
   for (const name of ['first', 'second']) await makeSkill(path.join(vault, 'skills'), name);
   await rebuildRegistry(vault);
   const packPath = path.join(vault, 'packs', 'example.json');
@@ -70,9 +74,7 @@ test('pack installation saves one desired snapshot after validating every member
 });
 
 test('pack commands can use option-shaped names after the end-of-options marker', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, 'vault');
-  await writeConfig(home, vault);
+  const { home, vault } = await configuredVault(t, { checkout: 'vault' });
   const target = path.join(home, 'target');
   await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: target, autoImport: false });
   const names = ['--help', '-demo', '-t', '--'];
@@ -108,7 +110,7 @@ for (const [requested, declared] of [['Tools', 'tools'], ['café', 'cafe\u0301']
   test(`pack commands reject ${requested} declaring ${declared} and install the requested pack after repair`, async (t) => {
     const home = await tempDir(t);
     const vault = path.join(home, 'vault');
-    await writeConfig(home, vault);
+    await seedConfiguredVault(home, vault);
     const targetPath = path.join(home, 'target');
     const remote = path.join(home, '.skillsync', 'test-remote.git');
     const head = async () => (await git(['rev-parse', 'refs/heads/main'], remote)).stdout;
@@ -153,11 +155,9 @@ for (const [requested, declared] of [['Tools', 'tools'], ['café', 'cafe\u0301']
 }
 
 test('single-skill commands keep literal names separate from options and deletion confirmation', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, 'vault');
+  const { home, vault } = await configuredVault(t, { checkout: 'vault' });
   const target = path.join(home, 'codex');
   const device = { vaultPath: vault, deviceId: 'test-device' };
-  await writeConfig(home, vault);
   await addTarget({ ...device, name: 'codex', targetPath: target, autoImport: false });
   const names = ['--help', '-h', '--global', '--device', '-t', '--yes', '-y', '--'];
   for (const name of names) await makeSkill(path.join(vault, 'skills'), name);
@@ -195,9 +195,7 @@ test('single-skill commands keep literal names separate from options and deletio
 });
 
 test('group generation rejects malformed config before committing or deleting packs', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, 'vault');
-  await writeConfig(home, vault);
+  const { home, vault } = await configuredVault(t, { checkout: 'vault' });
   await makeSkill(path.join(vault, 'skills'), 'demo');
   await rebuildRegistry(vault);
   await writeJson(path.join(vault, 'groups.json'), { packs: { starter: ['demo'] } });
@@ -230,18 +228,6 @@ test('group generation rejects malformed config before committing or deleting pa
   }
 });
 
-function cliEnv(home) {
-  return {
-    ...process.env,
-    HOME: home,
-    XDG_CONFIG_HOME: path.join(home, '.config'),
-  };
-}
-
-function runCli(home, args, options) {
-  return execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], { env: cliEnv(home), ...options });
-}
-
 async function makeSkill(root, name, body = '# Skill\n') {
   const dir = path.join(root, name);
   await mkdir(dir, { recursive: true });
@@ -249,26 +235,16 @@ async function makeSkill(root, name, body = '# Skill\n') {
   return dir;
 }
 
-async function writeConfig(home, vault, deviceId = 'test-device') {
-  const remote = path.join(home, '.skillsync', 'test-remote.git');
-  await mkdir(path.dirname(vault), { recursive: true });
-  await git(['init', '--bare', remote]);
-  await git(['init', vault]);
-  await git(['config', 'user.email', 'test@example.invalid'], vault);
-  await git(['config', 'user.name', 'SkillSync Test'], vault);
-  await writeFile(path.join(vault, 'README.md'), '# Test vault\n');
-  await git(['add', 'README.md'], vault);
-  await git(['commit', '-m', 'initial vault'], vault);
-  await git(['branch', '-M', 'main'], vault);
-  await git(['remote', 'add', 'origin', remote], vault);
-  await git(['push', '-u', 'origin', 'main'], vault);
-  const configDir = path.join(home, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
-    version: 1,
-    repoPath: vault,
-    deviceId,
-  }, null, 2));
+async function configuredVault(t, { checkout = '.skillsync/repo', deviceId = 'test-device' } = {}) {
+  const home = await tempDir(t);
+  const vault = path.join(home, checkout);
+  await seedConfiguredVault(home, vault, deviceId);
+  return { home, vault, deviceId };
+}
+
+async function seedConfiguredVault(home, vault, deviceId = 'test-device') {
+  await seedReadmeVault(vault, path.join(home, '.skillsync', 'test-remote.git'));
+  await writeCliConfig(home, vault, deviceId, 2);
 }
 
 async function setupEnv(home, repoUrl) {
@@ -290,22 +266,7 @@ exit 1
     ...cliEnv(home),
     PATH: `${bin}:${process.env.PATH}`,
     SKILLSYNC_TEST_REPO_VIEW: JSON.stringify({ isPrivate: true, url: repoUrl }),
-    GIT_AUTHOR_NAME: 'SkillSync Test',
-    GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'SkillSync Test',
-    GIT_COMMITTER_EMAIL: 'test@example.invalid',
   };
-}
-
-async function interactivePreload(home, prompts) {
-  await writeFile(path.join(home, 'prompts.mjs'), prompts);
-  await writeFile(path.join(home, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url:new URL('./prompts.mjs',import.meta.url).href,shortCircuit:true};
-  return nextResolve(specifier,context);
-}`);
-  await writeFile(path.join(home, 'preload.mjs'), `import {register} from 'node:module';
-register('./loader.mjs',import.meta.url); process.stdin.isTTY=true;`);
-  return path.join(home, 'preload.mjs');
 }
 
 for (const mode of ['existing', 'owned', 'cancel']) {
@@ -316,7 +277,7 @@ for (const mode of ['existing', 'owned', 'cancel']) {
     await git(['init', '--bare', '-b', 'main', repo]);
     const url = `file://${repo}`;
     const env = await setupEnv(home, url);
-    const preload = await interactivePreload(home, `import assert from 'node:assert/strict';
+    const preload = await writePromptPreload(home, `import assert from 'node:assert/strict';
 const mode = process.env.SKILLSYNC_TEST_SETUP_MODE;
 export async function select({choices}) {
   if (mode === 'cancel') return null;
@@ -328,7 +289,8 @@ export async function select({choices}) {
 export async function input() { return mode === 'existing' ? 'team/shared' : 'my-vault'; }
 export async function checkbox() { return []; }
 `);
-    await execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), 'setup', '--path', checkout], {
+    await runCli(home, ['setup', '--path', checkout], {
+      nodeArgs: ['--import', preload],
       env: { ...env, SKILLSYNC_TEST_SETUP_MODE: mode, SKILLSYNC_TEST_EXPECTED_REPO: mode === 'owned' ? 'owner/my-vault' : 'team/shared' },
     });
     const configFile = path.join(home, '.config', 'skillsync', 'config.json');
@@ -369,17 +331,13 @@ test('connect checks privacy for every supported spelling of the same GitHub rep
 
 for (const interactive of [false, true]) {
   test(`${interactive ? 'interactive menu' : 'status'} stops on invalid config without touching the default vault`, async (t) => {
-    const home = await tempDir(t);
-    const vault = path.join(home, '.skillsync', 'repo');
-    await writeConfig(home, vault);
+    const { home, vault } = await configuredVault(t);
     const configPath = path.join(home, '.config', 'skillsync', 'config.json');
     await writeFile(configPath, '{');
-    const args = interactive
-      ? ['--import', 'data:text/javascript,process.stdin.isTTY=true', path.resolve('src/cli.js')]
-      : [path.resolve('src/cli.js'), 'status'];
+    const nodeArgs = interactive ? ['--import', 'data:text/javascript,process.stdin.isTTY=true'] : [];
 
     await assert.rejects(
-      () => execFileAsync(process.execPath, args, { env: cliEnv(home), timeout: 5000 }),
+      () => runCli(home, interactive ? [] : ['status'], { nodeArgs, timeout: 5000 }),
       (error) => {
         assert.equal(error.code, 1);
         assert.ok(error.stderr.includes(configPath));
@@ -401,8 +359,8 @@ test('setup initializes an empty remote and detects the Grok Bot target', async 
   await git(['init', '--bare', '--initial-branch=main', remote]);
   await mkdir(path.join(home, 'agent-data'));
 
-  await execFileAsync(process.execPath, [
-    path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes',
+  await runCli(home, [
+    'setup', '--repo', 'test/skills', '--path', vault, '--yes',
   ], {
     cwd: path.resolve('.'),
     env: await setupEnv(home, `file://${remote}`),
@@ -427,8 +385,8 @@ test('setup detects OpenCode skills under a custom XDG config directory', async 
   await git(['init', '--bare', remote]);
   await mkdir(skills, { recursive: true });
 
-  await execFileAsync(process.execPath, [
-    path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes',
+  await runCli(home, [
+    'setup', '--repo', 'test/skills', '--path', vault, '--yes',
   ], {
     env: { ...await setupEnv(home, `file://${remote}`), XDG_CONFIG_HOME: configHome },
   });
@@ -449,13 +407,12 @@ for (const command of ['setup', 'connect']) {
     await mkdir(elsewhere);
     await git(['init', '--bare', remote]);
     const env = await setupEnv(home, `file://${remote}`);
-    const cliPath = path.resolve('src/cli.js');
     const args = command === 'setup'
       ? ['setup', '--repo', 'test/skills', '--path', './vault', '--yes']
       : ['connect', 'test/skills', '--path', './vault'];
 
-    await execFileAsync(process.execPath, [cliPath, ...args], { cwd: original, env });
-    const { stdout } = await execFileAsync(process.execPath, [cliPath, 'status'], {
+    await runCli(home, args, { cwd: original, env });
+    const { stdout } = await runCli(home, ['status'], {
       cwd: elsewhere,
       env,
     });
@@ -472,7 +429,7 @@ test('relative target and scan paths stay anchored when syncing and scanning els
   const elsewhere = path.join(home, 'elsewhere', 'commands');
   await mkdir(original, { recursive: true });
   await mkdir(elsewhere, { recursive: true });
-  await writeConfig(home, vault);
+  await seedConfiguredVault(home, vault);
   await makeSkill(path.join(vault, 'skills'), 'example', '# Canonical skill\n');
   await rebuildRegistry(vault);
   const targets = [];
@@ -532,7 +489,7 @@ for (const { name, lists, expected } of [
     const content = '# Local instructions\n';
     await mkdir(original);
     await mkdir(elsewhere);
-    await writeConfig(home, vault);
+    await seedConfiguredVault(home, vault);
     await writeFile(path.join(original, 'AGENTS.md'), content);
     const cli = (args, cwd) => runCli(home, args, { cwd });
 
@@ -567,7 +524,7 @@ for (const mode of ['copy', 'symlink']) {
     const targetPath = path.join(home, 'custom-codex', 'skills');
     const scanPath = path.dirname(targetPath);
     const deviceId = defaultDeviceId();
-    await writeConfig(home, vault, deviceId);
+    await seedConfiguredVault(home, vault, deviceId);
     await git(['remote', 'set-url', 'origin', 'https://github.com/test/skills'], vault);
     await git(['remote', 'set-url', '--push', 'origin', path.join(home, '.skillsync', 'test-remote.git')], vault);
     await mkdir(path.join(home, '.codex'));
@@ -577,8 +534,8 @@ for (const mode of ['copy', 'symlink']) {
     await installSkill({ vaultPath: vault, deviceId, skillName: 'installed-skill', targets: ['codex'] });
     await applyLinks({ vaultPath: vault, deviceId });
 
-    await execFileAsync(process.execPath, [
-      path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes',
+    await runCli(home, [
+      'setup', '--repo', 'test/skills', '--path', vault, '--yes',
     ], {
       cwd: path.resolve('.'),
       env: await setupEnv(home, 'https://github.com/test/skills'),
@@ -600,8 +557,8 @@ test('rerunning stale setup preserves remote additions, edits, and deletions whe
   const other = path.join(home, 'other');
   await git(['init', '--bare', '--initial-branch=main', remote]);
   const env = await setupEnv(home, `file://${remote}`);
-  const args = [path.resolve('src/cli.js'), 'setup', '--repo', 'test/skills', '--path', vault, '--yes'];
-  await execFileAsync(process.execPath, args, { env });
+  const args = ['setup', '--repo', 'test/skills', '--path', vault, '--yes'];
+  await runCli(home, args, { env });
 
   await git(['clone', '--branch', 'main', remote, other]);
   // Keep the GitHub identity check while routing Git transfers to the local fixture.
@@ -639,7 +596,7 @@ exec "$SKILLSYNC_TEST_GIT" "$@"
     assert.notEqual((await git(['rev-parse', 'HEAD'], vault)).stdout.trim(), remoteChange);
     await mkdir(path.join(home, agentDir));
 
-    const { stdout } = await execFileAsync(process.execPath, args, { env: setupEnvironment });
+    const { stdout } = await runCli(home, args, { env: setupEnvironment });
     assert.match(stdout, /SkillSync setup complete/);
     if (content === null) await assert.rejects(readFile(path.join(vault, note)), { code: 'ENOENT' });
     else assert.equal(await readFile(path.join(vault, note), 'utf8'), content);
@@ -655,12 +612,9 @@ exec "$SKILLSYNC_TEST_GIT" "$@"
 
 test('changing a target or scan path baselines existing skills before auto-adopting new ones', async (t) => {
   for (const change of ['target', 'scan']) {
-    const home = await tempDir(t);
-    const vault = path.join(home, '.skillsync', 'repo');
+    const { home, vault, deviceId } = await configuredVault(t);
     const original = path.join(home, 'original');
     const destination = path.join(home, 'destination');
-    const deviceId = 'test-device';
-    await writeConfig(home, vault, deviceId);
     const targetPath = change === 'target' ? original : destination;
     const scanPath = change === 'scan' ? original : undefined;
     await addTarget({ vaultPath: vault, deviceId, name: 'grok', targetPath, scanPath });
@@ -680,10 +634,8 @@ test('changing a target or scan path baselines existing skills before auto-adopt
 
 test('status counts detected folders separately from distinct managed skills', async (t) => {
   for (const detected of [0, 2]) {
-    const home = await tempDir(t);
-    const vault = path.join(home, 'vault');
+    const { home, vault } = await configuredVault(t, { checkout: 'vault' });
     const target = path.join(home, 'target');
-    await writeConfig(home, vault);
     const device = { vaultPath: vault, deviceId: 'test-device' };
     await addTarget({ ...device, name: 'custom', targetPath: target, autoImport: false });
     for (let i = 0; i < detected; i++) await makeSkill(target, `local-${i}`);
@@ -699,18 +651,19 @@ test('status counts detected folders separately from distinct managed skills', a
   }
 });
 
-test('installed command shows concrete paths for managed symlink projections', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
+async function linkedSkillVault(t, skillName, body) {
+  const { home, vault, deviceId } = await configuredVault(t);
   const target = path.join(home, '.codex', 'skills');
-  const deviceId = 'test-device';
-
-  await writeConfig(home, vault, deviceId);
-  await makeSkill(path.join(vault, 'skills'), 'bog-hyperframes', '# Bog\n');
+  await makeSkill(path.join(vault, 'skills'), skillName, body);
   await rebuildRegistry(vault);
   await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath: target, mode: 'symlink' });
-  await installSkill({ vaultPath: vault, deviceId, skillName: 'bog-hyperframes', targets: ['codex'] });
+  await installSkill({ vaultPath: vault, deviceId, skillName, targets: ['codex'] });
   await applyLinks({ vaultPath: vault, deviceId });
+  return { home, vault, target };
+}
+
+test('installed command shows concrete paths for managed symlink projections', async (t) => {
+  const { home, vault, target } = await linkedSkillVault(t, 'bog-hyperframes', '# Bog\n');
 
   const { stdout } = await runCli(home, ['installed']);
 
@@ -719,17 +672,7 @@ test('installed command shows concrete paths for managed symlink projections', a
 });
 
 test('installed command marks missing managed projections', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
-  const target = path.join(home, '.codex', 'skills');
-  const deviceId = 'test-device';
-
-  await writeConfig(home, vault, deviceId);
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath: target, mode: 'symlink' });
-  await installSkill({ vaultPath: vault, deviceId, skillName: 'paper-mcp', targets: ['codex'] });
-  await applyLinks({ vaultPath: vault, deviceId });
+  const { home, target } = await linkedSkillVault(t, 'paper-mcp', '# Paper\n');
   await rm(path.join(target, 'paper-mcp'));
 
   const { stdout } = await runCli(home, ['installed']);
@@ -738,17 +681,20 @@ test('installed command marks missing managed projections', async (t) => {
   assert.match(stdout, /codex: .*paper-mcp \(missing; run skillsync sync\)/);
 });
 
-test('install --device records a pending assignment without touching remote paths', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
-  const localTarget = path.join(home, '.codex', 'skills');
-  const remoteTarget = path.join(home, 'remote-codex-skills');
-
-  await writeConfig(home, vault, 'controller');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
+async function vaultWithTwoDevices(t, skillName, body, {
+  deviceId = 'controller', remoteId = 'remote', remoteFolder = 'remote-codex-skills',
+} = {}) {
+  const { home, vault } = await configuredVault(t, { deviceId });
+  const remoteTarget = path.join(home, remoteFolder);
+  await makeSkill(path.join(vault, 'skills'), skillName, body);
   await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'controller', name: 'codex', targetPath: localTarget });
-  await addTarget({ vaultPath: vault, deviceId: 'remote', name: 'codex', targetPath: remoteTarget });
+  await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath: path.join(home, '.codex', 'skills') });
+  await addTarget({ vaultPath: vault, deviceId: remoteId, name: 'codex', targetPath: remoteTarget });
+  return { home, vault, remoteTarget };
+}
+
+test('install --device records a pending assignment without touching remote paths', async (t) => {
+  const { home, vault, remoteTarget } = await vaultWithTwoDevices(t, 'paper-mcp', '# Paper\n');
 
   const { stdout } = await runCli(home, ['install', 'paper-mcp', '--device', 'remote', '--target', 'codex']);
 
@@ -760,16 +706,7 @@ test('install --device records a pending assignment without touching remote path
 });
 
 test('uninstall --device defers cleanup until the remote device reports the removal', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
-  const localTarget = path.join(home, '.codex', 'skills');
-  const remoteTarget = path.join(home, 'remote-codex-skills');
-
-  await writeConfig(home, vault, 'controller');
-  await makeSkill(path.join(vault, 'skills'), 'temporary-skill', '# Temporary\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'controller', name: 'codex', targetPath: localTarget });
-  await addTarget({ vaultPath: vault, deviceId: 'remote', name: 'codex', targetPath: remoteTarget });
+  const { home, vault } = await vaultWithTwoDevices(t, 'temporary-skill', '# Temporary\n');
   await installSkill({ vaultPath: vault, deviceId: 'remote', skillName: 'temporary-skill', targets: ['codex'] });
   await applyLinks({ vaultPath: vault, deviceId: 'remote' });
   await scanTargets({ vaultPath: vault, deviceId: 'remote' });
@@ -782,9 +719,7 @@ test('uninstall --device defers cleanup until the remote device reports the remo
 });
 
 async function uninstallFixture(t) {
-  const home = await tempDir(t);
-  const vault = path.join(home, 'vault');
-  await writeConfig(home, vault, 'local');
+  const { home, vault } = await configuredVault(t, { checkout: 'vault', deviceId: 'local' });
   await makeSkill(path.join(vault, 'skills'), 'demo');
   await rebuildRegistry(vault);
   for (const deviceId of ['local', 'remote']) {
@@ -871,10 +806,8 @@ for (let mask = 0; mask < 8; mask++) {
 }
 
 test('scan and sync recognize SKILL.md files and links to files while ignoring invalid markers', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, 'vault');
+  const { home } = await configuredVault(t, { checkout: 'vault' });
   const scan = path.join(home, 'discovery');
-  await writeConfig(home, vault);
   await runCli(home, ['target', 'add', 'custom', path.join(home, 'target'), '--scan-path', scan, '--no-auto-adopt']);
   const container = path.join(scan, 'container');
   await makeSkill(container, 'regular');
@@ -900,12 +833,8 @@ test('scan and sync recognize SKILL.md files and links to files while ignoring i
 });
 
 test('scan reports new skills without changing local or vault state', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
+  const { home, vault, deviceId } = await configuredVault(t);
   const target = path.join(home, '.codex', 'skills');
-  const deviceId = 'test-device';
-
-  await writeConfig(home, vault, deviceId);
   await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath: target });
   await scanTargets({ vaultPath: vault, deviceId });
   await setTargetAutoImport({
@@ -941,12 +870,8 @@ test('scan reports new skills without changing local or vault state', async (t) 
 });
 
 test('sync dry-run reports projection changes without applying them', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
+  const { home, vault, deviceId } = await configuredVault(t);
   const target = path.join(home, '.codex', 'skills');
-  const deviceId = 'test-device';
-
-  await writeConfig(home, vault, deviceId);
   await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
   await rebuildRegistry(vault);
   await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath: target });
@@ -959,10 +884,7 @@ test('sync dry-run reports projection changes without applying them', async (t) 
 });
 
 test('check validates the vault without rewriting a stale registry', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
-
-  await writeConfig(home, vault);
+  const { home, vault } = await configuredVault(t);
   const skill = await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# First\n');
   await rebuildRegistry(vault);
   await writeFile(path.join(skill, 'SKILL.md'), '# Second\n');
@@ -982,7 +904,7 @@ for (const localState of ['available', 'absent', 'invalid']) {
     const target = path.join(home, 'agent');
     const deviceId = 'test-device';
     const options = { vaultPath: vault, deviceId };
-    await writeConfig(home, vault, deviceId);
+    await seedConfiguredVault(home, vault, deviceId);
     await makeSkill(path.join(vault, 'skills'), 'wanted');
     await rebuildRegistry(vault);
     await addTarget({ ...options, name: 'agent', targetPath: target, autoImport: false });
@@ -1015,15 +937,9 @@ for (const localState of ['available', 'absent', 'invalid']) {
 }
 
 test('matrix shows cross-device assignments and device auto-adoption can be disabled', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
-  const localTarget = path.join(home, '.codex', 'skills');
-  const remoteTarget = path.join(home, 'remote-codex');
-  await writeConfig(home, vault, 'macbook');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: localTarget });
-  await addTarget({ vaultPath: vault, deviceId: 'linux', name: 'codex', targetPath: remoteTarget });
+  const { home, vault } = await vaultWithTwoDevices(t, 'paper-mcp', '# Paper\n', {
+    deviceId: 'macbook', remoteId: 'linux', remoteFolder: 'remote-codex',
+  });
   await installSkill({ vaultPath: vault, deviceId: 'linux', skillName: 'paper-mcp', targets: ['codex'] });
 
   const matrix = await runCli(home, ['matrix']);
@@ -1040,7 +956,7 @@ test('matrix --edit requires an interactive terminal', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, '.skillsync', 'repo');
   await mkdir(vault, { recursive: true });
-  await writeConfig(home, vault, 'macbook');
+  await seedConfiguredVault(home, vault, 'macbook');
 
   await assert.rejects(
     () => runCli(home, ['matrix', '--edit']),
@@ -1052,10 +968,8 @@ test('matrix --edit requires an interactive terminal', async (t) => {
 });
 
 test('plugins import creates a reusable profile and reports local state', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
+  const { home, vault } = await configuredVault(t, { deviceId: 'macbook' });
   const bin = path.join(home, 'bin');
-  await writeConfig(home, vault, 'macbook');
   await mkdir(bin, { recursive: true });
   await writeFile(path.join(bin, 'codex'), `#!/bin/sh
 if [ "$1" = "plugin" ] && [ "$2" = "list" ]; then
@@ -1091,10 +1005,8 @@ exit 1
 });
 
 test('plugin status identifies unavailable inspections and scopes reported issues to the assigned profile revision', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, 'vault');
+  const { home, vault } = await configuredVault(t, { checkout: 'vault', deviceId: 'local' });
   const bin = path.join(home, 'bin');
-  await writeConfig(home, vault, 'local');
   await mkdir(bin);
   await writeFile(path.join(bin, 'codex'), `#!/bin/sh
 [ -n "$SKILLSYNC_INVENTORY" ] || exit 1
@@ -1144,11 +1056,9 @@ printf '%s\\n' "$SKILLSYNC_INVENTORY"
 });
 
 test('plugins --agent claude manages Claude Code profiles and reports failed installs', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, '.skillsync', 'repo');
+  const { home, vault } = await configuredVault(t, { deviceId: 'macbook' });
   const bin = path.join(home, 'bin');
   const fixtures = path.resolve('test', 'fixtures');
-  await writeConfig(home, vault, 'macbook');
   await mkdir(bin);
   await writeFile(path.join(bin, 'claude'), `#!/bin/sh
 if [ "$1 $2 $3" = "plugin list --json" ]; then cat '${fixtures}/claude-plugin-list.json'; exit 0; fi
@@ -1160,17 +1070,32 @@ exit 0
   await writeFile(path.join(bin, 'codex'), `#!/bin/sh
 printf '%s\\n' '{"installed":[]}'
 `, { mode: 0o755 });
-  const skillsync = (...args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], {
+  const pathEnv = { PATH: [bin, process.env.PATH].join(path.delimiter) };
+  const otherClaude = path.join(home, 'outside-claude-config');
+  await mkdir(path.join(otherClaude, 'plugins'), { recursive: true });
+  await writeJson(path.join(otherClaude, 'plugins', 'known_marketplaces.json'), {
+    hyperframes: { source: { sparsePaths: ['unrelated'] } },
+  });
+  const importArgs = ['plugins', 'import', '--agent', 'claude', '--name', 'shared'];
+  await assert.rejects(runCli(home, [...importArgs, '--plugin', 'hyperframes@hyperframes'], {
+    env: cliEnv(home, { ...pathEnv, CLAUDE_CONFIG_DIR: otherClaude }),
+  }), /Plugins are not enabled user-managed installs on this device: hyperframes@hyperframes/);
+
+  const previousClaude = process.env.CLAUDE_CONFIG_DIR;
+  let importResult;
+  try {
+    process.env.CLAUDE_CONFIG_DIR = otherClaude;
+    importResult = runCli(home, [...importArgs, '--auto-adopt'], { env: cliEnv(home, pathEnv) });
+  } finally {
+    if (previousClaude === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = previousClaude;
+  }
+  const imported = await importResult;
+  const skillsync = (...args) => runCli(home, args, {
     cwd: path.resolve('.'),
-    env: {
-      ...cliEnv(home),
-      CLAUDE_CONFIG_DIR: path.join(home, '.claude'),
-      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
-    },
+    env: cliEnv(home, { ...pathEnv, CLAUDE_CONFIG_DIR: path.join(home, '.claude') }),
   });
   const cli = (...args) => skillsync('plugins', ...args);
-
-  const imported = await cli('import', '--agent', 'claude', '--name', 'shared', '--auto-adopt');
   const shown = await cli('show', '--agent', 'claude', 'shared');
   const claudeStatus = await cli('status', '--agent', 'claude');
   const codexStatus = await cli('status');
@@ -1259,12 +1184,10 @@ for (const scenario of [
   },
 ]) {
   test(`plugins use: ${scenario.name}`, async (t) => {
-    const home = await tempDir(t);
-    const vault = path.join(home, '.skillsync', 'repo');
+    const { home, vault } = await configuredVault(t, { deviceId: 'macbook' });
     const bin = path.join(home, 'bin');
     const callsPath = path.join(home, 'codex-calls');
     const deviceId = scenario.remote ? 'linux' : 'macbook';
-    await writeConfig(home, vault, 'macbook');
     await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath: path.join(home, 'skills') });
     await savePluginProfile({ vaultPath: vault, name: 'shared', plugins: ['gmail@openai-curated'] });
     if (scenario.unavailable) {
@@ -1288,8 +1211,8 @@ printf '%s\\n' 'OAuth test failure SECRET-123' >&2
 exit 1
 `, { mode: 0o755 });
 
-    const { stdout } = await execFileAsync(process.execPath, [
-      path.resolve('src/cli.js'), 'plugins', 'use', 'shared', '--device', deviceId,
+    const { stdout } = await runCli(home, [
+      'plugins', 'use', 'shared', '--device', deviceId,
     ], {
       cwd: path.resolve('.'),
       env: {
@@ -1332,6 +1255,52 @@ exit 1
   });
 }
 
+for (const canonicalExists of [false, true]) {
+  test(`a misplaced shared profile survives check, status and cleanup with canonical profile ${canonicalExists ? 'present' : 'absent'}`, async (t) => {
+    const home = await tempDir(t);
+    const vault = path.join(home, 'vault');
+    await seedConfiguredVault(home, vault);
+    await ensureVault(vault);
+    const canonical = path.join(vault, 'globals', 'AGENTS.md');
+    const namedDirectory = path.join(vault, 'globals', 'agents');
+    const misplaced = path.join(namedDirectory, 'shared.md');
+    await mkdir(namedDirectory, { recursive: true });
+    await writeFile(misplaced, '# Manually written\n');
+    if (canonicalExists) await writeFile(canonical, '# Original shared\n');
+
+    for (const run of [
+      () => runCli(home, ['check']),
+      () => runCli(home, ['instructions', 'status']),
+      () => runCli(home, ['sync', '--no-pull']),
+      () => sweepUnusedGlobalInstructionProfiles(vault),
+    ]) {
+      await assert.rejects(run, (error) => {
+        assert.match(error.message, /globals\/agents\/shared\.md/);
+        assert.match(error.message, /globals\/AGENTS\.md/);
+        return true;
+      });
+      assert.equal(await readFile(misplaced, 'utf8'), '# Manually written\n');
+      if (canonicalExists) assert.equal(await readFile(canonical, 'utf8'), '# Original shared\n');
+      else await assert.rejects(readFile(canonical), { code: 'ENOENT' });
+    }
+
+    const repaired = canonicalExists ? path.join(namedDirectory, 'team.md') : canonical;
+    await rename(misplaced, repaired);
+    await setGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'reader', profile: 'shared' });
+    if (canonicalExists) {
+      await setGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'writer', profile: 'team' });
+    }
+    await runCli(home, ['check']);
+    const { stdout } = await runCli(home, ['instructions', 'status']);
+    assert.match(stdout, /^- shared: .* \[reader\]$/m);
+    if (canonicalExists) {
+      assert.match(stdout, /^- team: .* \[writer\]$/m);
+      assert.equal(await readFile(canonical, 'utf8'), '# Original shared\n');
+    }
+    assert.equal(await readFile(repaired, 'utf8'), '# Manually written\n');
+  });
+}
+
 test('instructions enable adopts the global AGENTS.md and disable leaves a local copy', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, '.skillsync', 'repo');
@@ -1340,7 +1309,7 @@ test('instructions enable adopts the global AGENTS.md and disable leaves a local
   await mkdir(vault, { recursive: true });
   await mkdir(path.dirname(destination), { recursive: true });
   await writeFile(destination, '# Shared instructions\n');
-  await writeConfig(home, vault, 'macbook');
+  await seedConfiguredVault(home, vault, 'macbook');
 
   const enabled = await runCli(home, ['instructions', 'enable', '--from-local']);
   assert.match(enabled.stdout, /Global AGENTS\.md profile enabled: macbook/);
@@ -1376,7 +1345,7 @@ for (const provider of ['codex', 'cursor']) {
       const destination = provider === 'cursor'
         ? path.join(home, '.cursor', 'rules', 'skillsync.mdc')
         : path.join(home, '.codex', 'AGENTS.md');
-      await writeConfig(home, vault);
+      await seedConfiguredVault(home, vault);
       await writeFile(source, '# Shared instructions\n');
       await runCli(home, ['instructions', 'import', '--name', 'shared', '--from', source, '--to', destination]);
       await unlink(destination);
@@ -1422,7 +1391,7 @@ test('Cursor CLI instructions enable from an existing profile and remain stable 
   await mkdir(vault, { recursive: true });
   await mkdir(path.dirname(codex), { recursive: true });
   await writeFile(codex, '# Shared instructions\n');
-  await writeConfig(home, vault, 'macbook');
+  await seedConfiguredVault(home, vault, 'macbook');
   const instructions = (args) => runCli(home, ['instructions', ...args]);
 
   await instructions(['import', '--name', 'macbook', '--from', codex]);
@@ -1479,7 +1448,7 @@ for (const sourceFlag of ['--from', '--path']) test(`explicit OpenCode import wi
       },
     },
   }, null, 2)}\n`);
-  await writeConfig(home, vault, 'macbook');
+  await seedConfiguredVault(home, vault, 'macbook');
 
   const imported = await runCli(home, ['instructions', 'import', '--name', 'macbook', sourceFlag, opencode]);
   assert.match(imported.stdout, /Imported global instructions profile: macbook/);
@@ -1521,12 +1490,14 @@ for (const sourceFlag of ['--from', '--path']) test(`explicit OpenCode import wi
   }
 });
 
-for (const repairConfig of [false, true]) {
-  test(`daemon follows saved vault and device changes${repairConfig ? ' after a configuration error' : ''}`, { timeout: 60000 }, async (t) => {
+for (const [repairConfig, suffix] of [
+  [null, ''], ['json', ' after a configuration error'], ['worktree', ' after a wrong checkout path'],
+]) {
+  test(`daemon follows saved vault and device changes${suffix}`, { timeout: 60000 }, async (t) => {
     const home = await tempDir(t);
     const first = path.join(home, 'first');
     const second = path.join(home, 'second');
-    await writeConfig(home, first);
+    await seedConfiguredVault(home, first);
     await makeSkill(path.join(first, 'skills'), 'demo');
     await rebuildRegistry(first);
     await addTarget({ vaultPath: first, deviceId: 'test-device', name: 'codex', targetPath: path.join(home, 'first-target'), autoImport: false });
@@ -1535,8 +1506,6 @@ for (const repairConfig of [false, true]) {
     await git(['commit', '-m', 'first device'], first);
     await git(['push'], first);
     await git(['clone', '--branch', 'main', path.join(home, '.skillsync', 'test-remote.git'), second]);
-    await git(['config', 'user.email', 'test@example.invalid'], second);
-    await git(['config', 'user.name', 'SkillSync Test'], second);
     const nextTarget = path.join(home, 'second-target');
     await addTarget({ vaultPath: second, deviceId: 'next-device', name: 'codex', targetPath: nextTarget, autoImport: false });
     await installSkill({ vaultPath: second, deviceId: 'next-device', skillName: 'demo', targets: ['codex'] });
@@ -1545,11 +1514,18 @@ for (const repairConfig of [false, true]) {
     await git(['push'], second);
     const configPath = path.join(home, '.config', 'skillsync', 'config.json');
     const nextConfig = { version: 1, repoPath: second, deviceId: 'next-device' };
+    const misplacedVault = path.join(home, 'redirected checkout');
+    if (repairConfig === 'worktree') {
+      await mkdir(misplacedVault);
+      const { stdout: gitDir } = await git(['rev-parse', '--absolute-git-dir'], second);
+      await git(['config', 'core.worktree', second], second);
+      await writeFile(path.join(misplacedVault, '.git'), `gitdir: ${gitDir}`);
+    }
     // Restart from a fully synchronized checkout. The first idle tick must leave both Git heads alone.
     await runCli(home, ['sync']);
     const beforeRestart = (await git(['rev-parse', 'HEAD'], first)).stdout;
     const remote = path.join(home, '.skillsync', 'test-remote.git');
-    const child = spawn(process.execPath, [path.resolve('src/cli.js'), 'daemon', '--interval', '0.2'], {
+    const child = spawn(process.execPath, [cliPath, 'daemon', '--interval', '0.2'], {
       env: cliEnv(home), timeout: 45000, stdio: ['ignore', 'pipe', 'pipe'],
     });
     const closed = once(child, 'close');
@@ -1564,7 +1540,12 @@ for (const repairConfig of [false, true]) {
     try {
       for await (const line of createInterface({ input: output })) {
         lines.push(line);
-        if (phase === 'invalid' && line.includes('Cannot read SkillSync config')) {
+        if (phase === 'invalid' && line.includes('] sync failed:')) {
+          assert.match(line, repairConfig === 'json' ? /Cannot read SkillSync config/ : /Vault path must be the Git worktree root/);
+          if (repairConfig === 'worktree') {
+            assert.equal(await exists(path.join(misplacedVault, 'vault.json')), false);
+            assert.equal((await git(['rev-parse', 'main'], remote)).stdout, beforeRestart);
+          }
           await writeJson(configPath, nextConfig);
           phase = 'changed';
           successes = 0;
@@ -1575,14 +1556,15 @@ for (const repairConfig of [false, true]) {
           assert.equal((await git(['rev-parse', 'HEAD'], first)).stdout, beforeRestart);
           assert.equal((await git(['rev-parse', 'main'], remote)).stdout, beforeRestart);
           assert.equal(await readFile(path.join(home, 'first-target', 'demo', 'SKILL.md'), 'utf8'), '# Skill\n');
-          if (repairConfig) await writeFile(configPath, '{');
+          if (repairConfig === 'json') await writeFile(configPath, '{');
+          else if (repairConfig === 'worktree') await writeJson(configPath, { ...nextConfig, repoPath: misplacedVault });
           else await writeJson(configPath, nextConfig);
           phase = repairConfig ? 'invalid' : 'changed';
           continue;
         }
+        assert.equal(phase, 'changed', 'invalid configuration must prevent successful syncs until repaired');
         successes += 1;
         if (successes < 3) continue;
-        assert.equal(phase, 'changed', 'invalid configuration must prevent successful syncs until repaired');
         assert.equal(await readFile(path.join(nextTarget, 'demo', 'SKILL.md'), 'utf8'), '# Skill\n');
         verified = true;
         break;
@@ -1610,9 +1592,7 @@ for (const scenario of [
   { name: 'every suggested provider is already linked', claude: true, cursor: true, allLinked: true },
 ]) {
   test(`instruction settings suggest another path when ${scenario.name}`, async (t) => {
-    const home = await tempDir(t);
-    const vault = path.join(home, 'vault');
-    await writeConfig(home, vault);
+    const { home, vault } = await configuredVault(t, { checkout: 'vault' });
     await ensureVault(vault);
     const configHome = path.join(home, 'custom config');
     const opencode = path.join(configHome, 'opencode', 'AGENTS.md');
@@ -1639,7 +1619,7 @@ if [ "$2" = 'command -v agent' ]; then [ "$SKILLSYNC_TEST_CURSOR" = true ]; exit
 exec /bin/sh "$@"
 `);
     await chmod(path.join(bin, 'sh'), 0o755);
-    const preload = await interactivePreload(home, `export async function select({message}) {
+    const preload = await writePromptPreload(home, `export async function select({message}) {
   const actions = {'SkillSync':'settings','Settings':'toggle-instructions','Global AGENTS.md profiles':'link'};
   if (!actions[message]) throw Error('Unexpected prompt: ' + message);
   return actions[message];
@@ -1649,9 +1629,8 @@ export async function confirm() { throw Error('Unexpected confirmation'); }
 export async function checkbox() { throw Error('Unexpected checkbox'); }
 `);
 
-    await assert.rejects(() => execFileAsync(process.execPath, [
-      '--import', preload, path.resolve('src/cli.js'),
-    ], {
+    await assert.rejects(() => runCli(home, [], {
+      nodeArgs: ['--import', preload],
       env: { ...cliEnv(home), XDG_CONFIG_HOME: configHome, PATH: `${bin}${path.delimiter}${process.env.PATH}`,
         SKILLSYNC_TEST_CLAUDE: String(scenario.claude), SKILLSYNC_TEST_CURSOR: String(scenario.cursor) },
       timeout: 5000,
@@ -1665,9 +1644,7 @@ export async function checkbox() { throw Error('Unexpected checkbox'); }
 }
 
 test('doctor succeeds exactly when the tools, authentication and vault all pass', async (t) => {
-  const home = await tempDir(t);
-  const vault = path.join(home, 'vault');
-  await writeConfig(home, vault);
+  const { home, vault } = await configuredVault(t, { checkout: 'vault' });
   await ensureVault(vault);
   const shellBin = path.join(home, 'shell-bin');
   const gitBin = path.join(home, 'git-bin');

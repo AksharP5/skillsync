@@ -135,10 +135,11 @@ const DEFAULT_SOURCE_LABELS = {
 export async function generateGroups({ vaultPath, write = true } = {}) {
   const registry = await loadRegistry(vaultPath);
   const skillNames = Object.keys(registry.skills).sort();
+  const available = new Set(skillNames);
   const config = await loadGroupsConfig(vaultPath);
-  const packs = normalizePacks(config.packs ?? DEFAULT_PACKS, skillNames);
+  const packs = normalizePacks(config.packs ?? DEFAULT_PACKS, available);
   const sourceMap = buildSourceMap(config.sources ?? {}, packs, skillNames);
-  const categories = buildCategories({ configuredCategories: config.categories ?? {}, packs, skillNames });
+  const categories = buildCategories({ configuredCategories: config.categories ?? {}, packs, skillNames, available });
   const docs = buildDocs({ skillNames, packs, sourceMap, categories });
 
   if (write) {
@@ -148,7 +149,7 @@ export async function generateGroups({ vaultPath, write = true } = {}) {
   return {
     skillCount: skillNames.length,
     packCount: Object.keys(packs).length,
-    sourceCounts: countBySource(sourceMap),
+    sourceCounts: docs.sourceCounts,
     files: docs.files,
   };
 }
@@ -196,12 +197,15 @@ function isSkillList(value) {
   return Array.isArray(value) && value.every((name) => typeof name === 'string');
 }
 
-function normalizePacks(packConfig, skillNames) {
-  const available = new Set(skillNames);
+function registeredSkillNames(names, available) {
+  return [...new Set(names.filter((name) => available.has(name)))].sort();
+}
+
+function normalizePacks(packConfig, available) {
   const packs = Object.create(null);
   for (const [packName, raw] of Object.entries(packConfig)) {
     const pack = Array.isArray(raw) ? { skills: raw } : raw;
-    const skills = [...new Set(pack.skills.filter((name) => available.has(name)))].sort();
+    const skills = registeredSkillNames(pack.skills, available);
     if (!skills.length) continue;
     packs[packName] = {
       name: packName,
@@ -215,17 +219,17 @@ function normalizePacks(packConfig, skillNames) {
 
 function buildSourceMap(sourceConfig, packs, skillNames) {
   const sources = new Map(skillNames.map((name) => [name, 'unknown']));
-  for (const [source, names] of Object.entries(sourceConfig)) {
-    for (const name of names) {
-      if (sources.has(name)) sources.set(name, normalizeSource(source));
+  // Apply the built-in defaults before the explicit overrides in groups.json.
+  for (const name of packs.hyperframes?.skills || []) {
+    if (name.includes('hyperframes') || name === 'motion-graphics' || name === 'product-launch-video' || name === 'website-to-video') {
+      sources.set(name, 'curated');
     }
   }
 
-  // Safe, non-destructive defaults: skills explicitly created/managed as personal packs
-  // are curated unless the user overrides them in groups.json.
-  for (const name of packs.hyperframes?.skills || []) {
-    if (name.includes('hyperframes') || name === 'motion-graphics' || name === 'product-launch-video' || name === 'website-to-video') {
-      if (sources.get(name) === 'unknown') sources.set(name, 'curated');
+  for (const [source, names] of Object.entries(sourceConfig)) {
+    const normalized = normalizeSource(source);
+    for (const name of names) {
+      if (sources.has(name)) sources.set(name, normalized);
     }
   }
 
@@ -238,10 +242,10 @@ function normalizeSource(source) {
   return ['curated', 'generated', 'bundled', 'third_party', 'unknown'].includes(source) ? source : 'unknown';
 }
 
-function buildCategories({ configuredCategories, packs, skillNames }) {
+function buildCategories({ configuredCategories, packs, skillNames, available }) {
   const categories = Object.create(null);
   for (const [category, names] of Object.entries(configuredCategories)) {
-    categories[category] = [...new Set(names.filter((name) => skillNames.includes(name)))].sort();
+    categories[category] = registeredSkillNames(names, available);
   }
   for (const [packName, pack] of Object.entries(packs)) {
     if (!categories[packName]) categories[packName] = pack.skills;
@@ -290,7 +294,7 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
 
   groups.push('## Sources');
   groups.push('');
-  const sourceBuckets = bucketBySource(skillNames, sourceMap);
+  const sourceBuckets = bucketBySource(sourceMap);
   for (const source of ['curated', 'generated', 'third_party', 'bundled', 'unknown']) {
     const names = sourceBuckets[source] || [];
     if (!names.length) continue;
@@ -318,7 +322,11 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
   groups.push('');
   for (const category of Object.keys(categories).sort()) {
     const names = categories[category];
-    groups.push(`<details><summary>${titleCase(category)} (${names.length})</summary>`);
+    const title = titleCase(category)
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;');
+    groups.push(`<details><summary>${title} (${names.length})</summary>`);
     groups.push('');
     groups.push(skillList(names));
     groups.push('');
@@ -340,6 +348,7 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
       generated_at: now,
     }])),
     files,
+    sourceCounts: Object.fromEntries(Object.entries(sourceBuckets).map(([source, names]) => [source, names.length])),
   };
 }
 
@@ -503,20 +512,13 @@ function packPage(pack, legacy = false) {
   ].join('\n');
 }
 
-function bucketBySource(skillNames, sourceMap) {
+function bucketBySource(sourceMap) {
   const buckets = {};
-  for (const name of skillNames) {
-    const source = sourceMap.get(name) || 'unknown';
+  for (const [name, source] of sourceMap) {
     if (!buckets[source]) buckets[source] = [];
     buckets[source].push(name);
   }
   return buckets;
-}
-
-function countBySource(sourceMap) {
-  const counts = {};
-  for (const source of sourceMap.values()) counts[source] = (counts[source] || 0) + 1;
-  return counts;
 }
 
 function linkText(text) {
@@ -537,5 +539,6 @@ function skillList(names, skillsPrefix = 'skills', legacyLinks = false) {
 function titleCase(value) {
   return String(value)
     .replace(/[-_]+/g, ' ')
-    .replace(/\b\w/g, (char) => char.toUpperCase());
+    .replace(/([\p{Letter}\p{Number}])[\p{Letter}\p{Mark}\p{Number}]*/gu,
+      (word, initial) => initial.toUpperCase() + word.slice(initial.length));
 }
