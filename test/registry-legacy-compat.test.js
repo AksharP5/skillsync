@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -97,7 +98,7 @@ test('repeated identical adds and rebuilds leave a committed 0.14.0 registry cle
   const { root, vaultPath, folder } = await legacyVault(t, EXAMPLE, EXAMPLE_HASH);
   const source = path.join(root, 'example');
   await cp(folder, source, { recursive: true });
-  const git = (...args) => execFileAsync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: vaultPath });
+  const git = (...args) => execFileAsync('git', args, { cwd: vaultPath });
   await git('init', '-q');
   await git('add', '-A');
   await git('commit', '-qm', 'vault');

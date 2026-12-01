@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { chmod, lstat, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { runCli, writeCliConfig } from '../test-support/cli.js';
+import { publishGitVault } from '../test-support/git-vault.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
@@ -18,9 +18,6 @@ import {
 } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
-const cliPath = path.resolve('src/cli.js');
 
 async function makeSkill(directory, body = '# Standalone demo\n') {
   await mkdir(directory, { recursive: true });
@@ -41,12 +38,6 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   const options = { vaultPath, deviceId: 'local' };
   await git(['init', '--bare', remote]);
   await git(['init', '-b', 'main', vaultPath]);
-  for (const [name, value] of [
-    ['user.name', 'SkillSync Test'],
-    ['user.email', 'test@example.invalid'],
-    ['commit.gpgsign', 'false'],
-    ['core.hooksPath', '/dev/null'],
-  ]) await git(['config', name, value], vaultPath);
   await makeSkill(path.join(vaultPath, 'skills', 'demo'), '# Vault demo\n');
   await rebuildRegistry(vaultPath);
   if (scanAlias) {
@@ -62,14 +53,9 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   await installSkill({ ...options, skillName: 'demo', targets: ['codex'] });
   if (pendingConflict) await assert.rejects(applyLinks(options), /Refusing to overwrite unmanaged target path/);
   else await applyLinks(options);
-  await git(['add', '-A'], vaultPath);
-  await git(['commit', '-m', 'seed fixture'], vaultPath);
-  await git(['remote', 'add', 'origin', remote], vaultPath);
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
+  await publishGitVault(vaultPath, remote, 'seed fixture');
 
-  const configDir = path.join(home, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId: 'local' }));
+  await writeCliConfig(home, vaultPath, 'local');
   const confirmationMessage = action === 'update'
     ? `Replace ${selected.length} local detected skill folder${selected.length === 1 ? '' : 's'} with vault-managed links/copies?`
     : 'Uninstall demo from this device?';
@@ -100,9 +86,8 @@ export async function input() { throw Error('Unexpected input'); }
   const preload = path.join(root, 'preload.mjs');
   await writeFile(preload, `import {register} from 'node:module';
 register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
-  const env = { ...process.env, HOME: home, CODEX_HOME: path.join(home, '.codex'), XDG_CONFIG_HOME: path.join(home, '.config') };
-  const cli = (...args) => execFileAsync(process.execPath, [cliPath, ...args], { env, timeout: 15000 });
-  const uninstall = () => execFileAsync(process.execPath, ['--import', preload, cliPath], { env, timeout: 15000 });
+  const cli = (...args) => runCli(home, args, { timeout: 15000 });
+  const uninstall = () => runCli(home, [], { nodeArgs: ['--import', preload], timeout: 15000 });
   return { root, home, vaultPath, scanRoot, scanPath, targetPath, options, cli, uninstall };
 }
 
