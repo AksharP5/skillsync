@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
   applyGlobalInstructions,
@@ -70,18 +71,15 @@ test('failed instruction restoration keeps its backup and still restores other a
   }
   const backupFailure = Object.assign(new Error('Backup filesystem unavailable'), { code: 'EIO' });
   const restoreFailure = Object.assign(new Error('Restore permission denied'), { code: 'EACCES' });
-  const originalRename = fs.rename;
   let retainedBackup;
-  const mock = t.mock.method(fs, 'rename', async (source, destination) => {
+  await scopedMock(t, 'rename', async (originalRename, source, destination) => {
     if (source === destinations[2]) throw backupFailure;
     if (destination === destinations[1] && source.includes('.skillsync-backup-')) {
       retainedBackup = source;
       throw restoreFailure;
     }
     return originalRename(source, destination);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     await assert.rejects(() => importGlobalInstructionsProfile({
       vaultPath: path.join(root, 'vault'),
       deviceId: 'local',
@@ -98,10 +96,7 @@ test('failed instruction restoration keeps its backup and still restores other a
       assert.ok(error.message.includes(destinations[1]));
       return true;
     });
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
   assert.equal(await readFile(destinations[0], 'utf8'), contents[0]);
   assert.equal(await readFile(retainedBackup, 'utf8'), contents[1]);
   await assert.rejects(() => lstat(destinations[1]), { code: 'ENOENT' });
@@ -187,19 +182,11 @@ test('failed automatic Claude configuration restores working standalone instruct
     const operation = () => reconcileGlobalInstructionProviders({
       ...options, claudePath, commandExistsFn: async () => true,
     });
-    const original = fs.rename;
     const localState = path.join(options.vaultPath, '.skillsync-local', 'devices', 'local.json');
-    const mock = t.mock.method(fs, 'rename', async (source, destination) => {
+    await scopedMock(t, 'rename', async (original, source, destination) => {
       if (destination === localState) throw Object.assign(new Error('Injected path-state failure'), { code: 'EIO' });
       return original(source, destination);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(operation, { code: 'EIO' });
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(operation, { code: 'EIO' }));
 
     assert.equal((await lstat(claudePath)).isFile(), true);
     assert.equal(await readFile(claudePath, 'utf8'), content);
