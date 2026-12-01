@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { lstat, mkdtemp, readFile, readdir, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -42,6 +42,163 @@ test('generated packs and their links match the intersection of configured and a
       assert.deepEqual(page.split('\n').filter((line) => line.startsWith('- [')),
         expected.map((name) => `- [${name}](../skills/${name}/SKILL.md)`));
     }
+  }
+});
+
+test('catalog order is independent of locale and breaks equal title ties by pack name', async (t) => {
+  const vaultPath = await createVault(t, {});
+  const entries = [
+    ['second', { title: 'Älg', skills: ['example'] }],
+    ['third', { title: 'Zeta', skills: ['example'] }],
+    ['first', { title: 'Älg', skills: ['example'] }],
+    ['fourth', { title: 'alpha', skills: ['example'] }],
+  ];
+  const categories = [['Zeta', []], ['Ä', []], ['alpha', []], ['A\u0308', []]];
+  async function configure(packs, groups) {
+    await writeJson(path.join(vaultPath, 'groups.json'), {
+      packs: Object.fromEntries(packs),
+      categories: Object.fromEntries(groups),
+    });
+  }
+  await configure(entries, categories);
+  const moduleUrl = new URL('../src/core/groups.js', import.meta.url).href;
+  const generate = [
+    `import { generateGroups } from ${JSON.stringify(moduleUrl)};`,
+    'await generateGroups({ vaultPath: process.argv[1] });',
+  ].join('\n');
+  let previous;
+  for (const [locale, reversed] of [['en_US.UTF-8', false], ['sv_SE.UTF-8', false], ['en_US.UTF-8', true]]) {
+    if (reversed) await configure(entries.toReversed(), categories.toReversed());
+    execFileSync(process.execPath, ['--input-type=module', '--eval', generate, vaultPath], {
+      env: { ...process.env, LANG: locale, LC_ALL: locale },
+    });
+    const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+    assert.deepEqual([...index.matchAll(/^### \[.*\]\(groups\/([^/]+)\.md\)/gm)].map(([, name]) => name),
+      ['third', 'fourth', 'first', 'second'], locale);
+    assert.deepEqual([...index.matchAll(/^<details><summary>(.*) \(\d+\)<\/summary>$/gm)].map(([, title]) => title),
+      ['A\u0308', 'Zeta', 'Alpha', 'First', 'Fourth', 'Second', 'Third', 'Ä'], locale);
+    if (previous !== undefined) assert.equal(index, previous, locale);
+    previous = index;
+  }
+});
+
+test('repeat generation keeps unchanged timestamps and only refreshes changed output', async (t) => {
+  const vaultPath = await createVault(t, { kept: ['example'], changed: ['example'], obsolete: ['example'] });
+  const files = ['README.md', 'GROUPS.md', 'packs/kept.json', 'groups/kept.md', 'packs/changed.json', 'groups/changed.md'];
+  const oldDate = new Date('2000-01-01T00:00:00.000Z');
+  const oldTime = oldDate.toISOString();
+  const read = (name) => readFile(path.join(vaultPath, name), 'utf8');
+  const obsoleteFiles = ['packs/obsolete.json', 'groups/obsolete.md'];
+  const obsolete = await Promise.all(obsoleteFiles.map(read));
+  const before = new Map();
+  for (const name of files) {
+    const file = path.join(vaultPath, name);
+    const bytes = (await read(name)).replace(/\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/, oldTime);
+    await writeFile(file, bytes);
+    await utimes(file, oldDate, oldDate);
+    before.set(name, bytes);
+  }
+
+  await generateGroups({ vaultPath });
+
+  for (const name of files) {
+    assert.equal(await read(name), before.get(name), name);
+    assert.equal((await lstat(path.join(vaultPath, name))).mtimeMs, oldDate.getTime(), name);
+  }
+
+  await writeJson(path.join(vaultPath, 'groups.json'), {
+    packs: { kept: ['example'], changed: { title: 'New title', skills: ['example'] } },
+  });
+  await generateGroups({ vaultPath });
+
+  const index = await read('GROUPS.md');
+  assert.match(index, /### \[New title\]/);
+  assert.doesNotMatch(index, /Obsolete/);
+  assert.ok(!index.includes(oldTime));
+  const changed = JSON.parse(await read('packs/changed.json'));
+  assert.equal(changed.title, 'New title');
+  assert.ok(Date.parse(changed.generated_at) > oldDate.getTime());
+  assert.ok(index.includes(`Last generated: ${changed.generated_at}`));
+  assert.match(await read('groups/changed.md'), /^# New title\n/);
+  for (const name of ['packs/kept.json', 'groups/kept.md']) {
+    assert.equal(await read(name), before.get(name), name);
+    assert.equal((await lstat(path.join(vaultPath, name))).mtimeMs, oldDate.getTime(), name);
+  }
+  for (const [position, name] of obsoleteFiles.entries()) {
+    await assert.rejects(read(name), { code: 'ENOENT' });
+    await writeFile(path.join(vaultPath, name), obsolete[position]);
+  }
+  await utimes(path.join(vaultPath, 'GROUPS.md'), oldDate, oldDate);
+
+  await generateGroups({ vaultPath });
+
+  for (const name of obsoleteFiles) await assert.rejects(read(name), { code: 'ENOENT' });
+  assert.equal((await lstat(path.join(vaultPath, 'GROUPS.md'))).mtimeMs, oldDate.getTime());
+});
+
+test('generation preserves a timestamp from a faster device and repairs damaged outputs', async (t) => {
+  const vaultPath = await createVault(t, { kept: ['example'] });
+  const file = (name) => path.join(vaultPath, name);
+  const manifest = file('packs/kept.json');
+  const index = file('GROUPS.md');
+  const readManifest = async () => JSON.parse(await readFile(manifest, 'utf8'));
+  const fasterDevice = new Date(Date.now() + 5 * 60_000).toISOString();
+  for (const [timestamp, keep] of [['2000-02-30T00:00:00.000Z', false], [fasterDevice, true]]) {
+    await writeFile(index, (await readFile(index, 'utf8')).replace(/^Last generated: .*$/m, `Last generated: ${timestamp}`));
+    await writeJson(manifest, { ...await readManifest(), generated_at: timestamp });
+
+    await generateGroups({ vaultPath });
+
+    const repaired = (await readManifest()).generated_at;
+    assert.equal(repaired === timestamp, keep);
+    assert.equal(new Date(repaired).toISOString(), repaired);
+    const indexText = await readFile(index, 'utf8');
+    assert.equal(indexText.match(/^Last generated: (.*)$/m)?.[1], repaired);
+  }
+
+  const indexText = await readFile(index, 'utf8');
+  const indexBytes = Buffer.from(indexText.replace(/^Last generated: .*$/m, 'Last generated: 2000-01-01T00:00:00.000Z'));
+  await writeFile(index, indexBytes);
+  const page = file('groups/kept.md');
+  const pageBytes = await readFile(page);
+  await unlink(page);
+  await writeFile(manifest, '{invalid JSON');
+  await writeFile(file('README.md'), '# Corrupt\n');
+
+  await generateGroups({ vaultPath });
+
+  assert.deepEqual(await readFile(index), indexBytes);
+  assert.deepEqual(await readFile(page), pageBytes);
+  assert.deepEqual((await readManifest()).skills, ['example']);
+  assert.match(await readFile(file('README.md'), 'utf8'), /^# skills\n/);
+
+  await unlink(page);
+  await mkdir(page);
+  await assert.rejects(generateGroups({ vaultPath }), { code: 'EISDIR' });
+});
+
+test('generation updates an unreadable output and still reports a failed write', {
+  skip: process.platform === 'win32' || !process.getuid || process.getuid() === 0,
+}, async (t) => {
+  const vaultPath = await createVault(t, { kept: ['example'] });
+  const index = path.join(vaultPath, 'GROUPS.md');
+  const original = await readFile(index, 'utf8');
+  await writeFile(index, original.replace('# Skill groups', '# Other groups'));
+  await chmod(index, 0o200);
+  try {
+    await assert.rejects(readFile(index), { code: 'EACCES' });
+    await generateGroups({ vaultPath });
+    assert.equal((await lstat(index)).mode & 0o777, 0o200);
+  } finally {
+    await chmod(index, 0o600);
+  }
+  assert.match(await readFile(index, 'utf8'), /^# Skill groups\n/);
+
+  await chmod(index, 0o000);
+  try {
+    await assert.rejects(generateGroups({ vaultPath }), { code: 'EACCES', path: index });
+  } finally {
+    await chmod(index, 0o600);
   }
 });
 
