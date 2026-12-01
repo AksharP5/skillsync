@@ -6,6 +6,8 @@ import path from 'node:path';
 import {
   assignedTargets,
   isGlobalInstallTarget,
+  nextDesiredGeneration,
+  nonNegativeInteger,
   normalizeGlobalInstalled,
   normalizeInstalled,
   readDeviceState,
@@ -447,13 +449,8 @@ function normalizeDevice(device, deviceId) {
   };
 }
 
-function nonNegativeInteger(value) {
-  const number = Number(value);
-  return Number.isInteger(number) && number >= 0 ? number : 0;
-}
-
 function bumpDesiredGeneration(device) {
-  device.desired_generation = nonNegativeInteger(device.desired_generation) + 1;
+  device.desired_generation = nextDesiredGeneration(device.desired_generation, device.device_id);
 }
 
 function normalizeTargets(targets, { defaultAutoImport = true } = {}) {

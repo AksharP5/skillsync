@@ -47,6 +47,19 @@ export function normalizeGlobalInstalled(device) {
   return [...names].sort();
 }
 
+export function nonNegativeInteger(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 0 ? number : 0;
+}
+
+export function nextDesiredGeneration(generation, deviceId) {
+  const next = nonNegativeInteger(generation) + 1;
+  if (!Number.isSafeInteger(next)) {
+    throw new Error(`Cannot change skill assignments for device ${deviceId}: desired generation ${generation} has no safe successor.`);
+  }
+  return next;
+}
+
 function assertDeviceObject(value, label) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error(`${label} must be an object`);
