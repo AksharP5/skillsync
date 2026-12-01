@@ -1,22 +1,65 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, lstat, mkdir, readFile, readdir, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { writeJson } from '../src/core/fs.js';
 import { generateGroups } from '../src/core/groups.js';
 import { saveRegistry } from '../src/core/registry.js';
 
 async function createVault(t, packs) {
-  const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-groups-test-'));
-  t.after(() => rm(vaultPath, { recursive: true, force: true }));
+  const vaultPath = await tempDir(t, 'skillsync-groups-test-');
   await saveRegistry(vaultPath, { skills: { example: {} } });
   await writeJson(path.join(vaultPath, 'groups.json'), { packs });
   await generateGroups({ vaultPath });
   return vaultPath;
 }
+
+test('source overrides replace HyperFrames defaults and agree with the generated source sections', async (t) => {
+  const vaultPath = await createVault(t, {});
+  await saveRegistry(vaultPath, { skills: { ordinary: {}, 'motion-graphics': {}, hyperframes: {} } });
+  const labels = [
+    ['curated', 'Mine / curated'],
+    ['generated', 'Generated / experimental'],
+    ['third_party', 'Third-party / imported'],
+    ['bundled', 'Bundled / default'],
+    ['unknown', 'Unclassified'],
+  ];
+  for (const [overrides, source] of [
+    [[], 'curated'],
+    [['unknown'], 'unknown'],
+    [['custom-source'], 'unknown'],
+    [['generated', 'unknown'], 'unknown'],
+    [['unknown', 'generated'], 'generated'],
+    [['generated', 'custom-source'], 'unknown'],
+    [['user'], 'curated'],
+    [['mine'], 'curated'],
+    [['personal'], 'curated'],
+    [['third_party'], 'third_party'],
+    [['third-party'], 'third_party'],
+    [['bundled'], 'bundled'],
+  ]) {
+    const packs = { hyperframes: ['hyperframes', 'motion-graphics', 'ordinary'] };
+    const sources = Object.fromEntries(overrides.map((label) => [label, ['hyperframes', 'absent', 'hyperframes']]));
+    await writeJson(path.join(vaultPath, 'groups.json'), { packs, sources });
+    const { sourceCounts } = await generateGroups({ vaultPath });
+    const context = JSON.stringify(overrides);
+    const expected = { curated: ['motion-graphics'], unknown: ['ordinary'] };
+    (expected[source] ??= []).unshift('hyperframes');
+    const summaryOrder = [...new Set([source, 'curated', 'unknown'])];
+    assert.deepEqual(Object.entries(sourceCounts), summaryOrder.map((key) => [key, expected[key].length]), context);
+
+    const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+    const sections = index.split('## Sources\n\n')[1].split('\n\n## Packs')[0];
+    assert.equal(sections, labels.filter(([key]) => expected[key]).map(([key, label]) => [
+      `### ${label} (${expected[key].length})`,
+      '',
+      ...expected[key].map((name) => `- [${name}](skills/${name}/SKILL.md)`),
+    ].join('\n')).join('\n\n'), context);
+  }
+});
 
 for (const [description, names] of [
   ['case', ['Tools', 'tools']],
@@ -113,6 +156,30 @@ test('generated packs and their links match the intersection of configured and a
         expected.map((name) => `- [${name}](../skills/${name}/SKILL.md)`));
     }
   }
+});
+
+test('packs and categories contain only registered names in sorted order', async (t) => {
+  const vaultPath = await createVault(t, {});
+  const names = ['2', '10', 'toString', 'hasOwnProperty', 'missing', '2'];
+  await saveRegistry(vaultPath, {
+    skills: { '2': {}, '10': {}, toString: {}, spare: {} },
+  });
+  await writeJson(path.join(vaultPath, 'groups.json'), {
+    packs: { chosen: names },
+    categories: { picked: names },
+  });
+
+  await generateGroups({ vaultPath });
+
+  const manifest = JSON.parse(await readFile(path.join(vaultPath, 'packs/chosen.json'), 'utf8'));
+  assert.deepEqual(manifest.skills, ['10', '2', 'toString']);
+  const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+  const picked = index.split('<details><summary>Picked (3)</summary>\n\n')[1]?.split('\n\n</details>')[0];
+  assert.equal(picked, [
+    '- [10](skills/10/SKILL.md)',
+    '- [2](skills/2/SKILL.md)',
+    '- [toString](skills/toString/SKILL.md)',
+  ].join('\n'));
 });
 
 test('catalog order is independent of locale and breaks equal title ties by pack name', async (t) => {

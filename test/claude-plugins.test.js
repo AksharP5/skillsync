@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, cp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { seedSharedPluginProfile } from '../test-support/plugin-profile.js';
 import {
   importablePluginSelectors,
@@ -29,12 +29,6 @@ import { applyFilesystemPlan } from '../src/core/transaction.js';
 const listOutput = await readFile(new URL('./fixtures/claude-plugin-list.json', import.meta.url), 'utf8');
 const marketplaceOutput = await readFile(new URL('./fixtures/claude-marketplace-list.json', import.meta.url), 'utf8');
 const DAY = 24 * 60 * 60 * 1000;
-
-async function tempDir(t) {
-  const directory = await mkdtemp(path.join(tmpdir(), 'skillsync-claude-plugins-test-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  return directory;
-}
 
 // A stand-in for the `claude` CLI that keeps its own installs and marketplaces.
 function fakeClaude({ plugins, marketplaces = [], fail = () => null }) {

@@ -2,17 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 for (const deferRecovery of [false, true]) {
   const recovery = deferRecovery ? 'during the next apply' : 'immediately';
   test(`a partial manual rollback recovers ${recovery} and preserves both attempts`, async (t) => {
-    const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-rollback-retry-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-rollback-retry-');
     const vaultPath = path.join(root, 'vault');
     const target = path.join(root, 'target');
     const destinations = ['first', 'second'].map((name) => path.join(target, name));
@@ -61,8 +60,7 @@ for (const deferRecovery of [false, true]) {
 
 for (const damage of ['invalid JSON', 'unknown state', 'unreadable link']) {
   test(`rollback stops at a backup with ${damage} and skips unfinished backups after repair`, async (t) => {
-    const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-latest-backup-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-latest-backup-');
     const vaultPath = path.join(root, 'vault');
     const target = path.join(root, 'target');
     const destination = path.join(target, 'demo');
@@ -105,8 +103,7 @@ for (const damage of ['invalid JSON', 'unknown state', 'unreadable link']) {
 }
 
 test('a failed capture preserves live files and earlier rollback even when its cleanup fails', async (t) => {
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-capture-cleanup-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-capture-cleanup-');
   const target = path.join(root, 'target');
   await fs.mkdir(target);
   const files = ['a', 'b'].map((name) => path.join(target, name));
@@ -149,5 +146,52 @@ test('a failed capture preserves live files and earlier rollback even when its c
     for (const file of files) assert.equal(await fs.readFile(file, 'utf8'), 'edited');
     assert.equal((await rollbackLatestFilesystemBackup(options)).backupId, previous.backupId);
     for (const file of files) assert.equal(await fs.readFile(file, 'utf8'), 'before');
+  }
+});
+
+test('interrupting rollback snapshot capture keeps local edits and releases the space for retry', async (t) => {
+  const root = await tempDir(t, 'skillsync-rollback-capture-');
+  const vaultPath = path.join(root, 'vault');
+  const target = path.join(root, 'target');
+  await fs.mkdir(target);
+  const destinations = ['first', 'second'].map(name => path.join(target, name));
+  const options = { vaultPath, deviceId: 'local', roots: [target] };
+  for (const destination of destinations) await fs.writeFile(destination, 'original');
+  const operations = destinations.map(destination => ({ type: 'remove', destination }));
+  const { backupId } = await applyFilesystemPlan({ ...options, operations });
+  const transactions = path.join(vaultPath, '.skillsync-local', 'transactions');
+  const backup = path.join(transactions, 'backups', 'local', backupId);
+  const before = await fs.readdir(backup);
+  for (const destination of destinations) await fs.writeFile(destination, 'edited ' + path.basename(destination));
+
+  for (const phase of [...destinations, 'manifest']) {
+    const method = phase === 'manifest' ? 'rename' : 'copyFile';
+    const original = fs[method];
+    const failure = Object.assign(new Error('Rollback backup volume full'), { code: 'ENOSPC' });
+    const mock = t.mock.method(fs, method, async (from, to, ...args) => {
+      if (from === phase) {
+        await fs.writeFile(to, 'partial copy');
+        throw failure;
+      }
+      if (phase === 'manifest' && to.startsWith(path.join(backup, 'replaced-')) && path.basename(to) === 'manifest.json') throw failure;
+      return original(from, to, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(rollbackLatestFilesystemBackup(options), error => error === failure);
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    assert.deepEqual(await fs.readdir(backup), before, phase);
+    await assert.rejects(fs.lstat(path.join(transactions, 'in-progress.json')), { code: 'ENOENT' });
+    for (const destination of destinations) {
+      assert.equal(await fs.readFile(destination, 'utf8'), 'edited ' + path.basename(destination));
+    }
+  }
+  const { replacedPath } = await rollbackLatestFilesystemBackup(options);
+  for (const [index, destination] of destinations.entries()) {
+    assert.equal(await fs.readFile(destination, 'utf8'), 'original');
+    assert.equal(await fs.readFile(path.join(replacedPath, 'entries', String(index)), 'utf8'), 'edited ' + path.basename(destination));
   }
 });

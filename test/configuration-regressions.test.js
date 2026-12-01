@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, mkdir, mkdtemp, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, mkdir, readFile, readlink, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, inspectTargets, installSkill, loadDevice, loadLocalDevice, planLinks, sweepUnusedSkills, uninstallSkill } from '../src/core/device.js';
 import { writeJson } from '../src/core/fs.js';
 import { git } from '../src/core/git.js';
@@ -13,14 +13,8 @@ import { importGlobalInstructionsProfile, reconcileGlobalInstructionProviders } 
 import { renderSkillDeviceMatrix, skillAssignmentTargets } from '../src/core/matrix.js';
 import { addSkillToVault, deleteSkillFromVault, saveRegistry } from '../src/core/registry.js';
 
-async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-configuration-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
-
 test('a target cannot use a regular file as its install or scan directory', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'skills');
   const file = path.join(root, 'notes.md');
@@ -33,7 +27,7 @@ test('a target cannot use a regular file as its install or scan directory', asyn
 });
 
 test('a circular local symlink does not block scan or projection planning', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'skills');
   const options = { vaultPath, deviceId: 'local' };
@@ -48,7 +42,7 @@ test('a circular local symlink does not block scan or projection planning', asyn
 });
 
 test('automatic cleanup requires a boolean policy opt-in', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'demo');
   await mkdir(sourcePath);
@@ -66,7 +60,7 @@ test('automatic cleanup requires a boolean policy opt-in', async (t) => {
 test('a failed registry write restores assignments and removes the provisional legacy report', {
   skip: !process.getuid || process.getuid() === 0,
 }, async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'demo');
   await git(['init', vaultPath]);
@@ -97,7 +91,7 @@ test('a failed registry write restores assignments and removes the provisional l
 });
 
 test('the ungrouped category includes configured skills and skills without a category', async (t) => {
-  const vaultPath = await fixture(t);
+  const vaultPath = await tempDir(t);
   const names = ['first', 'second', 'third'];
   await saveRegistry(vaultPath, { skills: Object.fromEntries(names.map((name) => [name, {}])) });
   const select = (bits) => names.filter((_, i) => bits & (1 << i));
@@ -120,7 +114,7 @@ test('the ungrouped category includes configured skills and skills without a cat
 
 for (const enabling of [true, false]) for (const failUndo of [false, true]) {
   test(`failed local state save while ${enabling ? 'adding' : 'removing'} a Claude link, rollback failure=${failUndo}`, async (t) => {
-    const root = await fixture(t);
+    const root = await tempDir(t);
     const vaultPath = path.join(root, 'vault');
     const options = { vaultPath, deviceId: 'local' };
     const sourcePath = path.join(root, 'AGENTS.md');
@@ -198,7 +192,7 @@ test('a long skill and device name fit the matrix table on a narrow terminal', (
 });
 
 test('skill names shared with object methods keep independent assignments', async (t) => {
-  const root = await fixture(t);
+  const root = await tempDir(t);
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
   const sourcePath = path.join(root, 'demo');
   const names = ['toString', 'valueOf', 'hasOwnProperty'];
