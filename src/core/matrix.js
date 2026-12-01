@@ -1,6 +1,8 @@
 import stringWidth from 'fast-string-width';
 
-import { assignedTargets } from './device-assignments.js';
+import { skillAssignmentTargets } from './device-assignments.js';
+
+export { skillAssignmentTargets } from './device-assignments.js';
 
 export function assignedSkillNames(device) {
   return new Set([
@@ -27,16 +29,6 @@ export function skillDeviceMarker(device, skillName) {
   if (state === 'assigned') return '✓';
   if (state === 'detected') return '○';
   return '·';
-}
-
-export function skillAssignmentTargets(device, skillName, globalSkills) {
-  const assignedGlobally = globalSkills
-    ? globalSkills.has(skillName)
-    : device?.global_installed?.includes(skillName);
-  return [
-    ...(assignedGlobally ? ['global'] : []),
-    ...assignedTargets(device, skillName),
-  ].sort();
 }
 
 export function setDraftSkillAssignmentTargets(device, skillName, targets) {
