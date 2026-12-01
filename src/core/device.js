@@ -1135,14 +1135,9 @@ export async function planLinks({
         }
         sourceHash = sourceHashes.get(skillName);
       }
-      if (info.ownedCopy) {
-        const state = await copyState({ destination, marker: info.copyMarker, sourceHash });
-        if (state.drifted && !discardLocalChanges) throw copyDriftError(destination);
-        if (group.mode === 'copy' && !state.drifted
-          && state.localHash === sourceHash && info.copyMarker.source_hash === sourceHash) continue;
-      }
-      if (group.mode === 'symlink' && info.ownedSymlink && info.reachable
-        && info.resolved === await realpathOrResolve(source)) continue;
+      const status = await projectionStatus(info, group.mode, source, destination, sourceHash);
+      if (status === 'drifted' && !discardLocalChanges) throw copyDriftError(destination);
+      if (status === 'ok') continue;
 
       const operation = {
         type: group.mode,
@@ -1271,41 +1266,13 @@ export async function managedProjections({ vaultPath, deviceId = defaultDeviceId
       const source = registered ? path.join(vaultPath, 'skills', skillName) : null;
       const destination = targetConfig ? path.join(expandHome(targetConfig.path), skillName) : null;
       const mode = targetConfig?.mode || 'symlink';
-      let status = 'ok';
+      let status = registered ? 'unknown-target' : 'not-in-vault';
       let resolved = null;
-
-      if (!registered) {
-        status = 'not-in-vault';
-      } else if (!targetConfig) {
-        status = 'unknown-target';
-      } else {
+      if (registered && targetConfig) {
         const info = await projectionInfo(destination, vaultPath);
         resolved = info.resolved;
-        if (!info.exists) {
-          status = 'missing';
-        } else if (mode === 'copy') {
-          if (!info.ownedCopy) {
-            status = 'unmanaged';
-          } else {
-            sourceHash ??= await hashDirectory(source, { includeExecutableBits: true });
-            const state = await copyState({
-              destination,
-              marker: info.copyMarker,
-              sourceHash,
-            });
-            status = state.drifted
-              ? 'drifted'
-              : state.localHash === sourceHash
-                ? 'ok'
-                : 'outdated';
-          }
-        } else if (info.ownedSymlink && info.reachable) {
-          status = info.resolved === await realpathOrResolve(source) ? 'ok' : 'wrong-source';
-        } else if (info.ownedSymlink || info.ownedCopy) {
-          status = 'wrong-source';
-        } else {
-          status = 'unmanaged';
-        }
+        if (info.ownedCopy) sourceHash ??= await hashDirectory(source, { includeExecutableBits: true });
+        status = await projectionStatus(info, mode, source, destination, sourceHash);
       }
 
       projections.push({
@@ -1505,7 +1472,7 @@ async function findLocalSkills(scanPath, vaultPath) {
     const canonical = await realpathOrResolve(current);
     if (ancestors.has(canonical)) return;
 
-    if (await exists(path.join(current, 'SKILL.md'))) {
+    if ((await scanEntryInfo(path.join(current, 'SKILL.md')))?.isFile()) {
       const linked = path.dirname(canonical) === vaultSkills;
       const marker = !linked && (await lstat(current)).isDirectory()
         ? await ownedCopyMarker(current, vaultPath)
@@ -1526,9 +1493,9 @@ async function findLocalSkills(scanPath, vaultPath) {
     const entries = await readdir(current, { withFileTypes: true });
     const childVendor = vendor ?? (current === root ? undefined : vendorOfFolder(current, entries));
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
+      if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'SKILL.md') continue;
       const child = path.join(current, entry.name);
-      if (entry.isDirectory() || await symlinkedDirectory(child, entry)) {
+      if (entry.isDirectory() || (entry.isSymbolicLink() && (await scanEntryInfo(child))?.isDirectory())) {
         await walk(child, childVendor);
       }
     }
@@ -1539,14 +1506,11 @@ async function findLocalSkills(scanPath, vaultPath) {
   return skills.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
 }
 
-async function symlinkedDirectory(child, entry) {
-  if (!entry.isSymbolicLink()) return false;
-  try {
-    return (await stat(child)).isDirectory();
-  } catch (error) {
-    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return false;
+async function scanEntryInfo(filePath) {
+  return stat(filePath).catch((error) => {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
     throw error;
-  }
+  });
 }
 
 function copyDriftError(destination) {
@@ -1619,6 +1583,19 @@ async function symlinkInfo(targetPath, vaultPath) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+async function projectionStatus(info, mode, source, destination, sourceHash) {
+  if (!info.exists) return 'missing';
+  if (info.ownedCopy) {
+    const { drifted, localHash } = await copyState({ destination, marker: info.copyMarker, sourceHash });
+    if (drifted) return 'drifted';
+    if (mode !== 'copy') return 'wrong-mode';
+    return localHash === sourceHash && info.copyMarker.source_hash === sourceHash ? 'ok' : 'outdated';
+  }
+  if (!info.ownedSymlink) return 'unmanaged';
+  if (mode !== 'symlink') return 'wrong-mode';
+  return info.reachable && info.resolved === await realpathOrResolve(source) ? 'ok' : 'wrong-source';
 }
 
 async function projectionInfo(targetPath, vaultPath) {
