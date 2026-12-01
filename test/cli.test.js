@@ -877,6 +877,35 @@ for (let mask = 0; mask < 8; mask++) {
   });
 }
 
+test('scan and sync recognize SKILL.md files and links to files while ignoring invalid markers', async (t) => {
+  const home = await tempDir(t);
+  const vault = path.join(home, 'vault');
+  const scan = path.join(home, 'discovery');
+  await writeConfig(home, vault);
+  await runCli(home, ['target', 'add', 'custom', path.join(home, 'target'), '--scan-path', scan, '--no-auto-adopt']);
+  const container = path.join(scan, 'container');
+  await makeSkill(container, 'regular');
+  const draft = await makeSkill(path.join(container, 'SKILL.md'), 'draft');
+  const marker = path.join(home, 'instructions.md');
+  await writeFile(marker, '---\nname: linked\n---\n# Linked skill\n');
+  for (const [folder, target] of [
+    ['shortcut', marker], ['outdated', 'absent.md'], ['loop', 'SKILL.md'], ['linked-directory', container],
+  ]) {
+    await mkdir(path.join(scan, folder));
+    await symlink(target, path.join(scan, folder, 'SKILL.md'));
+  }
+
+  const { stdout } = await runCli(home, ['scan', '--json']);
+  assert.deepEqual(JSON.parse(stdout).skills.map(({ name, path }) => [name, path]), [
+    ['linked', 'shortcut'], ['regular', 'container/regular'],
+  ]);
+  await runCli(home, ['sync', '--no-pull']);
+  const remote = path.join(home, '.skillsync', 'test-remote.git');
+  const { stdout: report } = await git(['show', 'main:state/test-device.json'], remote);
+  assert.deepEqual(JSON.parse(report).detected.custom.map(({ name }) => name), ['linked', 'regular']);
+  assert.equal(await readFile(path.join(draft, 'SKILL.md'), 'utf8'), '# Skill\n');
+});
+
 test('scan reports new skills without changing local or vault state', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, '.skillsync', 'repo');
