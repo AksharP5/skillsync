@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 
 import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { addTarget, newDevice, saveDevice, setSkillTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
@@ -46,7 +47,9 @@ async function fixture(t, {
   await git(['clone', remote, other]);
 
   await writeCliConfig(root, vaultPath, 'controller');
-  await writeFile(path.join(root, 'prompts.mjs'), prompts ?? `import assert from 'node:assert/strict';
+  // Match canonical matrix writes and Git lock paths that still use the configured vault.
+  const hooks = extraPreload?.({ root, vaultPath, canonicalVaultPath: await realpath(vaultPath) }) ?? '';
+  const preload = await writePromptPreload(root, prompts ?? `import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { setSkillTargets } from ${JSON.stringify(pathToFileURL(path.resolve('src/core/device.js')).href)};
 import { git } from ${JSON.stringify(pathToFileURL(path.resolve('src/core/git.js')).href)};
@@ -82,17 +85,8 @@ export async function confirm({ message }) {
   return true;
 }
 export async function input() { throw Error('Unexpected input'); }
-`);
-  await writeFile(path.join(root, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return { url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true };
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(root, 'preload.mjs');
-  // Match canonical matrix writes and Git lock paths that still use the configured vault.
-  const hooks = extraPreload?.({ root, vaultPath, canonicalVaultPath: await realpath(vaultPath) }) ?? '';
-  await writeFile(preload, `import { register } from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;
-${hooks}`);
+`, { setupStdin: `process.stdin.isTTY = true;
+${hooks}` });
 
   const run = (...args) => runCli(root, args, { env, nodeArgs: ['--import', preload], timeout: 15000 });
   const cli = (...args) => runCli(root, args, { env, timeout: 15000 });

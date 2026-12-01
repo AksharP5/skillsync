@@ -98,6 +98,10 @@ export function globalInstructionsAssignmentPath(vaultPath, deviceId) {
 }
 
 export async function loadDevice(vaultPath, deviceId = defaultDeviceId(), { ensure = true } = {}) {
+  return loadComposedDevice(vaultPath, deviceId, { ensure });
+}
+
+async function loadComposedDevice(vaultPath, deviceId, { ensure, local = false }) {
   if (ensure) await ensureVault(vaultPath);
   const desired = await readDeviceState(devicePath(vaultPath, deviceId));
   const reported = await readDeviceState(deviceStatePath(vaultPath, deviceId));
@@ -112,20 +116,25 @@ export async function loadDevice(vaultPath, deviceId = defaultDeviceId(), { ensu
   const selectedProfile = instructionSelection
     && Object.hasOwn(instructionSelection, 'profile')
     ? normalizeInstructionProfile(instructionSelection.profile)
-    : reportedState.instructions.agents?.applied_profile || null;
-  return normalizeDevice({
+    : reportedState.instructions.applied_profile || null;
+  const privateState = local ? await readLocalPathState(vaultPath, deviceId) : null;
+  if (local && !privateState) {
+    throw new Error(`Local paths for ${deviceId} are not initialized; run SkillSync setup or reconnect this device`);
+  }
+  return {
+    ...newDevice(deviceId),
     ...reportedState,
     desired_generation: desiredState.generation,
+    targets: privateState?.targets ?? reportedState.targets,
     installed: desiredState.installed,
     global_installed: desiredState.global_installed,
-    instructions: {
-      version: reportedState.instructions.version,
-      agents: composeInstructionState(
-        { profile: selectedProfile },
-        reportedState.instructions.agents,
-      ),
-    },
-  }, deviceId);
+    detected: privateState?.detected ?? reportedState.detected,
+    instructions: composeInstructionState({
+      ...reportedState.instructions,
+      ...privateState?.instructions,
+      profile: selectedProfile,
+    }),
+  };
 }
 
 async function localPathStatePath(vaultPath, deviceId) {
@@ -216,34 +225,19 @@ function normalizeLocalPathState(value, deviceId) {
   if (!Array.isArray(instructions.paths) || !Array.isArray(instructions.auto_paths)) {
     throw new Error('Local instruction paths must be arrays');
   }
-  const paths = normalizeInstructionPaths(instructions);
-  const automaticPaths = normalizeAutomaticInstructionPaths(instructions)
-    .filter((targetPath) => paths.includes(targetPath));
-  const detected = normalizeLocalDetected(value.detected);
-  return {
-    version: LOCAL_PATH_STATE_VERSION,
-    device_id: normalizedDeviceId,
-    targets: normalizeLocalTargets(value.targets),
-    // Older baselines omitted duplicate paths, so establish a fresh baseline before adoption.
-    detected: value.version === 1 ? {} : detected,
-    instructions: {
-      paths,
-      auto_paths: automaticPaths,
-    },
-  };
+  return localPathStateRecord(value, normalizeInstructionPaths(instructions), value.version);
 }
 
-function localPathStateFromDevice(device) {
-  return normalizeLocalPathState({
+function localPathStateRecord({ device_id, targets, detected }, { paths = [], auto_paths = [] } = {}, sourceVersion) {
+  const normalizedDetected = normalizeLocalDetected(detected);
+  return {
     version: LOCAL_PATH_STATE_VERSION,
-    device_id: device.device_id,
-    targets: device.targets,
-    detected: device.detected,
-    instructions: {
-      paths: normalizeInstructionPaths(device.instructions.agents),
-      auto_paths: normalizeAutomaticInstructionPaths(device.instructions.agents),
-    },
-  }, device.device_id);
+    device_id,
+    targets: normalizeLocalTargets(targets),
+    // Older baselines omitted duplicate paths, so establish a fresh baseline before adoption.
+    detected: sourceVersion === 1 ? {} : normalizedDetected,
+    instructions: { paths, auto_paths },
+  };
 }
 
 async function readLocalPathState(vaultPath, deviceId) {
@@ -252,9 +246,9 @@ async function readLocalPathState(vaultPath, deviceId) {
   return normalizeLocalPathState(await readJson(statePath), deviceId);
 }
 
-async function writeLocalPathState(vaultPath, device) {
+async function writeLocalPathState(vaultPath, device, instructionPaths) {
   const statePath = await localPathStatePath(vaultPath, device.device_id);
-  const localState = localPathStateFromDevice(device);
+  const localState = localPathStateRecord(device, instructionPaths);
   await writePrivateJson(statePath, localState);
   return localState;
 }
@@ -294,37 +288,12 @@ export async function migrateLegacyLocalPathState({
       deviceId,
       { legacy: Boolean(legacy && !reported) },
     );
-    return writeLocalPathState(vaultPath, {
-      ...newDevice(deviceId),
-      ...normalized,
-      detected: {},
-    });
+    return writeLocalPathState(vaultPath, { ...normalized, detected: {} }, normalized.instructions);
   });
 }
 
 export async function loadLocalDevice(vaultPath, deviceId = defaultDeviceId(), { ensure = true } = {}) {
-  const device = await loadDevice(vaultPath, deviceId, { ensure });
-  const local = await readLocalPathState(vaultPath, deviceId);
-  if (!local) {
-    throw new Error(`Local paths for ${deviceId} are not initialized; run SkillSync setup or reconnect this device`);
-  }
-  const agents = composeInstructionState(
-    { profile: device.instructions.agents?.profile },
-    {
-      paths: local.instructions.paths,
-      auto_paths: local.instructions.auto_paths,
-      applied_profile: device.instructions.agents?.applied_profile,
-    },
-  );
-  return normalizeDevice({
-    ...device,
-    targets: local.targets,
-    detected: local.detected,
-    instructions: {
-      version: device.instructions.version,
-      ...(agents ? { agents } : {}),
-    },
-  }, device.device_id);
+  return loadComposedDevice(vaultPath, deviceId, { ensure, local: true });
 }
 
 export async function saveDevice(vaultPath, device) {
@@ -340,17 +309,16 @@ async function missingDeviceReport(vaultPath, device) {
 
 async function persistDesiredDevice(vaultPath, device) {
   await ensureVault(vaultPath);
-  const normalized = normalizeDevice(device, device.device_id);
-  const reported = await missingDeviceReport(vaultPath, normalized);
+  const { device_id: deviceId } = device;
+  const reported = await missingDeviceReport(vaultPath, device);
   if (reported) {
     await writeDeviceState(vaultPath, [{
-      filePath: deviceStatePath(vaultPath, normalized.device_id),
+      filePath: deviceStatePath(vaultPath, deviceId),
       value: reported,
       write: writeJson,
     }]);
   }
-  await writeJson(devicePath(vaultPath, normalized.device_id), normalizeDesiredState(normalized, normalized.device_id));
-  return normalized;
+  await writeJson(devicePath(vaultPath, deviceId), normalizeDesiredState(device, deviceId));
 }
 
 async function saveLocalReportedDevice(vaultPath, device, options) {
@@ -366,8 +334,8 @@ async function saveLocalReportedDevice(vaultPath, device, options) {
 // Private persistence helpers require the caller to own references throughout rollback.
 async function persistLocalReportedDevice(vaultPath, device, { saveDesired = false } = {}) {
   await ensureVault(vaultPath);
-  const normalized = normalizeDevice(device, device.device_id);
-  const localState = localPathStateFromDevice(normalized);
+  const normalized = normalizeDevice(device);
+  const localState = localPathStateRecord(normalized, normalized.instructions.agents);
   for (const skills of Object.values(localState.detected)) {
     skills.sort((left, right) => compareCodeUnits(left.name, right.name) || compareCodeUnits(left.path, right.path));
   }
@@ -408,7 +376,7 @@ function normalizeReportedState(value, deviceId, { legacy = false } = {}) {
     applied_generation: nonNegativeInteger(value?.applied_generation),
     targets: normalizeTargets(value?.targets, { defaultAutoImport: !legacy }),
     detected: value?.detected && typeof value.detected === 'object' ? value.detected : {},
-    instructions: normalizeReportedInstructions(value?.instructions),
+    instructions: normalizeInstructionFields(value?.instructions, { reported: true }),
   };
 }
 
@@ -424,11 +392,8 @@ function reportedStateFromDevice(device) {
   };
 }
 
-function normalizeDevice(device, deviceId) {
-  const normalizedDeviceId = assertSafePathSegment(
-    deviceId || device?.device_id || defaultDeviceId(),
-    'Device ID',
-  );
+function normalizeDevice(device) {
+  const normalizedDeviceId = assertSafePathSegment(device.device_id || defaultDeviceId(), 'Device ID');
   return {
     version: 1,
     device_id: normalizedDeviceId,
@@ -439,7 +404,7 @@ function normalizeDevice(device, deviceId) {
     installed: normalizeInstalled(device?.installed),
     global_installed: normalizeGlobalInstalled(device),
     detected: device?.detected && typeof device.detected === 'object' ? device.detected : {},
-    instructions: normalizeInstructionState(device?.instructions),
+    instructions: composeInstructionState(normalizeInstructionFields(device?.instructions)),
   };
 }
 
@@ -483,67 +448,48 @@ function normalizeInstructionPaths(agents) {
     : typeof agents?.path === 'string' && agents.path
       ? [agents.path]
       : [];
-  return [...new Set(values.filter((value) => typeof value === 'string' && value))];
+  const paths = new Set(values.filter((value) => typeof value === 'string' && value));
+  const automaticPaths = Array.isArray(agents?.auto_paths) ? agents.auto_paths : [];
+  return {
+    paths: [...paths],
+    auto_paths: [...new Set(automaticPaths.filter((value) => paths.has(value)))],
+  };
 }
 
-function normalizeAutomaticInstructionPaths(agents) {
-  const paths = Array.isArray(agents?.auto_paths) ? agents.auto_paths : [];
-  return [...new Set(paths.filter((value) => typeof value === 'string' && value))];
-}
-
-function normalizeReportedInstructions(instructions) {
+function normalizeInstructionFields(instructions, { reported = false } = {}) {
   const agents = instructions?.agents;
   const version = nonNegativeInteger(instructions?.version);
-  if (!agents || typeof agents !== 'object') {
-    return version ? { version } : {};
-  }
-  const paths = normalizeInstructionPaths(agents);
-  const automaticPaths = normalizeAutomaticInstructionPaths(agents)
-    .filter((value) => paths.includes(value));
-  const appliedProfile = normalizeInstructionProfile(
-    agents.applied_profile ?? (agents.enabled ? 'shared' : null),
-  );
-  if (!paths.length && !appliedProfile) return version ? { version } : {};
+  if (!agents || typeof agents !== 'object') return { version };
+  return {
+    version,
+    profile: reported ? null : normalizeInstructionProfile(agents.profile),
+    ...normalizeInstructionPaths(agents),
+    applied_profile: normalizeInstructionProfile(
+      agents.applied_profile ?? (reported && agents.enabled ? 'shared' : null),
+    ),
+  };
+}
+
+function composeInstructionState({
+  version, profile = null, paths = [], auto_paths: automaticPaths = [],
+  applied_profile: appliedProfile = null,
+}) {
+  if (!profile && !paths.length && !appliedProfile) return version ? { version } : {};
   return {
     version,
     agents: {
+      profile,
       paths,
       ...(automaticPaths.length ? { auto_paths: automaticPaths } : {}),
+      ...(paths[0] ? { path: paths[0] } : {}),
       applied_profile: appliedProfile,
+      enabled: Boolean(profile),
     },
   };
 }
 
-function composeInstructionState(desiredAgents, reportedAgents) {
-  const profile = normalizeInstructionProfile(desiredAgents?.profile);
-  const paths = normalizeInstructionPaths(reportedAgents);
-  const automaticPaths = normalizeAutomaticInstructionPaths(reportedAgents)
-    .filter((value) => paths.includes(value));
-  const appliedProfile = normalizeInstructionProfile(reportedAgents?.applied_profile);
-  if (!profile && !paths.length && !appliedProfile) return undefined;
-  return {
-    profile,
-    paths,
-    ...(automaticPaths.length ? { auto_paths: automaticPaths } : {}),
-    ...(paths[0] ? { path: paths[0] } : {}),
-    applied_profile: appliedProfile,
-    enabled: Boolean(profile),
-  };
-}
-
-function normalizeInstructionState(instructions) {
-  const agents = instructions?.agents;
-  const version = nonNegativeInteger(instructions?.version);
-  if (!agents || typeof agents !== 'object') return version ? { version } : {};
-  const composed = composeInstructionState(agents, agents);
-  return composed ? { version, agents: composed } : version ? { version } : {};
-}
-
-function reportedInstructionsFromDevice(instructions) {
-  const agents = instructions?.agents;
-  const version = nonNegativeInteger(instructions?.version);
-  if (!agents || typeof agents !== 'object') return version ? { version } : {};
-  const appliedProfile = normalizeInstructionProfile(agents.applied_profile);
+function reportedInstructionsFromDevice({ version, agents }) {
+  const appliedProfile = agents?.applied_profile;
   if (!appliedProfile) return version ? { version } : {};
   return {
     version,
@@ -584,13 +530,12 @@ export async function configureGlobalInstructions({
   const autoPaths = automaticPaths || device.instructions.agents?.auto_paths || [];
   device.instructions.agents = {
     ...(device.instructions.agents || {}),
-    paths: [...new Set(paths)],
-    auto_paths: [...new Set(autoPaths)].filter((value) => paths.includes(value)),
+    paths: [...paths],
+    auto_paths: [...autoPaths],
     applied_profile: normalizeInstructionProfile(appliedProfile),
   };
   device.instructions.version = 1;
-  await saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
-  return device;
+  return saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
 }
 
 export async function addTarget({

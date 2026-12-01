@@ -7,6 +7,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { writeCliConfig } from '../test-support/cli.js';
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
@@ -47,7 +48,7 @@ async function fixture(t) {
 }
 
 async function confirmation(root, answer) {
-  await writeFile(path.join(root, 'prompts.mjs'), `import assert from 'node:assert/strict';
+  return writePromptPreload(root, `import assert from 'node:assert/strict';
 export async function input({message}) {
   assert.equal(message, 'Delete demo from the vault and all devices? Type the skill name to confirm:');
   return ${JSON.stringify(answer)};
@@ -56,14 +57,6 @@ export function select() { throw Error('Unexpected select'); }
 export function confirm() { throw Error('Unexpected confirm'); }
 export function checkbox() { throw Error('Unexpected checkbox'); }
 `);
-  await writeFile(path.join(root, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true};
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(root, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
-  return preload;
 }
 
 for (const interactive of [false, true]) {

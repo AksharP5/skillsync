@@ -22,6 +22,7 @@ import path from 'node:path';
 
 import { cliEnv, cliPath, runCli, writeCliConfig } from '../test-support/cli.js';
 import { seedReadmeVault } from '../test-support/git-vault.js';
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
@@ -268,17 +269,6 @@ exit 1
   };
 }
 
-async function interactivePreload(home, prompts) {
-  await writeFile(path.join(home, 'prompts.mjs'), prompts);
-  await writeFile(path.join(home, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url:new URL('./prompts.mjs',import.meta.url).href,shortCircuit:true};
-  return nextResolve(specifier,context);
-}`);
-  await writeFile(path.join(home, 'preload.mjs'), `import {register} from 'node:module';
-register('./loader.mjs',import.meta.url); process.stdin.isTTY=true;`);
-  return path.join(home, 'preload.mjs');
-}
-
 for (const mode of ['existing', 'owned', 'cancel']) {
   test(`interactive setup respects the ${mode} vault choice`, async (t) => {
     const home = await tempDir(t);
@@ -287,7 +277,7 @@ for (const mode of ['existing', 'owned', 'cancel']) {
     await git(['init', '--bare', '-b', 'main', repo]);
     const url = `file://${repo}`;
     const env = await setupEnv(home, url);
-    const preload = await interactivePreload(home, `import assert from 'node:assert/strict';
+    const preload = await writePromptPreload(home, `import assert from 'node:assert/strict';
 const mode = process.env.SKILLSYNC_TEST_SETUP_MODE;
 export async function select({choices}) {
   if (mode === 'cancel') return null;
@@ -1500,8 +1490,10 @@ for (const sourceFlag of ['--from', '--path']) test(`explicit OpenCode import wi
   }
 });
 
-for (const repairConfig of [false, true]) {
-  test(`daemon follows saved vault and device changes${repairConfig ? ' after a configuration error' : ''}`, { timeout: 60000 }, async (t) => {
+for (const [repairConfig, suffix] of [
+  [null, ''], ['json', ' after a configuration error'], ['worktree', ' after a wrong checkout path'],
+]) {
+  test(`daemon follows saved vault and device changes${suffix}`, { timeout: 60000 }, async (t) => {
     const home = await tempDir(t);
     const first = path.join(home, 'first');
     const second = path.join(home, 'second');
@@ -1522,6 +1514,13 @@ for (const repairConfig of [false, true]) {
     await git(['push'], second);
     const configPath = path.join(home, '.config', 'skillsync', 'config.json');
     const nextConfig = { version: 1, repoPath: second, deviceId: 'next-device' };
+    const misplacedVault = path.join(home, 'redirected checkout');
+    if (repairConfig === 'worktree') {
+      await mkdir(misplacedVault);
+      const { stdout: gitDir } = await git(['rev-parse', '--absolute-git-dir'], second);
+      await git(['config', 'core.worktree', second], second);
+      await writeFile(path.join(misplacedVault, '.git'), `gitdir: ${gitDir}`);
+    }
     // Restart from a fully synchronized checkout. The first idle tick must leave both Git heads alone.
     await runCli(home, ['sync']);
     const beforeRestart = (await git(['rev-parse', 'HEAD'], first)).stdout;
@@ -1541,7 +1540,12 @@ for (const repairConfig of [false, true]) {
     try {
       for await (const line of createInterface({ input: output })) {
         lines.push(line);
-        if (phase === 'invalid' && line.includes('Cannot read SkillSync config')) {
+        if (phase === 'invalid' && line.includes('] sync failed:')) {
+          assert.match(line, repairConfig === 'json' ? /Cannot read SkillSync config/ : /Vault path must be the Git worktree root/);
+          if (repairConfig === 'worktree') {
+            assert.equal(await exists(path.join(misplacedVault, 'vault.json')), false);
+            assert.equal((await git(['rev-parse', 'main'], remote)).stdout, beforeRestart);
+          }
           await writeJson(configPath, nextConfig);
           phase = 'changed';
           successes = 0;
@@ -1552,14 +1556,15 @@ for (const repairConfig of [false, true]) {
           assert.equal((await git(['rev-parse', 'HEAD'], first)).stdout, beforeRestart);
           assert.equal((await git(['rev-parse', 'main'], remote)).stdout, beforeRestart);
           assert.equal(await readFile(path.join(home, 'first-target', 'demo', 'SKILL.md'), 'utf8'), '# Skill\n');
-          if (repairConfig) await writeFile(configPath, '{');
+          if (repairConfig === 'json') await writeFile(configPath, '{');
+          else if (repairConfig === 'worktree') await writeJson(configPath, { ...nextConfig, repoPath: misplacedVault });
           else await writeJson(configPath, nextConfig);
           phase = repairConfig ? 'invalid' : 'changed';
           continue;
         }
+        assert.equal(phase, 'changed', 'invalid configuration must prevent successful syncs until repaired');
         successes += 1;
         if (successes < 3) continue;
-        assert.equal(phase, 'changed', 'invalid configuration must prevent successful syncs until repaired');
         assert.equal(await readFile(path.join(nextTarget, 'demo', 'SKILL.md'), 'utf8'), '# Skill\n');
         verified = true;
         break;
@@ -1614,7 +1619,7 @@ if [ "$2" = 'command -v agent' ]; then [ "$SKILLSYNC_TEST_CURSOR" = true ]; exit
 exec /bin/sh "$@"
 `);
     await chmod(path.join(bin, 'sh'), 0o755);
-    const preload = await interactivePreload(home, `export async function select({message}) {
+    const preload = await writePromptPreload(home, `export async function select({message}) {
   const actions = {'SkillSync':'settings','Settings':'toggle-instructions','Global AGENTS.md profiles':'link'};
   if (!actions[message]) throw Error('Unexpected prompt: ' + message);
   return actions[message];

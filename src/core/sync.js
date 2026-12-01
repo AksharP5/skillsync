@@ -13,6 +13,7 @@ import {
 import { checkVault, checkVaultForPush } from './check.js';
 import { assertSafePathSegment, pathInfo, readJson, writePrivateJson } from './fs.js';
 import {
+  assertGitWorktreeRoot,
   assertNoGitConflicts,
   commitAllIfChanged,
   git,
@@ -193,6 +194,7 @@ function mergePluginResults(previous, next) {
  */
 export function syncVault({ updatePlugins: runPluginUpdates = false, ...options } = {}) {
   return withGitPrivatePathCache(async () => {
+    if (await isGitRepo(options.vaultPath)) await assertGitWorktreeRoot(options.vaultPath);
     const syncRoot = await gitPrivatePath(options.vaultPath, 'sync');
     const result = syncRoot
       ? await withDirectoryLease(syncRoot, { label: 'sync' }, () => sync(options))

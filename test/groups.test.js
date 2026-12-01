@@ -17,6 +17,50 @@ async function createVault(t, packs) {
   return vaultPath;
 }
 
+test('source overrides replace HyperFrames defaults and agree with the generated source sections', async (t) => {
+  const vaultPath = await createVault(t, {});
+  await saveRegistry(vaultPath, { skills: { ordinary: {}, 'motion-graphics': {}, hyperframes: {} } });
+  const labels = [
+    ['curated', 'Mine / curated'],
+    ['generated', 'Generated / experimental'],
+    ['third_party', 'Third-party / imported'],
+    ['bundled', 'Bundled / default'],
+    ['unknown', 'Unclassified'],
+  ];
+  for (const [overrides, source] of [
+    [[], 'curated'],
+    [['unknown'], 'unknown'],
+    [['custom-source'], 'unknown'],
+    [['generated', 'unknown'], 'unknown'],
+    [['unknown', 'generated'], 'generated'],
+    [['generated', 'custom-source'], 'unknown'],
+    [['user'], 'curated'],
+    [['mine'], 'curated'],
+    [['personal'], 'curated'],
+    [['third_party'], 'third_party'],
+    [['third-party'], 'third_party'],
+    [['bundled'], 'bundled'],
+  ]) {
+    const packs = { hyperframes: ['hyperframes', 'motion-graphics', 'ordinary'] };
+    const sources = Object.fromEntries(overrides.map((label) => [label, ['hyperframes', 'absent', 'hyperframes']]));
+    await writeJson(path.join(vaultPath, 'groups.json'), { packs, sources });
+    const { sourceCounts } = await generateGroups({ vaultPath });
+    const context = JSON.stringify(overrides);
+    const expected = { curated: ['motion-graphics'], unknown: ['ordinary'] };
+    (expected[source] ??= []).unshift('hyperframes');
+    const summaryOrder = [...new Set([source, 'curated', 'unknown'])];
+    assert.deepEqual(Object.entries(sourceCounts), summaryOrder.map((key) => [key, expected[key].length]), context);
+
+    const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+    const sections = index.split('## Sources\n\n')[1].split('\n\n## Packs')[0];
+    assert.equal(sections, labels.filter(([key]) => expected[key]).map(([key, label]) => [
+      `### ${label} (${expected[key].length})`,
+      '',
+      ...expected[key].map((name) => `- [${name}](skills/${name}/SKILL.md)`),
+    ].join('\n')).join('\n\n'), context);
+  }
+});
+
 for (const [description, names] of [
   ['case', ['Tools', 'tools']],
   ['normalization', ['résumé', 're\u0301sume\u0301']],
@@ -112,6 +156,30 @@ test('generated packs and their links match the intersection of configured and a
         expected.map((name) => `- [${name}](../skills/${name}/SKILL.md)`));
     }
   }
+});
+
+test('packs and categories contain only registered names in sorted order', async (t) => {
+  const vaultPath = await createVault(t, {});
+  const names = ['2', '10', 'toString', 'hasOwnProperty', 'missing', '2'];
+  await saveRegistry(vaultPath, {
+    skills: { '2': {}, '10': {}, toString: {}, spare: {} },
+  });
+  await writeJson(path.join(vaultPath, 'groups.json'), {
+    packs: { chosen: names },
+    categories: { picked: names },
+  });
+
+  await generateGroups({ vaultPath });
+
+  const manifest = JSON.parse(await readFile(path.join(vaultPath, 'packs/chosen.json'), 'utf8'));
+  assert.deepEqual(manifest.skills, ['10', '2', 'toString']);
+  const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+  const picked = index.split('<details><summary>Picked (3)</summary>\n\n')[1]?.split('\n\n</details>')[0];
+  assert.equal(picked, [
+    '- [10](skills/10/SKILL.md)',
+    '- [2](skills/2/SKILL.md)',
+    '- [toString](skills/toString/SKILL.md)',
+  ].join('\n'));
 });
 
 test('catalog order is independent of locale and breaks equal title ties by pack name', async (t) => {
@@ -372,6 +440,42 @@ test('obsolete pack cleanup preserves unmanaged files and edited group pages', a
   assert.equal(await readFile(path.join(vaultPath, 'groups', 'manual.md'), 'utf8'), '# Manual pack\n');
 });
 
+test('obsolete pack cleanup compares original page bytes across repeated generation', async (t) => {
+  const cases = [
+    ['edited-single-byte', 'Edited \ufffd title', Buffer.from([0xff])],
+    ['edited-truncated-sequence', 'Edited \ufffd title', Buffer.from([0xe2, 0x82])],
+    ['generated-unicode', 'Generated \ufffd title'],
+    ['generated-surrogate', 'Generated \ud800 title'],
+  ];
+  const packs = Object.fromEntries(cases.map(([name, title]) => [name, { title, skills: ['example'] }]));
+  const vaultPath = await createVault(t, packs);
+  const groups = path.join(vaultPath, 'groups');
+  const replacement = Buffer.from('\ufffd');
+  const edited = new Map();
+  for (const [name, , invalidBytes] of cases) {
+    if (!invalidBytes) continue;
+    const file = `${name}.md`;
+    const before = await readFile(path.join(groups, file));
+    const offset = before.indexOf(replacement);
+    assert.ok(offset >= 0, name);
+    const after = Buffer.concat([before.subarray(0, offset), invalidBytes, before.subarray(offset + replacement.length)]);
+    assert.notDeepEqual(after, before);
+    assert.equal(after.toString('utf8'), before.toString('utf8'));
+    await writeFile(path.join(groups, file), after);
+    edited.set(file, after);
+  }
+
+  for (const nextPacks of [{ renamed: ['example'] }, {}]) {
+    await writeJson(path.join(vaultPath, 'groups.json'), { packs: nextPacks });
+    await generateGroups({ vaultPath });
+
+    const names = Object.keys(nextPacks);
+    assert.deepEqual(await readdir(path.join(vaultPath, 'packs')), names.map((name) => `${name}.json`));
+    assert.deepEqual((await readdir(groups)).sort(), [...edited.keys(), ...names.map((name) => `${name}.md`)].sort());
+    for (const [file, bytes] of edited) assert.deepEqual(await readFile(path.join(groups, file)), bytes);
+  }
+});
+
 test('obsolete pack cleanup handles missing pages and preserves symbolic links', async (t) => {
   const vaultPath = await createVault(t, {
     missing: ['example'],
@@ -399,6 +503,35 @@ test('obsolete pack cleanup handles missing pages and preserves symbolic links',
   assert.equal((await lstat(manifestPath)).isSymbolicLink(), true);
   assert.equal(await readFile(pagePath, 'utf8'), page);
   assert.equal(await readFile(manifestPath, 'utf8'), manifest);
+});
+
+test('category headings capitalize Unicode words and preserve literal markup', async (t) => {
+  const vaultPath = await createVault(t, {});
+  await saveRegistry(vaultPath, { skills: { example: {}, second: {} } });
+  const cases = [
+    ['Plain-Cut', ['example'], 'Plain Cut (1)'],
+    ['Video <Draft> & QA', ['example', 'second'], 'Video &lt;Draft&gt; &amp; QA (2)'],
+    ['already &#60; encoded', ['second'], 'Already &amp;#60; Encoded (1)'],
+    ['</summary> > Cut', [], '&lt;/Summary&gt; &gt; Cut (0)'],
+    ['"interview" & Q&A', ['example'], '"Interview" &amp; Q&amp;A (1)'],
+    ['älg', ['example'], 'Älg (1)'],
+    ['e\u0301lan_API-v2 <draft>', ['second'], 'E\u0301lan API V2 &lt;Draft&gt; (1)'],
+    ['3d NASA/Q&A', ['second'], '3d NASA/Q&amp;A (1)'],
+    ['ßeta', [], 'SSeta (0)'],
+    ['\u{10428}word', [], '\u{10400}word (0)'],
+    ['\u0301elan', [], '\u0301Elan (0)'],
+  ];
+  const categories = Object.fromEntries(cases.map(([name, names]) => [name, names]));
+  await writeJson(path.join(vaultPath, 'groups.json'), { packs: { älg: ['example'] }, categories });
+  await generateGroups({ vaultPath });
+
+  const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+  const headings = [...index.matchAll(/^<details><summary>(.*)<\/summary>$/gm)].map(([, title]) => title);
+  assert.deepEqual(headings.sort(), cases.map(([, , title]) => title).sort());
+  assert.match(index, /^### \[Älg\]\(groups\/%C3%A4lg\.md\) \(1\)$/m);
+  assert.match(await readFile(path.join(vaultPath, 'groups', 'älg.md'), 'utf8'), /^# Älg\n/);
+  const manifest = JSON.parse(await readFile(path.join(vaultPath, 'packs', 'älg.json'), 'utf8'));
+  assert.equal(manifest.title, 'Älg');
 });
 
 test('group links resolve to the original pack and skill filenames', async (t) => {

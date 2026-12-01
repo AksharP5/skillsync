@@ -77,6 +77,8 @@ SkillSync stores local configuration in `~/.config/skillsync/config.json`. Read 
 
 Relative vault paths passed to `setup --path` or `connect --path`, target paths, and `--scan-path` values are saved as absolute paths based on the directory where you configure them. Later commands and the background service keep using those locations. To anchor a relative path saved by an older version, rerun its setup, connect, or target-add command from the original directory.
 
+Choose the root of the vault's Git checkout for `--path`. You can use a linked worktree or clone a new vault inside an unrelated Git repository. A SkillSync vault cannot itself contain another checkout. If an existing vault path resolves to a different Git worktree, SkillSync reports that root and stops before writing vault data.
+
 ## Interactive UI
 
 Run SkillSync without a command:
@@ -290,9 +292,9 @@ With auto-adoption on, a plugin you install with `claude plugin install` or `/pl
 
 Claude Code keeps managing plugin files and versions; SkillSync never copies them into the vault. A Claude profile records where each third-party marketplace comes from, such as `hyperframes` from `heygen-com/hyperframes`. A device without that marketplace adds it with `claude plugin marketplace add` before installing. Anthropic's built-in directory needs no entry.
 
-A plugin installed on a device from a marketplace that was added there from a local folder or file is left alone, even if another device has a plugin with the same name. If such a local marketplace has the name of a marketplace in the profile, its plugins are not installed from it, and status shows the conflict.
+A marketplace backed by a local folder, file, sparse checkout, or custom manifest stays on its device. SkillSync skips installs and updates from those sources, even when another device has a plugin with the same name. Status shows the conflict when a desired plugin could not be installed. If marketplace checkout metadata is unreadable or invalid, SkillSync reports an inspection failure and retries on the next sync.
 
-Claude Code auto-updates its official marketplaces, but third-party marketplaces stay off unless you turn auto-update on in `/plugin`. SkillSync never edits Claude Code's settings. Instead, at most once a day, each device with a Claude profile runs `claude plugin marketplace update` for the profile's third-party marketplaces and `claude plugin update` for the profile's installed plugins. The service and `skillsync sync` run this after skill sync finishes, so it never holds up the sync that started it or blocks another sync, and a run stops after 10 minutes. A sync whose push fails skips the daily update until a sync succeeds. If an update fails, `skillsync plugins status` shows the error until the next daily attempt. If you prefer Claude Code's own auto-update, turn it on for a marketplace from the Marketplaces tab in `/plugin`; the daily update does no harm either way. Restart Claude Code to load updated plugins.
+Claude Code auto-updates its official marketplaces, but third-party marketplaces stay off unless you turn auto-update on in `/plugin`. SkillSync never edits Claude Code's settings. At most once a day, each device with a Claude profile runs `claude plugin marketplace update` for marketplaces with the same source as the profile. It runs `claude plugin update` for installed user-scope plugins in the profile, skipping local-only plugins and plugins whose marketplace source differs from the profile. The service and `skillsync sync` run this after skill sync finishes, so it never holds up the sync that started it or blocks another sync, and a run stops after 10 minutes. A sync whose push fails skips the daily update until a sync succeeds. If an update fails, `skillsync plugins status` shows the error until the next daily attempt. If you prefer Claude Code's own auto-update, turn it on for a marketplace from the Marketplaces tab in `/plugin`; the daily update does no harm either way. Restart Claude Code to load updated plugins.
 
 ### Failures and removals
 
