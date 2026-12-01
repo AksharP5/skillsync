@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { addTarget, applyLinks, installSkill, managedProjections, planLinks } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 async function createCopies(t) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-multiple-copies-'));
@@ -28,6 +29,17 @@ async function createCopies(t) {
   await installSkill({ ...options, skillName: 'example', targets: ['target-0', 'target-1'] });
   await applyLinks(options);
   return { ...options, options, source, copies: targets.map(target => path.join(target, 'example')) };
+}
+
+async function readSharedSourceAtMostOnce(t, source, operation) {
+  let reads = 0;
+  const asset = path.join(source, 'notes.local');
+  const result = await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+    if (file === asset) reads++;
+    return readFile(file, ...args);
+  }, operation);
+  assert.ok(reads <= 1, `Read the shared notes.local source asset ${reads} times`);
+  return result;
 }
 
 test('installed diagnostics predict sync for owned projections with the wrong mode or incomplete marker', async (t) => {
@@ -82,7 +94,8 @@ test('multiple copy targets observe ignored content and permission changes on ea
       assert.equal(await readFile(path.join(copy, 'notes.local'), 'utf8'), contents);
       if (process.platform !== 'win32') assert.equal((await stat(path.join(copy, 'run.sh'))).mode & 0o777, mode);
     }
-    assert.deepEqual((await applyLinks(options)).operations, []);
+    const idle = await readSharedSourceAtMostOnce(t, source, () => applyLinks(options));
+    assert.deepEqual(idle.operations, []);
   }
   assert.equal(await readFile(path.join(vaultPath, 'registry.json'), 'utf8'), registry);
 });
@@ -100,7 +113,8 @@ test('local drift in a later copy target blocks all replacements', async t => {
 
 test('installed-copy diagnostics refresh source content and permissions while checking each copy for drift', async t => {
   const { options, source, copies } = await createCopies(t);
-  assert.deepEqual((await managedProjections(options)).map(copy => copy.status), ['ok', 'ok']);
+  const installed = await readSharedSourceAtMostOnce(t, source, () => managedProjections(options));
+  assert.deepEqual(installed.map(copy => copy.status), ['ok', 'ok']);
 
   await writeFile(path.join(source, 'notes.local'), 'Updated local asset\n');
   assert.deepEqual((await managedProjections(options)).map(copy => copy.status), ['outdated', 'outdated']);
@@ -115,11 +129,27 @@ test('installed-copy diagnostics refresh source content and permissions while ch
   assert.deepEqual((await managedProjections(options)).map(copy => copy.status), ['ok', 'ok']);
 });
 
-test('symlinks to directories or missing paths in a copy are reported as local changes', async t => {
+test('only copies with added links drift and explicit discard repairs precisely those copies', async t => {
   const { options, copies } = await createCopies(t);
-  await symlink(path.dirname(copies[0]), path.join(copies[0], 'linked-dir'));
-  await symlink(path.join(copies[0], 'missing'), path.join(copies[1], 'dangling'));
-  await assert.rejects(applyLinks(options), /Managed copy has local changes/);
-  assert.equal((await applyLinks({ ...options, discardLocalChanges: true })).operations.length, 2);
-  assert.deepEqual((await applyLinks(options)).operations, []);
+  const kinds = ['clean', 'directory', 'missing'];
+  for (const first of kinds) {
+    for (const second of kinds) {
+      const links = [];
+      for (const [i, kind] of [first, second].entries()) {
+        if (kind === 'clean') continue;
+        const file = path.join(copies[i], 'local-link');
+        const target = kind === 'directory' ? '..' : 'missing';
+        await symlink(target, file);
+        links.push([file, target]);
+      }
+      assert.deepEqual((await managedProjections(options)).map((copy) => copy.status),
+        [first, second].map((kind) => kind === 'clean' ? 'ok' : 'drifted'));
+      if (links.length) {
+        await assert.rejects(applyLinks(options), /Managed copy has local changes/);
+        for (const [file, target] of links) assert.equal(await readlink(file), target);
+      }
+      assert.equal((await applyLinks({ ...options, discardLocalChanges: true })).operations.length, links.length);
+      assert.deepEqual((await applyLinks(options)).operations, []);
+    }
+  }
 });
