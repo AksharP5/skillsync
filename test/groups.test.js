@@ -114,6 +114,30 @@ test('generated packs and their links match the intersection of configured and a
   }
 });
 
+test('packs and categories contain only registered names in sorted order', async (t) => {
+  const vaultPath = await createVault(t, {});
+  const names = ['2', '10', 'toString', 'hasOwnProperty', 'missing', '2'];
+  await saveRegistry(vaultPath, {
+    skills: { '2': {}, '10': {}, toString: {}, spare: {} },
+  });
+  await writeJson(path.join(vaultPath, 'groups.json'), {
+    packs: { chosen: names },
+    categories: { picked: names },
+  });
+
+  await generateGroups({ vaultPath });
+
+  const manifest = JSON.parse(await readFile(path.join(vaultPath, 'packs/chosen.json'), 'utf8'));
+  assert.deepEqual(manifest.skills, ['10', '2', 'toString']);
+  const index = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+  const picked = index.split('<details><summary>Picked (3)</summary>\n\n')[1]?.split('\n\n</details>')[0];
+  assert.equal(picked, [
+    '- [10](skills/10/SKILL.md)',
+    '- [2](skills/2/SKILL.md)',
+    '- [toString](skills/toString/SKILL.md)',
+  ].join('\n'));
+});
+
 test('catalog order is independent of locale and breaks equal title ties by pack name', async (t) => {
   const vaultPath = await createVault(t, {});
   const entries = [
