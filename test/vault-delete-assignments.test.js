@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { loadDevice } from '../src/core/device.js';
+import { loadDevice, loadLocalDevice, migrateLegacyLocalPathState, uninstallSkill } from '../src/core/device.js';
 import { deleteSkillFromVault, ensureVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 
 for (const targetAssigned of [false, true]) {
@@ -90,5 +90,53 @@ for (const targetAssigned of [false, true]) {
     assert.equal(await readFile(untouchedPath, 'utf8'), untouched);
     assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills), ['retained']);
     assert.equal(await readFile(path.join(vaultPath, 'skills', 'retained', 'SKILL.md'), 'utf8'), '# retained\n');
+  });
+}
+
+for (const method of ['uninstall', 'delete']) {
+  test(`${method} preserves merged device paths until private migration`, async (t) => {
+    const vaultPath = await mkdtemp(path.join(tmpdir(), 'skillsync-vault-delete-'));
+    t.after(() => rm(vaultPath, { recursive: true, force: true }));
+    await ensureVault(vaultPath);
+    const deviceId = 'Workstation + spare';
+    const skillName = 'example';
+    const skill = path.join(vaultPath, 'skills', skillName);
+    await mkdir(skill);
+    await writeFile(path.join(skill, 'SKILL.md'), '# Example\n');
+    await rebuildRegistry(vaultPath);
+    const desiredPath = path.join(vaultPath, 'devices', `${deviceId}.json`);
+    const targetPath = path.join(vaultPath, 'install');
+    const scanPath = path.join(vaultPath, 'scan');
+    const instructionsPath = path.join(vaultPath, 'config', 'AGENTS.md');
+    await writeFile(desiredPath, JSON.stringify({
+      device_id: 'Earlier workstation',
+      desired_generation: 7,
+      applied_generation: 6,
+      installed: { example: ['codex', '@global'], retained: ['codex', 'global'] },
+      targets: { codex: { path: targetPath, scan_path: scanPath, mode: 'copy' } },
+      instructions: { version: 1, agents: { path: instructionsPath, auto_paths: [instructionsPath], enabled: true } },
+    }));
+
+    const before = await loadDevice(vaultPath, deviceId);
+    const options = { vaultPath, deviceId, skillName };
+    if (method === 'uninstall') await uninstallSkill(options);
+    else assert.equal(await deleteSkillFromVault(options), true);
+    assert.equal(Object.hasOwn((await loadRegistry(vaultPath)).skills, skillName), method === 'uninstall');
+
+    assert.deepEqual(JSON.parse(await readFile(desiredPath, 'utf8')), {
+      version: 1, device_id: deviceId, generation: 8,
+      installed: { retained: ['codex'] }, global_installed: ['retained'],
+    });
+    const reported = await loadDevice(vaultPath, deviceId);
+    assert.equal(reported.device_id, deviceId);
+    assert.equal(reported.display_name, before.display_name);
+    assert.equal(reported.applied_generation, 6);
+    assert.deepEqual(reported.targets, before.targets);
+    assert.deepEqual(reported.instructions, before.instructions);
+
+    await migrateLegacyLocalPathState(options);
+    const local = await loadLocalDevice(vaultPath, deviceId);
+    assert.deepEqual(local.targets, before.targets);
+    assert.deepEqual(local.instructions, before.instructions);
   });
 }
