@@ -204,12 +204,24 @@ test('failures that depend on vault state commit and push nothing', async (t) =>
   assert.match((await git(['status', '--porcelain'], vault)).stdout, /skills\/demo\/SKILL\.md/);
 });
 
-test('add rejects an unknown target before copying a skill into the vault', async (t) => {
+test('add and empty-pack install validate the entire target selection before changing the vault', async (t) => {
   const { vault, run, snapshot } = await fixture(t);
+  await writeFile(path.join(vault, 'packs', 'empty.json'), JSON.stringify({ name: 'empty', skills: [] }));
   const before = await snapshot();
-  await assert.rejects(run(['add', 'new-source', '--target', 'missing']), /Unknown target on this device: missing/);
-  assert.deepEqual(await snapshot(), before);
-  assert.equal(await exists(path.join(vault, 'skills', 'new-source')), false);
+  for (const command of [['add', 'new-source'], ['pack', 'install', 'empty']]) {
+    for (const selection of [
+      ['--target', 'missing'], ['--target', 'codex,missing'],
+      ['-t', 'missing', '--target', 'codex'], ['--global', '--target', 'missing'],
+    ]) {
+      await assert.rejects(run([...command, ...selection]), /Unknown target on this device: missing/);
+      assert.deepEqual(await snapshot(), before);
+      assert.equal(await exists(path.join(vault, 'skills', 'new-source')), false);
+    }
+  }
+  for (const selection of [[], ['--target', 'codex'], ['--global']]) {
+    assert.match((await run(['pack', 'install', 'empty', ...selection])).stdout, /Pack empty has no skills/);
+    assert.deepEqual(await snapshot(), before);
+  }
 });
 
 test('invalid remote and plugin edits leave newly detected local skills alone', async (t) => {
@@ -231,15 +243,6 @@ test('invalid remote and plugin edits leave newly detected local skills alone', 
   assert.deepEqual(await snapshot(), before);
   assert.equal(await exists(path.join(vault, 'skills', 'new')), false);
   assert.equal(await readFile(path.join(folder, 'SKILL.md'), 'utf8'), '# New local skill\n');
-});
-
-test('installing an empty pack validates explicit targets and leaves pending edits alone', async (t) => {
-  const { vault, run, snapshot } = await fixture(t);
-  await writeFile(path.join(vault, 'packs', 'empty.json'), JSON.stringify({ name: 'empty', skills: [] }));
-  const before = await snapshot();
-  await assert.rejects(run(['pack', 'install', 'empty', '--target', 'missing']), /Unknown target on this device: missing/);
-  assert.match((await run(['pack', 'install', 'empty'])).stdout, /Pack empty has no skills/);
-  assert.deepEqual(await snapshot(), before);
 });
 
 test('instruction assignments reject local path options for remote devices', async (t) => {
@@ -311,12 +314,36 @@ test('a remote edit publishes earlier pending edits along with its own change', 
   assert.doesNotMatch((await git(['show', 'main:devices/remote.json'], remote)).stdout, /"demo"/);
 });
 
-test('help flags print usage instead of running the command', async (t) => {
+test('help and missing-operand usage advertise supported setup, instruction, and add options without running commands', async (t) => {
   const { run, snapshot } = await fixture(t);
   const before = await snapshot();
-  for (const args of [['uninstall', '--help'], ['install', '-h'], ['delete', 'demo', '--yes', '-h'], ['target', 'remove', '--help']]) {
-    assert.match((await run(args)).stdout, /Usage:\n.*skillsync uninstall <skill>/s, args.join(' '));
+  const { stdout: help } = await run(['--help']);
+  const commands = help.split('\n').map((line) => line.trim());
+  for (const [command, options] of [
+    ['setup', ['--name', '--repo', '--path', '--yes']],
+    ['connect', ['--path']],
+    ['instructions import', ['--name', '--from', '--to', '--separate']],
+    ['instructions use', ['--device', '--path']],
+    ['instructions enable', ['--profile', '--path', '--from-local', '--use-vault']],
+    ['add', ['--name', '--skill', '--target', '--global', '--conflict']],
+    ['delete', ['--yes']],
+  ]) {
+    const usage = commands.find((line) => line.startsWith(`skillsync ${command} `));
+    assert.ok(usage, command);
+    const advertised = usage.match(/--[\w-]+/g);
+    for (const option of options) assert.ok(advertised?.includes(option), `${command} ${option}`);
   }
+  for (const command of ['skillsync status', 'skillsync doctor', 'skillsync target remove <name>']) {
+    assert.ok(commands.includes(command), command);
+  }
+  for (const args of [['uninstall', '--help'], ['install', '-h'], ['delete', 'demo', '--yes', '-h'], ['target', 'remove', '--help']]) {
+    assert.equal((await run(args)).stdout, help, args.join(' '));
+  }
+  await assert.rejects(run(['add']), (error) => {
+    assert.equal(error.code, 1);
+    assert.ok(error.stderr.includes(commands.find((line) => line.startsWith('skillsync add '))));
+    return true;
+  });
   assert.deepEqual(await snapshot(), before);
 });
 

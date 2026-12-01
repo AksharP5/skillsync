@@ -3,11 +3,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { git, gitPrivatePath, inventoryRevisionPath, readInventoryRevision, recordInventoryPublication, pullRebase, pushWithPullRebaseRetry, withVaultReferences } from '../src/core/git.js';
 import { rebuildRegistry, saveVaultConfig } from '../src/core/registry.js';
 import { loadDevice, markDeviceApplied, newDevice, saveDevice, sweepUnusedSkills } from '../src/core/device.js';
@@ -207,19 +207,14 @@ test('failed post-pull revision publication blocks old scans until a successful 
   await git(['commit', '-qm', 'new detection'], other);
   await git(['push'], other);
   const revision = await inventoryRevisionPath(f.vault);
-  const rename = fs.rename;
   let failed = false;
-  const mock = t.mock.method(fs, 'rename', async (from, to) => {
+  await scopedMock(t, 'rename', async (rename, from, to) => {
     if (to === revision && (JSON.parse(await fs.readFile(report, 'utf8'))).detected.codex?.length) {
       failed = true;
       throw new Error('Injected post-pull revision rename failure');
     }
     return rename(from, to);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(() => pullRebase(f.vault), /Injected post-pull revision rename failure/);
-  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  }, () => assert.rejects(() => pullRebase(f.vault), /Injected post-pull revision rename failure/));
   assert.equal(failed, true);
   const stale = { vaultPath: f.vault, deviceId: 'local', detected: {}, inventoryRevision: oldRevision };
   await assert.rejects(() => markDeviceApplied(stale), /Inventory update is incomplete/);

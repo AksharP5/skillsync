@@ -9,7 +9,7 @@ import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { addTarget, loadLocalDevice, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
-async function fixture(t, confirmed) {
+async function fixture(t, confirmed, toInstall = ['new-skill']) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-selection-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -20,7 +20,7 @@ async function fixture(t, confirmed) {
   await initGitVault(vaultPath, remote);
   for (const [directory, body] of [
     [path.join(vaultPath, 'skills', 'existing'), '# Existing vault skill\n'],
-    [path.join(vaultPath, 'skills', 'new-skill'), '# New vault skill\n'],
+    ...toInstall.map((name) => [path.join(vaultPath, 'skills', name), '# New vault skill\n']),
     [path.join(targetPath, 'existing'), '# Standalone existing skill\n'],
   ]) {
     await mkdir(directory, { recursive: true });
@@ -41,7 +41,7 @@ export async function select({message}) {
 export async function checkbox({message, choices}) {
   if (message.startsWith('Install skills on ')) {
     assert.deepEqual(choices.filter((choice) => choice.checked).map((choice) => choice.value), ['existing']);
-    return ['new-skill'];
+    return ${JSON.stringify(toInstall)};
   }
   if (message === 'Install where?') return ['codex'];
   throw Error('Unexpected checkbox: ' + message);
@@ -65,26 +65,24 @@ register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
   return { vaultPath, targetPath, browse, sync };
 }
 
-test('declining local removal leaves the entire browse selection unapplied, including after sync', async (t) => {
-  const { vaultPath, targetPath, browse, sync } = await fixture(t, false);
-  const before = await loadLocalDevice(vaultPath, 'local');
-  assert.deepEqual(before.installed, {});
+for (const toInstall of [['new-skill'], ['first', 'second', 'third']]) {
+  test(`declining local removal preserves the original selection through sync (${toInstall.length} staged for install)`, async (t) => {
+    const { vaultPath, targetPath, browse, sync } = await fixture(t, false, toInstall);
+    const before = await loadLocalDevice(vaultPath, 'local');
+    assert.deepEqual(before.installed, {});
 
-  const { stdout } = await browse();
+    const { stdout } = await browse();
+    assert.doesNotMatch(stdout, /Installed .+ to codex|Removed existing/);
+    assert.equal((await loadLocalDevice(vaultPath, 'local')).desired_generation, before.desired_generation);
 
-  assert.doesNotMatch(stdout, /Installed new-skill|Removed existing/);
-  const after = await loadLocalDevice(vaultPath, 'local');
-  assert.deepEqual(after.installed, before.installed);
-  assert.equal(after.desired_generation, before.desired_generation);
-  assert.equal(await readFile(path.join(targetPath, 'existing', 'SKILL.md'), 'utf8'), '# Standalone existing skill\n');
-  await assert.rejects(lstat(path.join(targetPath, 'new-skill')), { code: 'ENOENT' });
-
-  await sync();
-
-  assert.deepEqual((await loadLocalDevice(vaultPath, 'local')).installed, {});
-  await assert.rejects(lstat(path.join(targetPath, 'new-skill')), { code: 'ENOENT' });
-  assert.equal(await readFile(path.join(targetPath, 'existing', 'SKILL.md'), 'utf8'), '# Standalone existing skill\n');
-});
+    for (const afterSync of [false, true]) {
+      if (afterSync) await sync();
+      assert.deepEqual((await loadLocalDevice(vaultPath, 'local')).installed, before.installed);
+      assert.equal(await readFile(path.join(targetPath, 'existing', 'SKILL.md'), 'utf8'), '# Standalone existing skill\n');
+      for (const name of toInstall) await assert.rejects(lstat(path.join(targetPath, name)), { code: 'ENOENT' });
+    }
+  });
+}
 
 test('confirming local removal applies both installs and removals from the browse selection', async (t) => {
   const { vaultPath, targetPath, browse } = await fixture(t, true);

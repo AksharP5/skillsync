@@ -2,7 +2,7 @@ import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -50,7 +50,7 @@ async function fixture(t, { emptyRemote = false } = {}) {
   await mkdir(bin);
   await writeFile(path.join(bin, 'gh'), `#!/bin/sh
 if [ "$1" = auth ] && [ "$2" = status ]; then exit 0; fi
-if [ "$1" = repo ] && [ "$2" = view ]; then printf '%s\\n' "$SKILLSYNC_TEST_REPO_VIEW"; exit 0; fi
+if [ "$1" = repo ] && [ "$2" = view ] && [ "$3" = test/skills ]; then printf '%s\\n' "$SKILLSYNC_TEST_REPO_VIEW"; exit 0; fi
 exit 1
 `, { mode: 0o755 });
   await writeFile(path.join(bin, 'git'), `#!/bin/sh
@@ -78,19 +78,74 @@ esac
   return { root, vaultPath, targetPath, deviceId, configPath, cli, git, remote };
 }
 
-test('setup retries publishing an initialized vault even when the checkout is clean', async (t) => {
-  const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote: true });
-  const args = ['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'];
+test('connect clones the verified GitHub repository into the requested checkout path', async (t) => {
+  const { root, vaultPath, configPath, cli, git } = await fixture(t);
+  const cwd = await realpath(root);
+  const verifiedRepo = 'https://github.com/test/skills';
+  const head = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+  for (const [repo, destination] of [
+    ['test/skills', 'Shared vault'],
+    ['https://github.com/test/skills.git', path.join(root, 'Équipe')],
+    ['git@github.com:test/skills.git', '開発 資料'],
+    ['ssh://git@github.com/test/skills.git', path.join(root, 'Dépôt partagé')],
+  ]) {
+    await cli(['connect', repo, '--path', destination], { GIT_ALLOW_PROTOCOL: 'file' });
+    const checkout = path.resolve(cwd, destination);
+    assert.equal((await git(['rev-parse', 'HEAD'], checkout)).stdout, head);
+    assert.equal(await readFile(path.join(checkout, 'skills', 'demo', 'SKILL.md'), 'utf8'), '# Demo\n');
+    const saved = JSON.parse(await readFile(configPath, 'utf8'));
+    assert.equal(saved.repo, verifiedRepo);
+    assert.equal((await git(['remote', 'get-url', 'origin'], checkout)).stdout.trim(), verifiedRepo);
+    assert.equal(saved.repoPath, checkout);
+  }
+});
 
-  await assert.rejects(cli(args, { SKILLSYNC_TEST_FAIL_PUSH: '1' }), /test push unavailable/);
-  assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
-  await assert.rejects(git(['rev-parse', '--verify', 'refs/heads/main'], remote));
+test('setup republishes a clean checkout after the initial push fails', async (t) => {
+  for (const emptyRemote of [false, true]) for (const pushDefault of ['current', 'simple']) {
+    const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote });
+    if (!emptyRemote) await git(['branch', '--unset-upstream'], vaultPath);
+    await git(['config', 'push.default', pushDefault], vaultPath);
+    const args = ['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'];
+    const refs = () => git(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], remote);
+    const before = (await refs()).stdout;
 
-  await git(['config', 'push.default', 'current'], vaultPath);
-  assert.match((await cli(args)).stdout, /SkillSync setup complete/);
-  const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
-  assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout, localHead);
-  assert.equal((await git(['rev-parse', '@{u}'], vaultPath)).stdout, localHead);
+    await assert.rejects(cli(args, { SKILLSYNC_TEST_FAIL_PUSH: '1' }), /test push unavailable/);
+    assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
+    assert.equal((await refs()).stdout, before);
+    await assert.rejects(git(['rev-parse', '--verify', '@{u}'], vaultPath));
+
+    assert.match((await cli(args)).stdout, /SkillSync setup complete/);
+    const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+    assert.equal((await git(['rev-parse', 'refs/heads/main'], remote)).stdout, localHead);
+    assert.equal((await git(['rev-parse', '@{u}'], vaultPath)).stdout, localHead);
+  }
+});
+
+test('initial setup checks intermediate commits before publishing to an empty or seeded remote', async (t) => {
+  for (const emptyRemote of [true, false]) for (const rejectedDraft of [false, true]) {
+    const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote });
+    if (!emptyRemote) await git(['branch', '--unset-upstream'], vaultPath);
+    await git(['config', 'push.default', 'current'], vaultPath);
+    const refs = () => git(['for-each-ref', '--format=%(objectname) %(refname)', 'refs/heads'], remote);
+    const before = (await refs()).stdout;
+    const draft = rejectedDraft ? 'sk-proj-1234567890abcdefghijklmnop' : 'draft notes';
+    for (const [message, text] of [['write draft', draft], ['finish draft', 'reviewed notes']]) {
+      await writeFile(path.join(vaultPath, 'notes.txt'), text + '\n');
+      await git(['add', 'notes.txt'], vaultPath);
+      await git(['commit', '-m', message], vaultPath);
+    }
+
+    const setup = cli(['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'], { GIT_ALLOW_PROTOCOL: 'file' });
+    if (rejectedDraft) {
+      await assert.rejects(setup, /Pending Git history check failed/);
+      assert.equal((await refs()).stdout, before);
+    } else {
+      await setup;
+      const localHead = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+      assert.equal((await git(['rev-parse', 'main'], remote)).stdout, localHead);
+      assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, 'reviewed notes\n');
+    }
+  }
 });
 
 for (const command of ['setup', 'connect']) {

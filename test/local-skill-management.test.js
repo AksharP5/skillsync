@@ -25,7 +25,8 @@ async function makeSkill(directory, body = '# Standalone demo\n') {
 }
 
 async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = false, targetAlias = false, pendingConflict = false,
-  action = 'uninstall', confirmed = true, allowConfirmation = true, replacementOnConfirm } = {}) {
+  action = 'uninstall', confirmed = true, allowConfirmation = true, replacementOnConfirm,
+  selected = ['demo'], changed = 'demo' } = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-local-management-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -57,23 +58,23 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
 
   await writeCliConfig(home, vaultPath, 'local');
   const confirmationMessage = action === 'update'
-    ? 'Replace 1 local detected skill folder with vault-managed links/copies?'
+    ? `Replace ${selected.length} local detected skill folder${selected.length === 1 ? '' : 's'} with vault-managed links/copies?`
     : 'Uninstall demo from this device?';
   await writeFile(path.join(root, 'prompts.mjs'), `import { writeFile } from 'node:fs/promises';
 let menus = 0;
 export async function select({message}) {
   if (message === 'SkillSync') return menus++ === 0 ? 'installed' : 'quit';
-  if (message === 'Manage 1 selected skill') return ${JSON.stringify(action)};
+  if (message === ${JSON.stringify(`Manage ${selected.length} selected skill${selected.length === 1 ? '' : 's'}`)}) return ${JSON.stringify(action)};
   throw Error('Unexpected select: ' + message);
 }
 export async function checkbox({message}) {
-  if (message.startsWith('Local skills on ')) return ['demo'];
+  if (message.startsWith('Local skills on ')) return ${JSON.stringify(selected)};
   throw Error('Unexpected checkbox: ' + message);
 }
 export async function confirm({message, default: defaultValue}) {
   if (!${JSON.stringify(allowConfirmation)}) throw Error('Unexpected replacement confirmation');
   if (message !== ${JSON.stringify(confirmationMessage)} || defaultValue !== false) throw Error('Unexpected confirmation');
-  ${replacementOnConfirm === undefined ? '' : `await writeFile(${JSON.stringify(path.join(targetPath, 'demo', 'SKILL.md'))}, ${JSON.stringify(replacementOnConfirm)});`}
+  ${replacementOnConfirm === undefined ? '' : `await writeFile(${JSON.stringify(path.join(targetPath, changed, 'SKILL.md'))}, ${JSON.stringify(replacementOnConfirm)});`}
   return ${JSON.stringify(confirmed)};
 }
 
@@ -223,6 +224,29 @@ test('confirmed update preserves a different skill placed at the destination dur
   assert.doesNotMatch(stdout, /Updated from vault/);
   assert.equal(await readFile(path.join(targetPath, 'demo', 'SKILL.md'), 'utf8'), replacement);
 });
+
+for (const changed of ['demo', 'second']) {
+  test(`updating two selected skills skips only ${changed} when its local identity changes`, async (t) => {
+    const replacement = '---\nname: unrelated\n---\n# Keep this file\n';
+    const { options, targetPath, vaultPath, uninstall: update } = await fixture(t, {
+      action: 'update', pendingConflict: true, replacementOnConfirm: replacement,
+      selected: ['demo', 'second'], changed,
+    });
+    await uninstallSkill({ ...options, skillName: 'demo' });
+    await makeSkill(path.join(vaultPath, 'skills', 'second'), '# Vault second\n');
+    await makeSkill(path.join(targetPath, 'second'));
+    await rebuildRegistry(vaultPath);
+    await scanTargets(options);
+
+    const { stdout } = await update();
+    const updated = changed === 'demo' ? 'second' : 'demo';
+    assert.ok(stdout.includes(`Updated from vault: ${updated}.`), stdout);
+    assert.ok(stdout.includes(`${changed}: the detected skill changed`), stdout);
+    assert.equal(await readFile(path.join(targetPath, changed, 'SKILL.md'), 'utf8'), replacement);
+    assert.equal(await readFile(path.join(targetPath, updated, 'SKILL.md'), 'utf8'), `# Vault ${updated}\n`);
+    assert.deepEqual((await loadDevice(vaultPath, options.deviceId)).installed, { [updated]: ['codex'] });
+  });
+}
 
 for (const assigned of [true, false]) {
   test(`uninstall protects an edited owned copy with its assignment ${assigned ? 'present' : 'already removed'}`, async (t) => {
