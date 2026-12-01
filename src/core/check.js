@@ -3,7 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { assertSafePathSegment, pathInfo } from './fs.js';
-import { globalInstructionsVaultPath } from './instructions.js';
+import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
 import { isPluginReportPath } from './plugins.js';
 import { git, hashSyncedDirectory, ignoredGitPaths, isGitRepo } from './git.js';
 
@@ -217,6 +217,10 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
     untrustedJson: isPluginReportPath,
   });
   const errors = [...inspected.errors];
+  for (const { relative } of inspected.files) {
+    const error = instructionProfilePathError(relative);
+    if (error) errors.push(error);
+  }
   if (gitBacked && localState
     && (!localState.isDirectory() || !await emptyReferencesDirectory(path.join(root, LOCAL_STATE_ENTRY)))) {
     errors.push(`Reserved local state path in Git-backed vault: ${LOCAL_STATE_ENTRY}`);

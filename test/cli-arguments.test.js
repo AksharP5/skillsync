@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, devicePath, installSkill, loadDevice, loadLocalDevice, setTargetAutoImport } from '../src/core/device.js';
 import { exists } from '../src/core/fs.js';
@@ -359,17 +360,6 @@ test('an omitted plugin subcommand is equivalent to status for either alias and 
   }
   assert.deepEqual(await snapshot(), before);
 });
-
-async function writePromptPreload(home, prompts) {
-  await writeFile(path.join(home, 'prompts.mjs'), prompts);
-  await writeFile(path.join(home, 'loader.mjs'), `export function resolve(id, context, next) {
-  return id === '@inquirer/prompts' ? {url:new URL('./prompts.mjs', import.meta.url).href,shortCircuit:true} : next(id, context);
-}`);
-  const preload = path.join(home, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
-  return preload;
-}
 
 async function runMenu({ home, run }, choices, inputs = [], confirmations = []) {
   const preload = await writePromptPreload(home, `const choices = ${JSON.stringify(choices)};

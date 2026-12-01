@@ -216,9 +216,7 @@ function normalizeLocalPathState(value, deviceId) {
   if (!Array.isArray(instructions.paths) || !Array.isArray(instructions.auto_paths)) {
     throw new Error('Local instruction paths must be arrays');
   }
-  const paths = normalizeInstructionPaths(instructions);
-  const automaticPaths = normalizeAutomaticInstructionPaths(instructions)
-    .filter((targetPath) => paths.includes(targetPath));
+  const instructionPaths = normalizeInstructionPaths(instructions);
   const detected = normalizeLocalDetected(value.detected);
   return {
     version: LOCAL_PATH_STATE_VERSION,
@@ -226,23 +224,18 @@ function normalizeLocalPathState(value, deviceId) {
     targets: normalizeLocalTargets(value.targets),
     // Older baselines omitted duplicate paths, so establish a fresh baseline before adoption.
     detected: value.version === 1 ? {} : detected,
-    instructions: {
-      paths,
-      auto_paths: automaticPaths,
-    },
+    instructions: instructionPaths,
   };
 }
 
 function localPathStateFromDevice(device) {
+  const { paths = [], auto_paths = [] } = device.instructions.agents ?? {};
   return normalizeLocalPathState({
     version: LOCAL_PATH_STATE_VERSION,
     device_id: device.device_id,
     targets: device.targets,
     detected: device.detected,
-    instructions: {
-      paths: normalizeInstructionPaths(device.instructions.agents),
-      auto_paths: normalizeAutomaticInstructionPaths(device.instructions.agents),
-    },
+    instructions: { paths, auto_paths },
   }, device.device_id);
 }
 
@@ -483,12 +476,12 @@ function normalizeInstructionPaths(agents) {
     : typeof agents?.path === 'string' && agents.path
       ? [agents.path]
       : [];
-  return [...new Set(values.filter((value) => typeof value === 'string' && value))];
-}
-
-function normalizeAutomaticInstructionPaths(agents) {
-  const paths = Array.isArray(agents?.auto_paths) ? agents.auto_paths : [];
-  return [...new Set(paths.filter((value) => typeof value === 'string' && value))];
+  const paths = new Set(values.filter((value) => typeof value === 'string' && value));
+  const automaticPaths = Array.isArray(agents?.auto_paths) ? agents.auto_paths : [];
+  return {
+    paths: [...paths],
+    auto_paths: [...new Set(automaticPaths.filter((value) => paths.has(value)))],
+  };
 }
 
 function normalizeReportedInstructions(instructions) {
@@ -497,9 +490,7 @@ function normalizeReportedInstructions(instructions) {
   if (!agents || typeof agents !== 'object') {
     return version ? { version } : {};
   }
-  const paths = normalizeInstructionPaths(agents);
-  const automaticPaths = normalizeAutomaticInstructionPaths(agents)
-    .filter((value) => paths.includes(value));
+  const { paths, auto_paths: automaticPaths } = normalizeInstructionPaths(agents);
   const appliedProfile = normalizeInstructionProfile(
     agents.applied_profile ?? (agents.enabled ? 'shared' : null),
   );
@@ -516,9 +507,7 @@ function normalizeReportedInstructions(instructions) {
 
 function composeInstructionState(desiredAgents, reportedAgents) {
   const profile = normalizeInstructionProfile(desiredAgents?.profile);
-  const paths = normalizeInstructionPaths(reportedAgents);
-  const automaticPaths = normalizeAutomaticInstructionPaths(reportedAgents)
-    .filter((value) => paths.includes(value));
+  const { paths, auto_paths: automaticPaths } = normalizeInstructionPaths(reportedAgents);
   const appliedProfile = normalizeInstructionProfile(reportedAgents?.applied_profile);
   if (!profile && !paths.length && !appliedProfile) return undefined;
   return {
@@ -584,13 +573,12 @@ export async function configureGlobalInstructions({
   const autoPaths = automaticPaths || device.instructions.agents?.auto_paths || [];
   device.instructions.agents = {
     ...(device.instructions.agents || {}),
-    paths: [...new Set(paths)],
-    auto_paths: [...new Set(autoPaths)].filter((value) => paths.includes(value)),
+    paths: [...paths],
+    auto_paths: [...autoPaths],
     applied_profile: normalizeInstructionProfile(appliedProfile),
   };
   device.instructions.version = 1;
-  await saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
-  return device;
+  return saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
 }
 
 export async function addTarget({
