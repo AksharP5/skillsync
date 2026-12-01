@@ -62,25 +62,66 @@ test('previewing empty packs leaves existing generated files untouched', async (
   assert.deepEqual(await readdir(path.join(vaultPath, 'groups')), []);
 });
 
-test('malformed group configuration does not replace generated files', async (t) => {
-  for (const config of [
+test('malformed group configuration preserves every generated file in preview and write modes', async (t) => {
+  const vaultPath = await createVault(t, { kept: ['example'] });
+  const readOutputs = async () => {
+    const files = ['README.md', 'GROUPS.md'];
+    for (const directory of ['packs', 'groups']) {
+      for (const file of await readdir(path.join(vaultPath, directory))) files.push(path.join(directory, file));
+    }
+    return Promise.all(files.map(async file => [file, await readFile(path.join(vaultPath, file))]));
+  };
+  const before = await readOutputs();
+  const invalidElements = [false, 42, {}, null, []];
+  const invalidConfigs = [
     null, [], true, 42, 'groups',
-    ...[[], null, true, 42, 'starter'].map((packs) => ({ packs })),
+    ...[[], null, true, 42, 'starter'].map(packs => ({ packs })),
     ...[true, 42, '', null, {}, { skill: ['example'] }, { skills: null },
-      ...[false, 42, {}, null, []].flatMap((bad) => [[bad], { skills: ['example', bad] }]),
-    ].map((kept) => ({ packs: { kept } })),
-  ]) {
-    await t.test(JSON.stringify(config), async (t) => {
-      const vaultPath = await createVault(t, { kept: ['example'] });
-      const files = ['README.md', 'GROUPS.md', 'packs/kept.json', 'groups/kept.md'];
-      const before = await Promise.all(files.map((file) => readFile(path.join(vaultPath, file), 'utf8')));
-      await writeJson(path.join(vaultPath, 'groups.json'), config);
-
-      await assert.rejects(generateGroups({ vaultPath }), /groups\.json/);
-
-      assert.deepEqual(await Promise.all(files.map((file) => readFile(path.join(vaultPath, file), 'utf8'))), before);
-    });
+      ...invalidElements.flatMap(bad => [[bad], { skills: ['example', bad] }]),
+    ].map(kept => ({ packs: { kept } })),
+  ];
+  for (const field of ['title', 'description']) {
+    for (const bad of invalidElements) {
+      invalidConfigs.push({ packs: { next: { [field]: bad, skills: ['example'] } } });
+    }
   }
+  for (const field of ['categories', 'sources']) {
+    for (const bad of [false, 42, 'example', null, []]) invalidConfigs.push({ packs: {}, [field]: bad });
+    for (const bad of [false, 42, 'example', null, {}, ...invalidElements.map(bad => ['example', bad])]) {
+      invalidConfigs.push({ packs: {}, [field]: { custom: bad } });
+    }
+  }
+  for (const config of invalidConfigs) {
+    await writeJson(path.join(vaultPath, 'groups.json'), config);
+    for (const write of [false, true]) {
+      const context = JSON.stringify({ config, write });
+      await assert.rejects(generateGroups({ vaultPath, write }), /groups\.json/, context);
+      assert.deepEqual(await readOutputs(), before, context);
+    }
+  }
+});
+
+test('empty and populated labels, skill lists and pack text keep their generated meanings', async (t) => {
+  const vaultPath = await createVault(t, {});
+  const packs = {
+    'my-pack': { title: '', description: '', skills: ['example'] },
+    named: { title: 'My title', description: 'My description', skills: ['example'] },
+    empty: [],
+  };
+  await writeJson(path.join(vaultPath, 'groups.json'), {
+    packs, sources: { mine: ['example'], bundled: [] }, categories: { 'hand-picked': ['example'], empty: [] },
+  });
+  const result = await generateGroups({ vaultPath });
+  assert.equal(result.packCount, 2);
+  assert.deepEqual(result.sourceCounts, { curated: 1 });
+  const manifest = name => readFile(path.join(vaultPath, 'packs', name + '.json'), 'utf8').then(JSON.parse);
+  assert.equal((await manifest('my-pack')).title, 'My Pack');
+  const named = await manifest('named');
+  assert.equal(named.title, 'My title');
+  assert.equal(named.description, 'My description');
+  const groups = await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8');
+  assert.match(groups, /Hand Picked \(1\)/);
+  assert.match(groups, /Empty \(0\)/);
 });
 
 test('obsolete pack cleanup preserves unmanaged files and edited group pages', async (t) => {
