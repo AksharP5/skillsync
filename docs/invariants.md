@@ -2,6 +2,16 @@
 
 The checks below call the production implementation. The proofs assume ordinary successful filesystem operations except at the explicitly injected failure points. They cover cooperating SkillSync processes on one checkout. External edits, abrupt power loss and differences between filesystems require separate evidence.
 
+## Staged matrix saves
+
+The editor syncs before staging, so that preflight may already publish earlier work. It holds the vault references lease from the fresh assignment comparison through the last write. Any other cooperating assignment writer finishes before the comparison or runs after this batch. Each changed cell advances its device's desired generation once, and only affected manifests and any missing reports are written.
+
+Before the first write, a private record stores the physical vault root, Git HEAD, and each file's original and staged versions. A version is either absence or exact bytes and ordinary permission bits. After a stop between atomic writes, the completed prefix has the staged versions and the rest have their originals. While the record exists, SkillSync recovers under references before another assignment operation, pull, or Git staging. Projection planning takes its desired snapshot under references before deployment.
+
+Recovery checks all recorded files before restoring any. A file already at its original version can be skipped. Otherwise it must match the staged version, and recovery rechecks HEAD, containment, regular-file status and the version immediately before restoring it. Each successful restore changes one staged file back to its original, so every interruption leaves each file at one of those two versions. By induction, retry after storage repair restores the entire original batch. If the initial check finds changed HEAD, a different vault root, or a file matching neither version, recovery preserves the files and the record for review. Equal bytes and permissions provide the same evidence even if someone recreated the recorded version.
+
+Clearing the record after a complete save is the local commit point. A later Git failure leaves the complete batch for ordinary sync to publish. Git staging holds references. A separate gate serializes matrix saves with Git staging and commit, and user hooks run outside references. The argument assumes successful checkpoint writes, stable paths and cooperating writers. Concurrent manual edits, external Git commands and power loss fall outside the lease. The filesystem property checks 48 write boundaries and 110 recovery interruptions for batches of one to three files. [Filesystem recovery property](../test/matrix-assignment-recovery.test.js) · [CLI recovery and publication](../test/matrix-edit.test.js)
+
 ## Assignment changes
 
 For a single skill, let `B` be its current set of destinations. Local targets and the global assignment are distinct elements. For an explicit, nonempty request `R`, installation yields `B ∪ R`, replacement yields `R`, and removal yields `B ∖ R`. With an empty request, installation and replacement select all configured local targets. Removal clears every destination.
@@ -9,6 +19,8 @@ For a single skill, let `B` be its current set of destinations. Local targets an
 The representation splits the set into a list of local targets and one global membership bit. Normalization removes duplicates and converts the legacy global spelling to that bit. Installation takes the union of the two local lists and the disjunction of the global bits. Replacement takes the requested list and bit. Removal takes the local difference and clears the global bit exactly when requested. These operations establish the formulas separately for each destination, so the result holds for any finite number of targets. This argument assumes a valid normalized device and one successful write under the references lease.
 
 [The persisted-state test](../test/assignment-properties.test.js) runs all 192 combinations of prior state, request and operation for two local targets and the global assignment. It also checks the generation, the unrelated skill and the matrix diff after reading the manifest back.
+
+An effective assignment change requires a strictly newer safe integer for the desired generation. No-op edits preserve the existing generation. A matrix batch checks every changed cell before writing, and vault deletion restores the skill if a device generation blocks removal. [Generation boundary](../test/assignment-generation-boundary.test.js)
 
 ## Registry publication
 
