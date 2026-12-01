@@ -46,7 +46,6 @@ import {
   setDeviceAutoImport,
   setGlobalInstructionsProfile,
   setTargetAutoImport,
-  skillAssignmentCount,
   sweepUnusedSkills,
   uninstallSkill,
   uninstallSkillAndPrune,

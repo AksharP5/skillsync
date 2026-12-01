@@ -45,7 +45,6 @@ import {
 } from './core/matrix.js';
 import {
   assertSafePathSegment,
-  ensureDir,
   exists,
   expandHome,
   pathInfo,
@@ -87,7 +86,6 @@ import {
   rebuildRegistry,
   refreshChangedRegistryEntries,
   setVaultPolicy,
-  validateSkillFolder,
 } from './core/registry.js';
 import {
   assignPluginProfile,
