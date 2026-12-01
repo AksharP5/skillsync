@@ -7,6 +7,7 @@ import path from 'node:path';
 import { loadConfig, saveConfig, defaultRepoPath } from './core/config.js';
 import {
   addTarget,
+  applyMatrixAssignments,
   defaultDeviceId,
   inspectTargets,
   hasSymlinkBelowRoot,
@@ -47,12 +48,13 @@ import {
   ensureDir,
   exists,
   expandHome,
+  pathInfo,
   readJson,
   readSkillName,
   removePath,
 } from './core/fs.js';
 import { cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
-import { generateGroups, loadGroupsConfig } from './core/groups.js';
+import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
   DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
   DEFAULT_CURSOR_RULE_PATH,
@@ -120,6 +122,7 @@ const targetNameArg = segment('Target name');
 const targetList = listArgument('target', targetNameArg);
 const packNameArg = segment('Pack name');
 const pluginProfileArg = segment('Plugin profile');
+const pluginList = listArgument('plugin', pluginSelectorArg);
 const instructionProfileArg = segment('Instruction profile');
 const onOff = oneOf('on', 'off', 'true', 'false');
 const deviceOptions = { '--device': deviceIdArg, '-d': deviceIdArg };
@@ -176,8 +179,8 @@ const pluginsSpec = {
       operands: [pluginProfileArg],
       options: {
         '--name': pluginProfileArg,
-        '--plugin': listArgument('plugin'),
-        '--plugins': listArgument('plugin'),
+        '--plugin': pluginList,
+        '--plugins': pluginList,
         '--auto-adopt': true,
         '--no-auto-adopt': true,
         ...agentOptions,
@@ -421,7 +424,7 @@ function listArgument(label, validate) {
   return (value, usage, flag) => {
     const items = commaSeparatedValues(value);
     if (!items.length) throw new Error(`Expected at least one ${label} for ${flag}. ${usage}`);
-    if (validate) for (const item of items) validate(item);
+    if (validate) for (const item of items) validate(item, usage);
     return value;
   };
 }
@@ -812,6 +815,7 @@ function localSkillTargetSummary(skill) {
 async function groupsCommand(rest) {
   const config = await configured();
   await loadGroupsConfig(config.repoPath);
+  await checkExistingPackOutputs(config.repoPath);
   await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: true });
   await refreshChangedRegistryEntries(config.repoPath);
   const result = await generateGroups({ vaultPath: config.repoPath, write: true });
@@ -826,15 +830,63 @@ async function groupsCommand(rest) {
   }
 }
 
+async function readPack(packPath) {
+  const pack = await readJson(packPath);
+  if (!Array.isArray(pack?.skills)) throw new Error(`Invalid pack manifest: ${packPath}`);
+  try {
+    assertSafePathSegment(pack.name, 'Pack name');
+  } catch (error) {
+    throw new Error(`Invalid pack manifest: ${packPath}. ${error.message}`, { cause: error });
+  }
+  return pack;
+}
+
+function samePackEntry(entry, other) {
+  return Boolean(entry?.ino) && entry.ino === other?.ino && entry.dev === other.dev;
+}
+
+async function packAliasEntry(packPath, name) {
+  const directory = path.dirname(packPath);
+  const namedPath = path.join(directory, `${name}.json`);
+  const [entry, named] = await Promise.all([
+    pathInfo(packPath, { bigint: true }),
+    pathInfo(namedPath, { bigint: true }),
+  ]);
+  if (!samePackEntry(entry, named)) return null;
+  if (entry.nlink === 1n) return entry;
+
+  // Hard links elsewhere are harmless if there is just one directory entry in packs.
+  let found = false;
+  for (const file of await readdir(directory)) {
+    const info = await pathInfo(path.join(directory, file), { bigint: true });
+    if (!samePackEntry(entry, info)) continue;
+    if (found) return null;
+    found = true;
+  }
+  return found ? entry : null;
+}
+
 async function loadPack(config, packName) {
   assertSafePathSegment(packName, 'Pack name');
-  const packPath = path.join(config.repoPath, 'packs', `${packName}.json`);
+  const packsDir = path.join(config.repoPath, 'packs');
+  const packPath = path.join(packsDir, `${packName}.json`);
   if (!await exists(packPath)) {
     throw new Error(`Pack not found: ${packName}. Run: skillsync groups`);
   }
-  const pack = await readJson(packPath);
-  if (!pack?.name || !Array.isArray(pack.skills)) {
-    throw new Error(`Invalid pack manifest: ${packPath}`);
+  const pack = await readPack(packPath);
+  if (pack.name === packName) return pack;
+
+  const alias = await packAliasEntry(packPath, pack.name);
+  if (!alias) {
+    throw new Error(`Pack name mismatch: ${packPath} declares ${JSON.stringify(pack.name)}, requested ${JSON.stringify(packName)}. Run: skillsync groups`);
+  }
+  const { packs } = await loadGroupsConfig(config.repoPath);
+  for (const name of Object.keys(packs || {})) {
+    if (name === pack.name) continue;
+    const entry = await pathInfo(path.join(packsDir, `${name}.json`), { bigint: true });
+    if (samePackEntry(alias, entry)) {
+      throw new Error(`Ambiguous pack name ${JSON.stringify(packName)}: ${JSON.stringify(name)} and ${JSON.stringify(pack.name)} select the same file.`);
+    }
   }
   return pack;
 }
@@ -855,7 +907,12 @@ async function packCommand(rest) {
   if (sub === 'list') {
     const packs = await listPacks(config);
     for (const file of packs) {
-      const pack = await readJson(path.join(config.repoPath, 'packs', file));
+      const packPath = path.join(config.repoPath, 'packs', file);
+      const pack = await readPack(packPath);
+      if (file !== `${pack.name}.json` && !await packAliasEntry(packPath, pack.name)) {
+        console.warn(`Skipping pack name mismatch: ${packPath} declares ${JSON.stringify(pack.name)}.`);
+        continue;
+      }
       console.log(`${pack.name}\t${pack.skills.length} skills\t${pack.title || ''}`);
     }
     return;
@@ -1434,9 +1491,12 @@ async function instructionsCommand(rest = []) {
       vaultPath: config.repoPath,
       deviceId: config.deviceId,
       targetPath,
+      includeDetachStatus: true,
     });
     await syncInstructionChanges(config);
-    console.log(`Unlinked ${result.destination}; a standalone local copy remains.`);
+    console.log(result.detached
+      ? `Unlinked ${result.destination}; a standalone local copy remains.`
+      : `Unlinked ${result.destination} from this device's configuration.`);
     return;
   }
   if (subcommand === 'enable') {
@@ -2719,43 +2779,7 @@ async function applyMatrixDraft({ config, changes }) {
     deviceId: config.deviceId,
     pull: true,
   });
-  const registry = await loadRegistry(config.repoPath);
-  const devices = new Map((await listDevices(config.repoPath))
-    .map((device) => [device.device_id, device]));
-  for (const change of changes) {
-    if (!Object.hasOwn(registry.skills, change.skillName)) {
-      throw new Error(`${change.skillName} was removed from the vault while the matrix editor was open. Reopen the editor and try again.`);
-    }
-    const device = devices.get(change.deviceId);
-    if (!device) {
-      throw new Error(`${change.displayName} was removed while the matrix editor was open. Reopen the editor and try again.`);
-    }
-    const currentTargets = skillAssignmentTargets(device, change.skillName);
-    if (JSON.stringify(currentTargets) !== JSON.stringify(change.before)) {
-      throw new Error(`${change.skillName} on ${change.displayName} changed while the matrix editor was open. Reopen the editor to review its current assignments and try again.`);
-    }
-    for (const target of change.after) {
-      if (!isGlobalInstallTarget(target) && !Object.hasOwn(device.targets, target)) {
-        throw new Error(`${target} is no longer configured on ${change.displayName}. Reopen the editor and choose its current destinations.`);
-      }
-    }
-  }
-  for (const change of changes) {
-    if (change.after.length) {
-      await setSkillTargets({
-        vaultPath: config.repoPath,
-        deviceId: change.deviceId,
-        skillName: change.skillName,
-        targets: change.after,
-      });
-    } else {
-      await uninstallSkillAndPrune({
-        vaultPath: config.repoPath,
-        deviceId: change.deviceId,
-        skillName: change.skillName,
-      });
-    }
-  }
+  await applyMatrixAssignments({ vaultPath: config.repoPath, changes });
   return publishLocalChanges(config);
 }
 
@@ -3168,7 +3192,7 @@ async function instructionProfileSettingsScreen(config, device) {
   }
   if (choice === 'unlink') {
     const targetPath = await select({
-      message: 'Path to leave as a standalone copy',
+      message: 'Global instructions path to unlink',
       choices: unlinkablePaths.map((candidate) => ({
         name: candidate,
         value: candidate,
