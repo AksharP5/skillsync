@@ -98,6 +98,12 @@ function isMarketplaceSource(source) {
   return typeof source === 'string' && source.trim() !== '';
 }
 
+// Persisted names use the same locale-independent code-unit order as profile selectors.
+function comparePluginNames(left, right) {
+  if (left === right) return 0;
+  return left < right ? -1 : 1;
+}
+
 // Sources let a device that lacks a third-party marketplace add it before installing.
 function normalizeMarketplaces(plugins, value = {}) {
   if (!isPlainObject(value)) {
@@ -112,7 +118,7 @@ function normalizeMarketplaces(plugins, value = {}) {
       }
       return [assertSafePathSegment(name, 'Plugin marketplace'), source];
     })
-    .sort(([left], [right]) => left.localeCompare(right)));
+    .sort(([left], [right]) => comparePluginNames(left, right)));
 }
 
 function normalizeSelectors(plugins) {
@@ -363,7 +369,8 @@ function reportedPlugin({ selector, name, marketplace, enabled }) {
 function reportedMarketplaces(installed, marketplaces) {
   const used = new Set(installed.map(({ marketplace }) => marketplace));
   return Object.fromEntries(Object.entries(marketplaces)
-    .filter(([name, source]) => used.has(name) && isMarketplaceSource(source)));
+    .filter(([name, source]) => used.has(name) && isMarketplaceSource(source))
+    .sort(([left], [right]) => comparePluginNames(left, right)));
 }
 
 /**
@@ -811,7 +818,10 @@ export function pluginProfileStatus(profile, installed) {
 }
 
 function pluginReport({ agent, deviceId, assignment, profile, inspection }) {
-  const inventory = (inspection?.installed ?? []).filter((plugin) => isPortable(plugin, agent)).map(reportedPlugin);
+  const inventory = (inspection?.installed ?? [])
+    .filter((plugin) => isPortable(plugin, agent))
+    .map(reportedPlugin)
+    .sort((left, right) => comparePluginNames(left.selector, right.selector));
   return {
     version: 1,
     device_id: assertSafePathSegment(deviceId, 'Device ID'),
