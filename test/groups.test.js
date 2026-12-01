@@ -418,6 +418,24 @@ test('empty and populated labels, skill lists and pack text keep their generated
   assert.match(groups, /Empty \(0\)/);
 });
 
+test('a broken groups config link preserves generated files until the target is restored', async (t) => {
+  const vault = await createVault(t, { kept: ['example'] });
+  const config = path.join(vault, 'groups.json');
+  const target = path.join(vault, 'shared-config.json');
+  const files = ['README.md', 'GROUPS.md', 'packs/kept.json', 'groups/kept.md'];
+  const snapshot = () => Promise.all(files.map((file) => readFile(path.join(vault, file), 'utf8')));
+  const before = await snapshot();
+  await unlink(config);
+  await symlink(target, config);
+  for (const write of [false, true]) {
+    await assert.rejects(generateGroups({ vaultPath: vault, write }), /Cannot read group configuration.*groups\.json/);
+    assert.deepEqual(await snapshot(), before);
+  }
+  await writeJson(target, { packs: { restored: ['example'] } });
+  await generateGroups({ vaultPath: vault });
+  assert.deepEqual(await readdir(path.join(vault, 'packs')), ['restored.json']);
+});
+
 test('obsolete pack cleanup preserves unmanaged files and edited group pages', async (t) => {
   const vaultPath = await createVault(t, { edited: ['example'] });
   const editedPage = '# My own pack notes\n';
