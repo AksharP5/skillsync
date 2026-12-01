@@ -143,18 +143,22 @@ async function createBackup(root, deviceId, roots, operations) {
   const backupPath = path.join(deviceRoot, id);
   await mkdir(deviceRoot, { recursive: true, mode: 0o700 });
   await mkdir(backupPath, { mode: 0o700 });
+  const manifest = await captureSnapshot(backupPath, {
+    version: BACKUP_VERSION, device_id: deviceId, created_at: new Date().toISOString(),
+    state: 'in-progress', roots,
+  }, operations);
+  return { backupPath, manifest };
+}
+
+async function captureSnapshot(backupPath, metadata, operations) {
   try {
-    const manifest = {
-      version: BACKUP_VERSION,
-      id,
-      device_id: deviceId,
-      created_at: new Date().toISOString(),
-      state: 'in-progress',
-      roots,
-      entries: await captureEntries(operations, backupPath),
-    };
+    const entries = [];
+    for (const [index, { destination }] of operations.entries()) {
+      entries.push(await captureEntry(destination, backupPath, index));
+    }
+    const manifest = { ...metadata, id: path.basename(backupPath), entries };
     await writePrivateJson(path.join(backupPath, 'manifest.json'), manifest);
-    return { backupPath, manifest };
+    return manifest;
   } catch (error) {
     // The projections are still untouched. An unfinished capture has no recovery value.
     await removeProjectionPath(backupPath).catch((cleanupError) => {
@@ -165,20 +169,9 @@ async function createBackup(root, deviceId, roots, operations) {
   }
 }
 
-async function captureEntries(operations, backupPath) {
-  const entries = [];
-  for (const [index, { destination }] of operations.entries()) {
-    entries.push(await captureEntry(destination, backupPath, index));
-  }
-  return entries;
-}
-
 async function replaceProjection(destination, stage) {
   await ensureDir(path.dirname(destination));
-  const temporary = path.join(
-    path.dirname(destination),
-    `.${path.basename(destination)}.skillsync-${randomUUID()}.tmp`,
-  );
+  const temporary = path.join(path.dirname(destination), `.skillsync-${randomUUID()}.tmp`);
   if (await pathInfo(temporary)) throw new Error(`Temporary projection path already exists: ${temporary}`);
   try {
     await stage(temporary);
@@ -225,7 +218,7 @@ async function applyOperation(operation) {
   await replaceWithSymlink(operation.source, operation.destination);
 }
 
-function validateManifest(manifest, deviceId, allowedRoots) {
+async function preflightBackup(backupPath, manifest, deviceId, allowedRoots) {
   if (!manifest
     || manifest.version !== BACKUP_VERSION
     || manifest.device_id !== deviceId
@@ -234,8 +227,11 @@ function validateManifest(manifest, deviceId, allowedRoots) {
     throw new Error('Invalid projection backup manifest');
   }
   const roots = normalizeRoots(manifest.roots);
-  if (roots.some((root) => !allowedRoots.includes(root))) {
+  if (allowedRoots && roots.some((root) => !allowedRoots.includes(root))) {
     throw new Error('Projection backup references an unapproved target');
+  }
+  if (manifest.id !== path.basename(backupPath)) {
+    throw new Error('Projection backup ID does not match its directory');
   }
   const destinations = new Set();
   for (const entry of manifest.entries) {
@@ -245,16 +241,6 @@ function validateManifest(manifest, deviceId, allowedRoots) {
     const destination = validateDestination(entry.destination, roots);
     if (destinations.has(destination)) throw new Error('Duplicate projection backup entry');
     destinations.add(destination);
-  }
-  return roots;
-}
-
-async function preflightBackup(backupPath, manifest, deviceId, allowedRoots) {
-  validateManifest(manifest, deviceId, allowedRoots);
-  if (manifest.id !== path.basename(backupPath)) {
-    throw new Error('Projection backup ID does not match its directory');
-  }
-  for (const entry of manifest.entries) {
     if (entry.type === 'missing') continue;
     if (entry.type === 'symlink') {
       if (typeof entry.link !== 'string' || !entry.link) {
@@ -266,15 +252,15 @@ async function preflightBackup(backupPath, manifest, deviceId, allowedRoots) {
     if (!stored.startsWith(path.resolve(backupPath) + path.sep)) {
       throw new Error('Projection backup entry escapes its backup directory');
     }
-    const info = await pathInfo(stored);
-    if (entry.type === 'file' && (!info?.isFile() || info.isSymbolicLink())) {
-      throw new Error('Projection backup file is missing or invalid');
-    }
     if (entry.type === 'file'
       && (!Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777)) {
       throw new Error('Projection backup file mode is invalid');
     }
-    if (entry.type === 'directory' && (!info?.isDirectory() || info.isSymbolicLink())) {
+    const info = await pathInfo(stored);
+    if (entry.type === 'file' && !info?.isFile()) {
+      throw new Error('Projection backup file is missing or invalid');
+    }
+    if (entry.type === 'directory' && !info?.isDirectory()) {
       throw new Error('Projection backup directory is missing or invalid');
     }
   }
@@ -347,6 +333,12 @@ async function pruneBackups(root, deviceId, activeBackupId) {
       throw error;
     });
     if (!['applied', 'recovered', 'rolled-back'].includes(manifest?.state)) continue;
+    try {
+      await preflightBackup(backup, manifest, deviceId);
+    } catch {
+      // Keep damaged records for inspection. They cannot displace a known backup.
+      continue;
+    }
     if (retained < BACKUP_LIMIT) retained++;
     else await removeProjectionPath(backup);
   }
@@ -444,14 +436,10 @@ async function rollbackBackup({ root, deviceId, allowedRoots, backupId: id, sele
   await preflightBackup(backupPath, manifest, deviceId, allowedRoots);
   // Keep what rollback replaces, which can include edits made after the apply.
   const replacedPath = await mkdtemp(path.join(backupPath, 'replaced-'));
-  const replaced = await captureEntries(manifest.entries, replacedPath);
-  const snapshotId = path.basename(replacedPath);
-  await writePrivateJson(path.join(replacedPath, 'manifest.json'), {
-    ...manifest, id: snapshotId, entries: replaced,
-  });
+  const snapshot = await captureSnapshot(replacedPath, manifest, manifest.entries);
   const markerPath = path.join(root, 'in-progress.json');
   await writePrivateJson(markerPath, {
-    version: 2, device_id: deviceId, backup_id: id, rollback_snapshot: snapshotId,
+    version: 2, device_id: deviceId, backup_id: id, rollback_snapshot: snapshot.id,
   });
   try {
     await restoreBackup(backupPath, manifest, deviceId, allowedRoots);
@@ -469,7 +457,7 @@ async function rollbackBackup({ root, deviceId, allowedRoots, backupId: id, sele
   return {
     backupId: id,
     restored: manifest.entries.length,
-    replacedPath: replaced.some((entry) => entry.stored) ? replacedPath : null,
+    replacedPath: snapshot.entries.some((entry) => entry.stored) ? replacedPath : null,
   };
 }
 
