@@ -64,6 +64,12 @@ Consider a sorted sequence of regular files with distinct UTF-8 relative paths c
 
 The old format omitted the byte count. For example, one file named `a` with contents `x\0b\0y` and two files named `a` and `b` containing `x` and `y` respectively yield identical legacy input bytes. Existing unchanged registry entries can retain that hash for compatibility. [Counterexample family](../test/directory-hash-framing.test.js)
 
+## Skill source classifications
+
+Each registered name starts as `unknown`. A member of the normalized `hyperframes` pack starts as `curated` if its name contains `hyperframes` or is `motion-graphics`, `product-launch-video` or `website-to-video`. Then each source list overwrites the registered names it contains, in `Object.entries(sources)` order after JSON parsing. After any prefix of those entries, each name holds its default or the normalized label of the last matching entry in that prefix. The aliases `user`, `mine` and `personal` normalize to `curated`, and `third-party` to `third_party`. `curated`, `generated`, `bundled`, `third_party` and `unknown` retain their spelling. Every other label becomes `unknown`. The old order let the default override a configured `unknown` for `hyperframes`.
+
+Setting a map value for an existing key preserves the size and iteration order. The final map therefore has exactly one entry per registered name, in sorted name order. The bucket pass places each entry into exactly one bucket. Both the Markdown source headings and the CLI summary use those bucket lengths, which sum to the number of registered names. The CLI orders the buckets by the first occurrence of each source among the sorted names. [Source classification and counts](../test/groups.test.js)
+
 ## Deleting skills with equivalent Unicode spellings
 
 In a vault containing separate composed and decomposed spellings of `café`, deletion used to take the first normalized directory match and remove the metadata for the requested spelling. On Linux those can be different skills. Deleting the same name twice could remove both folders.
