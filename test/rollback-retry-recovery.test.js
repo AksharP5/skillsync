@@ -150,8 +150,7 @@ test('a failed capture preserves live files and earlier rollback even when its c
 });
 
 test('interrupting rollback snapshot capture keeps local edits and releases the space for retry', async (t) => {
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-rollback-capture-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-rollback-capture-');
   const vaultPath = path.join(root, 'vault');
   const target = path.join(root, 'target');
   await fs.mkdir(target);
