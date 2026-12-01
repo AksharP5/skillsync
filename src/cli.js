@@ -770,13 +770,20 @@ async function localSkillsByName(device, registry, vaultPath) {
     }
   }
   for (const entry of byName.values()) {
-    entry.detectedTargets.sort((a, b) => a.targetName.localeCompare(b.targetName) || a.path.localeCompare(b.path));
+    entry.detectedTargets.sort((a, b) => compareLabels(a.targetName, b.targetName)
+      || compareLabels(a.path ?? '', b.path ?? ''));
   }
   return byName;
 }
 
 function sortedLocalSkills(byName) {
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Locale sorting can tie distinct names, such as NFC and NFD spellings of the same label.
+function compareLabels(left, right) {
+  if (left === right) return 0;
+  return left.localeCompare(right) || (left < right ? -1 : 1);
 }
 
 function localSkillLabel(skill) {
