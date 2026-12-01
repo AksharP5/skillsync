@@ -1,5 +1,55 @@
 # Changelog
 
+## [0.15.4](https://github.com/AksharP5/skillsync/compare/v0.15.3...v0.15.4) (2026-12-01)
+
+
+### Bug Fixes
+
+* accept literal skill names in CLI commands ([#304](https://github.com/AksharP5/skillsync/issues/304)) ([f4779c4](https://github.com/AksharP5/skillsync/commit/f4779c4dec71d0ca02f92b599ac3154279bca189))
+* avoid device report commits when only the locale changes ([#332](https://github.com/AksharP5/skillsync/issues/332)) ([e87928f](https://github.com/AksharP5/skillsync/commit/e87928fa6b100a1a1a481b9bb00314aa2eabd506))
+* check merged commits before publishing vault history ([#289](https://github.com/AksharP5/skillsync/issues/289)) ([f9bf0fe](https://github.com/AksharP5/skillsync/commit/f9bf0fe72735952bc984a2838b8033c9ade6db74))
+* display literal category names on generated group pages ([#313](https://github.com/AksharP5/skillsync/issues/313)) ([fbf8685](https://github.com/AksharP5/skillsync/commit/fbf868550bf295ee7e73e307c2a5c7e220e90fb6))
+* honor explicit skill source classifications in generated groups ([#312](https://github.com/AksharP5/skillsync/issues/312)) ([3ca4cb0](https://github.com/AksharP5/skillsync/commit/3ca4cb0d79fc24508f8f3f94083e7612a6c4d07c))
+* import the selected Git branch when its name contains a hash ([#279](https://github.com/AksharP5/skillsync/issues/279)) ([ae348d0](https://github.com/AksharP5/skillsync/commit/ae348d0496755a8ec97780599687209588f0881c))
+* install skills and back up instructions with long filenames ([#311](https://github.com/AksharP5/skillsync/issues/311)) ([35f1823](https://github.com/AksharP5/skillsync/commit/35f182357f64961f5a5bf50d5f7b45792eee3147))
+* keep damaged snapshots out of rollback retention ([#283](https://github.com/AksharP5/skillsync/issues/283)) ([5fac994](https://github.com/AksharP5/skillsync/commit/5fac9940da8285ef8fa2565fb080abd6e7103af3))
+* keep interrupted matrix edits from publishing partial assignments ([#319](https://github.com/AksharP5/skillsync/issues/319)) ([b163688](https://github.com/AksharP5/skillsync/commit/b163688c9d14b942bf4ff6cc2c664ce6cb6ce499))
+* keep plugin status and reports consistent across locales ([#330](https://github.com/AksharP5/skillsync/issues/330)) ([24d3eda](https://github.com/AksharP5/skillsync/commit/24d3eda2b188638f7666439bb85d0fc52a61c767))
+* keep skill folders discoverable beside invalid SKILL.md markers ([#294](https://github.com/AksharP5/skillsync/issues/294)) ([570463b](https://github.com/AksharP5/skillsync/commit/570463b935a1b49231ec36e835ceb1d3279b55e6))
+* keep stale plugin reports out of current status ([#288](https://github.com/AksharP5/skillsync/issues/288)) ([3c76485](https://github.com/AksharP5/skillsync/commit/3c764855f86477e8be203bce7f296727bb13ee5b))
+* keep unchanged skill catalogs from creating new Git commits ([#324](https://github.com/AksharP5/skillsync/issues/324)) ([a534d51](https://github.com/AksharP5/skillsync/commit/a534d518034e46071d911649ce1ddaef8ffa4776))
+* keep vault operations inside the configured Git checkout ([#314](https://github.com/AksharP5/skillsync/issues/314)) ([873cf34](https://github.com/AksharP5/skillsync/commit/873cf347624715591626552e55a29c53b98a34af))
+* keep wide skill and device names aligned in the matrix ([#293](https://github.com/AksharP5/skillsync/issues/293)) ([6ab0bfe](https://github.com/AksharP5/skillsync/commit/6ab0bfea04916b6f4986fbb608f7ed2cfbac7f2a))
+* leave plugins from unrelated Claude marketplaces alone ([#321](https://github.com/AksharP5/skillsync/issues/321)) ([e4c7dbc](https://github.com/AksharP5/skillsync/commit/e4c7dbc464848aeab3c9e06f34056a72894c2900))
+* list installed skills for equivalent Unicode target names ([#302](https://github.com/AksharP5/skillsync/issues/302)) ([f7d823a](https://github.com/AksharP5/skillsync/commit/f7d823a1f79192340a112550b60fc8ce7a877502))
+* open and install packs with literal names from group pages ([#287](https://github.com/AksharP5/skillsync/issues/287)) ([ef899df](https://github.com/AksharP5/skillsync/commit/ef899df30a9d4342cb9e86426441a7ac93f115c9))
+* preserve config permissions when saving ([#310](https://github.com/AksharP5/skillsync/issues/310)) ([ec790a1](https://github.com/AksharP5/skillsync/commit/ec790a1837c54fa43e7a37995e533b05e79decb8))
+* preserve distinct Unicode skills during deletion ([#284](https://github.com/AksharP5/skillsync/issues/284)) ([8d39a62](https://github.com/AksharP5/skillsync/commit/8d39a62875b914191b3d064a828b90f303b74187))
+* preserve edited pack pages when removing obsolete groups ([#317](https://github.com/AksharP5/skillsync/issues/317)) ([1e63dfa](https://github.com/AksharP5/skillsync/commit/1e63dfaf294a7d1e167dd4cfc0a3d7eedec769ba))
+* preserve generated packs when a config link breaks ([#280](https://github.com/AksharP5/skillsync/issues/280)) ([97fbd98](https://github.com/AksharP5/skillsync/commit/97fbd989d4b1c2599521d561dc2b505119de9fd9))
+* preserve instruction files using the reserved shared profile name ([#301](https://github.com/AksharP5/skillsync/issues/301)) ([54b21e2](https://github.com/AksharP5/skillsync/commit/54b21e2abed345eb3038cc65c1c997dfa53cdf8b))
+* preserve legacy device paths during remote assignment edits ([#309](https://github.com/AksharP5/skillsync/issues/309)) ([e1e0369](https://github.com/AksharP5/skillsync/commit/e1e0369b169799a9234080f8a80b8f8c37740d90))
+* preserve literal paths in LaunchAgent property lists ([#285](https://github.com/AksharP5/skillsync/issues/285)) ([d02895e](https://github.com/AksharP5/skillsync/commit/d02895ebe5a6fa0bf8256ef423ea2aff3402c800))
+* preserve vault data across failed and concurrent syncs ([#276](https://github.com/AksharP5/skillsync/issues/276)) ([45c4166](https://github.com/AksharP5/skillsync/commit/45c416641ca2b085c985807b46c6d9ef846251e1))
+* preserve vault state across concurrent imports and failed recovery ([#278](https://github.com/AksharP5/skillsync/issues/278)) ([2a18ed5](https://github.com/AksharP5/skillsync/commit/2a18ed59375ef9186fd97387d431f21173d2411b))
+* prevent pack name collisions from installing the wrong skills ([#331](https://github.com/AksharP5/skillsync/issues/331)) ([4da39cc](https://github.com/AksharP5/skillsync/commit/4da39cc9ac6e52c966878072e12a327e69e515b2))
+* reject assignment changes when device generations cannot advance ([#328](https://github.com/AksharP5/skillsync/issues/328)) ([2c6a53f](https://github.com/AksharP5/skillsync/commit/2c6a53f7530cfe96ca69aa4868001cc7184eae9b))
+* restore device metadata bytes and permissions after a failed update ([#303](https://github.com/AksharP5/skillsync/issues/303)) ([61a1a38](https://github.com/AksharP5/skillsync/commit/61a1a3898cbf8cc2e792d2a166f92a38f720506c))
+* return the saved instruction path after reordering or clearing links ([#306](https://github.com/AksharP5/skillsync/issues/306)) ([037c46d](https://github.com/AksharP5/skillsync/commit/037c46d11684658341746fcb5f100f22181ac80b))
+* show what sync will do to restored skill copies and links ([#292](https://github.com/AksharP5/skillsync/issues/292)) ([8051009](https://github.com/AksharP5/skillsync/commit/8051009063a8e1b7cc74ab049b02829d8b495ab3))
+* treat paths and names entered in menus literally ([#282](https://github.com/AksharP5/skillsync/issues/282)) ([b878d14](https://github.com/AksharP5/skillsync/commit/b878d14f1b50a6975973356eb1a18bb8c5a62d82))
+* unlink instruction files through equivalent directory paths ([#326](https://github.com/AksharP5/skillsync/issues/326)) ([5fda3f3](https://github.com/AksharP5/skillsync/commit/5fda3f36b65a2a8ad8223b05d7a239fdd248e544))
+* validate group fields before replacing packs ([#286](https://github.com/AksharP5/skillsync/issues/286)) ([6b7a341](https://github.com/AksharP5/skillsync/commit/6b7a3419748c053d6f3b83c375ededc0ff9b19ab))
+* validate plugin selections before initializing the vault ([#281](https://github.com/AksharP5/skillsync/issues/281)) ([27fdfaf](https://github.com/AksharP5/skillsync/commit/27fdfaf093ca279debfa86863c0d993c0f2dd5a9))
+
+
+### Performance Improvements
+
+* avoid repeated folder lookups during vault checks ([#320](https://github.com/AksharP5/skillsync/issues/320)) ([46aa0ef](https://github.com/AksharP5/skillsync/commit/46aa0ef9cdd33ad4bcc60c4fce55eb452f48af34))
+* avoid sorting device assignments again when reading them ([#318](https://github.com/AksharP5/skillsync/issues/318)) ([c5b7560](https://github.com/AksharP5/skillsync/commit/c5b7560d91b5c668b605743da77ded9117285d1c))
+* share skill membership across group filters ([#305](https://github.com/AksharP5/skillsync/issues/305)) ([f81a4d2](https://github.com/AksharP5/skillsync/commit/f81a4d201c4dd5e03a8579191f202633d73ad0f0))
+* skip reading retained instruction profiles during cleanup ([#322](https://github.com/AksharP5/skillsync/issues/322)) ([e31ed5b](https://github.com/AksharP5/skillsync/commit/e31ed5b662b10e2ef87a56db0c90bc6a6bdeed50))
+
 ## [0.15.3](https://github.com/AksharP5/skillsync/compare/v0.15.2...v0.15.3) (2026-11-27)
 
 
