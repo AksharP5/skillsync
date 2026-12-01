@@ -16,6 +16,16 @@ export function assignedTargets(device, skillName) {
   return installed && Object.hasOwn(installed, skillName) ? installed[skillName] : [];
 }
 
+export function skillAssignmentTargets(device, skillName, globalSkills) {
+  const assignedGlobally = globalSkills
+    ? globalSkills.has(skillName)
+    : device?.global_installed?.includes(skillName);
+  return [
+    ...(assignedGlobally ? ['global'] : []),
+    ...assignedTargets(device, skillName),
+  ].sort();
+}
+
 export function normalizeInstalled(installed) {
   if (!installed || typeof installed !== 'object') return {};
   return Object.fromEntries(Object.entries(installed)
@@ -90,6 +100,14 @@ export function legacyReportedStateFromManifest(value, deviceId) {
     detected: value.detected || {},
     instructions: value.instructions || {},
   };
+}
+
+export function nextDesiredGeneration(generation, deviceId) {
+  const next = nonNegativeInteger(generation) + 1;
+  if (!Number.isSafeInteger(next)) {
+    throw new Error(`Cannot change skill assignments for device ${deviceId}: desired generation ${generation} has no safe successor.`);
+  }
+  return next;
 }
 
 function assertDeviceObject(value, label) {

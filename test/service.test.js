@@ -58,52 +58,43 @@ test('daemonInvocation selects the first executable file on PATH, including syml
   }
 });
 
-test('service definitions execute the stable CLI directly', () => {
-  const invocation = {
-    command: '/home/user/.local/bin/skillsync',
-    args: ['daemon'],
-  };
-  const plist = renderLaunchAgent({
-    label: 'dev.skillsync.daemon',
-    pathValue: '/usr/bin:/bin',
-    ...invocation,
-  });
-  const unit = renderSystemdUserService({
-    pathValue: '/usr/bin:/bin',
-    ...invocation,
-  });
-
-  assert.match(plist, /<string>\/home\/user\/\.local\/bin\/skillsync<\/string><string>daemon<\/string>/);
-  assert.match(
-    plist,
-    /<key>PATH<\/key><string>\/home\/user\/\.local\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin<\/string>/,
-  );
-  assert.match(
-    unit,
-    /Environment="PATH=\/home\/user\/\.local\/bin:\/usr\/bin:\/bin:\/usr\/sbin:\/sbin"/,
-  );
-  assert.match(unit, /ExecStart="\/home\/user\/\.local\/bin\/skillsync" "daemon"/);
-  assert.doesNotMatch(unit, /content-addressed/);
+test('both service formats launch the stable CLI and put its directory first on PATH', () => {
+  const directory = '/home/user/.local/bin';
+  const command = directory + '/skillsync';
+  for (const pathValue of ['/usr/bin:/bin', directory + ':/usr/bin:/bin', '/usr/bin:' + directory + ':/bin:' + directory]) {
+    const invocation = { command, args: ['daemon'], pathValue };
+    const plist = renderLaunchAgent({ label: 'dev.skillsync.daemon', ...invocation });
+    const unit = renderSystemdUserService(invocation);
+    const environment = directory + ':/usr/bin:/bin:/usr/sbin:/sbin';
+    assert.ok(plist.includes(`<string>${command}</string><string>daemon</string>`));
+    assert.ok(plist.includes(`<key>PATH</key><string>${environment}</string>`));
+    assert.ok(unit.includes(`Environment="PATH=${environment}"`));
+    assert.ok(unit.includes(`ExecStart="${command}" "daemon"`));
+    assert.doesNotMatch(unit, /content-addressed/);
+  }
 });
 
-test('systemd preserves literal percent signs in executable, argument, and PATH values', () => {
-  const unit = renderSystemdUserService({
-    command: '/opt/100%ready/skillsync',
-    args: ['/opt/%h/cli.js', 'daemon'],
-    pathValue: '/opt/%Q/bin:/usr/bin:/bin',
-  });
-
-  assert.ok(unit.includes('ExecStart="/opt/100%%ready/skillsync" "/opt/%%h/cli.js" "daemon"'));
-  assert.ok(unit.includes('Environment="PATH=/opt/100%%ready:/opt/%%Q/bin:/usr/bin:/bin:/usr/sbin:/sbin"'));
-});
-
-test('systemd escapes literal dollars in arguments without changing executable or PATH values', () => {
-  const unit = renderSystemdUserService({
-    command: '/opt/${USER}/skillsync',
-    args: ['/checkout/${PROJECT}/cli.js', '$USER', '$$', 'daemon'],
-    pathValue: '/opt/${TOOLS}/bin:/usr/bin:/bin',
-  });
-
-  assert.ok(unit.includes('ExecStart="/opt/${USER}/skillsync" "/checkout/$${PROJECT}/cli.js" "$$USER" "$$$$" "daemon"'));
-  assert.ok(unit.includes('Environment="PATH=/opt/${USER}:/opt/${TOOLS}/bin:/usr/bin:/bin:/usr/sbin:/sbin"'));
+test('systemd preserves pairs of literal path fragments in executables, arguments and PATH', () => {
+  // Unit files interpret percent specifiers everywhere but shell-style variables only in arguments.
+  const fragments = [
+    { raw: '%h', unit: '%%h' },
+    { raw: '%', unit: '%%' },
+    { raw: '${USER}', unit: '${USER}', argument: '$${USER}' },
+    { raw: '$', unit: '$', argument: '$$' },
+    { raw: '"', unit: '\\"' },
+    { raw: '\\', unit: '\\\\' },
+    { raw: ' ', unit: ' ' },
+  ];
+  for (const left of fragments) for (const right of fragments) {
+    const raw = left.raw + right.raw;
+    const literal = left.unit + right.unit;
+    const argument = (left.argument ?? left.unit) + (right.argument ?? right.unit);
+    const lines = renderSystemdUserService({
+      command: `/opt/${raw}/skillsync`,
+      args: [raw, `/checkout/${raw}/cli.js`, 'daemon'],
+      pathValue: `/tools/${raw}:/usr/bin:/bin`,
+    }).split('\n');
+    assert.ok(lines.includes(`ExecStart="/opt/${literal}/skillsync" "${argument}" "/checkout/${argument}/cli.js" "daemon"`), raw);
+    assert.ok(lines.includes(`Environment="PATH=/opt/${literal}:/tools/${literal}:/usr/bin:/bin:/usr/sbin:/sbin"`), raw);
+  }
 });

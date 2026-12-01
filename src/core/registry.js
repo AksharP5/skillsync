@@ -6,7 +6,9 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { withDirectoryLease } from './lease.js';
 import { checkSkillFolder } from './check.js';
-import { legacyReportedStateFromManifest, normalizeDesiredState, readDeviceState, writeDeviceState } from './device-assignments.js';
+import {
+  legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
+} from './device-assignments.js';
 import { git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, withVaultReferences } from './git.js';
 import {
   assertSafePathSegment,
@@ -452,7 +454,7 @@ async function skillAssignmentRemovals(vaultPath, skillName) {
     assertSafePathSegment(deviceId, 'Device ID');
     delete desired.installed[skillName];
     desired.global_installed = desired.global_installed.filter((name) => name !== skillName);
-    desired.generation++;
+    desired.generation = nextDesiredGeneration(desired.generation, deviceId);
     const statePath = path.join(vaultPath, 'state', file);
     const legacy = await exists(statePath) ? null : legacyReportedStateFromManifest(device, deviceId);
     if (legacy) {

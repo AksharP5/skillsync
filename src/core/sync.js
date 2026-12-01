@@ -21,6 +21,7 @@ import {
   isGitRepo,
   pullRebase,
   readInventoryRevision,
+  recoverPendingMatrixAssignments,
   pushWithPullRebaseRetry,
   withGitPrivatePathCache,
   withVaultReferences,
@@ -221,6 +222,7 @@ async function sync({
   pluginCommands = {},
 } = {}) {
   await assertNoGitConflicts(vaultPath);
+  await recoverPendingMatrixAssignments(vaultPath);
   if (deviceId) {
     await migrateLegacyLocalPathState({ vaultPath, deviceId });
   }
