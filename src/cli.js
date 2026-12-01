@@ -48,12 +48,13 @@ import {
   ensureDir,
   exists,
   expandHome,
+  pathInfo,
   readJson,
   readSkillName,
   removePath,
 } from './core/fs.js';
 import { cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
-import { generateGroups, loadGroupsConfig } from './core/groups.js';
+import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
   DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
   DEFAULT_CURSOR_RULE_PATH,
@@ -814,6 +815,7 @@ function localSkillTargetSummary(skill) {
 async function groupsCommand(rest) {
   const config = await configured();
   await loadGroupsConfig(config.repoPath);
+  await checkExistingPackOutputs(config.repoPath);
   await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, pull: true });
   await refreshChangedRegistryEntries(config.repoPath);
   const result = await generateGroups({ vaultPath: config.repoPath, write: true });
@@ -828,15 +830,63 @@ async function groupsCommand(rest) {
   }
 }
 
+async function readPack(packPath) {
+  const pack = await readJson(packPath);
+  if (!Array.isArray(pack?.skills)) throw new Error(`Invalid pack manifest: ${packPath}`);
+  try {
+    assertSafePathSegment(pack.name, 'Pack name');
+  } catch (error) {
+    throw new Error(`Invalid pack manifest: ${packPath}. ${error.message}`, { cause: error });
+  }
+  return pack;
+}
+
+function samePackEntry(entry, other) {
+  return Boolean(entry?.ino) && entry.ino === other?.ino && entry.dev === other.dev;
+}
+
+async function packAliasEntry(packPath, name) {
+  const directory = path.dirname(packPath);
+  const namedPath = path.join(directory, `${name}.json`);
+  const [entry, named] = await Promise.all([
+    pathInfo(packPath, { bigint: true }),
+    pathInfo(namedPath, { bigint: true }),
+  ]);
+  if (!samePackEntry(entry, named)) return null;
+  if (entry.nlink === 1n) return entry;
+
+  // Hard links elsewhere are harmless if there is just one directory entry in packs.
+  let found = false;
+  for (const file of await readdir(directory)) {
+    const info = await pathInfo(path.join(directory, file), { bigint: true });
+    if (!samePackEntry(entry, info)) continue;
+    if (found) return null;
+    found = true;
+  }
+  return found ? entry : null;
+}
+
 async function loadPack(config, packName) {
   assertSafePathSegment(packName, 'Pack name');
-  const packPath = path.join(config.repoPath, 'packs', `${packName}.json`);
+  const packsDir = path.join(config.repoPath, 'packs');
+  const packPath = path.join(packsDir, `${packName}.json`);
   if (!await exists(packPath)) {
     throw new Error(`Pack not found: ${packName}. Run: skillsync groups`);
   }
-  const pack = await readJson(packPath);
-  if (!pack?.name || !Array.isArray(pack.skills)) {
-    throw new Error(`Invalid pack manifest: ${packPath}`);
+  const pack = await readPack(packPath);
+  if (pack.name === packName) return pack;
+
+  const alias = await packAliasEntry(packPath, pack.name);
+  if (!alias) {
+    throw new Error(`Pack name mismatch: ${packPath} declares ${JSON.stringify(pack.name)}, requested ${JSON.stringify(packName)}. Run: skillsync groups`);
+  }
+  const { packs } = await loadGroupsConfig(config.repoPath);
+  for (const name of Object.keys(packs || {})) {
+    if (name === pack.name) continue;
+    const entry = await pathInfo(path.join(packsDir, `${name}.json`), { bigint: true });
+    if (samePackEntry(alias, entry)) {
+      throw new Error(`Ambiguous pack name ${JSON.stringify(packName)}: ${JSON.stringify(name)} and ${JSON.stringify(pack.name)} select the same file.`);
+    }
   }
   return pack;
 }
@@ -857,7 +907,12 @@ async function packCommand(rest) {
   if (sub === 'list') {
     const packs = await listPacks(config);
     for (const file of packs) {
-      const pack = await readJson(path.join(config.repoPath, 'packs', file));
+      const packPath = path.join(config.repoPath, 'packs', file);
+      const pack = await readPack(packPath);
+      if (file !== `${pack.name}.json` && !await packAliasEntry(packPath, pack.name)) {
+        console.warn(`Skipping pack name mismatch: ${packPath} declares ${JSON.stringify(pack.name)}.`);
+        continue;
+      }
       console.log(`${pack.name}\t${pack.skills.length} skills\t${pack.title || ''}`);
     }
     return;

@@ -1,4 +1,4 @@
-import { readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { assertSafePathSegment, ensureDir, exists, pathInfo, readJson, writeAtomic } from './fs.js';
@@ -343,19 +343,88 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
   };
 }
 
+export async function checkExistingPackOutputs(vaultPath) {
+  for (const [folder, extension] of [['packs', '.json'], ['groups', '.md']]) {
+    const directory = path.join(vaultPath, folder);
+    const names = await readdir(directory).catch((error) => {
+      if (error.code === 'ENOENT') return [];
+      throw error;
+    });
+    await inspectPackOutputs(directory, names.filter((name) => name.endsWith(extension)));
+  }
+}
+
+async function inspectPackOutputs(directory, filenames) {
+  const existing = new Map();
+  const missing = [];
+  for (const filename of filenames) {
+    const info = await pathInfo(path.join(directory, filename), { bigint: true });
+    if (!info) {
+      missing.push(filename);
+      continue;
+    }
+    const identity = `${info.dev}:${info.ino}`;
+    const previous = existing.get(identity);
+    if (previous) {
+      throw new Error(`Pack outputs ${JSON.stringify(previous)} and ${JSON.stringify(filename)} alias in ${directory}`);
+    }
+    existing.set(identity, filename);
+  }
+  return { existing, missing };
+}
+
+async function assertDistinctPackOutputs(directory, filenames) {
+  if (!filenames.length) return;
+  const listedNames = new Set((await readdir(directory)).map((name) => name.normalize('NFC')));
+  const { existing, missing } = await inspectPackOutputs(directory, filenames);
+  for (const filename of existing.values()) {
+    if (!listedNames.has(filename.toWellFormed().normalize('NFC'))) {
+      throw new Error(`Pack output ${JSON.stringify(filename)} aliases an existing filename in ${directory}. Rename the existing file to the configured spelling first.`);
+    }
+  }
+  // Missing names cannot alias a name already found above. When two are missing,
+  // check their native lookup in a child of the same output directory.
+  if (missing.length < 2) return;
+  const probe = await mkdtemp(path.join(directory, '.skillsync-pack-names-'));
+  try {
+    await writeFile(path.join(probe, '.gitignore'), '*\n', { flag: 'wx' });
+    const parentCaseAlias = await pathInfo(path.join(directory, path.basename(probe).toUpperCase()));
+    const probeCaseAlias = await pathInfo(path.join(probe, '.GITIGNORE'));
+    if (Boolean(parentCaseAlias) !== Boolean(probeCaseAlias)) {
+      throw new Error(`Cannot verify pack outputs in ${directory}: temporary subdirectory has different filename case rules`);
+    }
+    for (const filename of missing) {
+      try {
+        await writeFile(path.join(probe, filename), '', { flag: 'wx' });
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        throw new Error(`Pack output ${JSON.stringify(filename)} aliases another pack output in ${directory}`, { cause: error });
+      }
+    }
+  } finally {
+    await rm(probe, { recursive: true, force: true });
+  }
+}
+
 async function writeGroupFiles(vaultPath, docs, packs) {
+  const packNames = Object.keys(packs);
+  const packsPath = path.join(vaultPath, 'packs');
+  const groupsPath = path.join(vaultPath, 'groups');
+  await ensureDir(packsPath);
+  await ensureDir(groupsPath);
+  await assertDistinctPackOutputs(packsPath, packNames.map((name) => `${name}.json`));
+  await assertDistinctPackOutputs(groupsPath, packNames.map((name) => `${name}.md`));
+
   await writeGeneratedFile(path.join(vaultPath, 'README.md'), docs.readme);
   await writeGeneratedFile(path.join(vaultPath, 'GROUPS.md'), docs.groups, {
     marker: '\nLast generated: ', generatedAt: docs.generatedAt,
   });
-  await ensureDir(path.join(vaultPath, 'packs'));
-  await ensureDir(path.join(vaultPath, 'groups'));
-  for (const packName of Object.keys(packs)) {
+  for (const packName of packNames) {
     const json = `${JSON.stringify(docs.packJson[packName], null, 2)}\n`;
-    await writeGeneratedFile(path.join(vaultPath, 'packs', `${packName}.json`), json, {
+    await writeGeneratedFile(path.join(packsPath, `${packName}.json`), json, {
       write: writeAtomic, marker: '\n  "generated_at": "', generatedAt: docs.generatedAt,
     });
-    await writeGeneratedFile(path.join(vaultPath, 'groups', `${packName}.md`), docs.packPages[packName]);
+    await writeGeneratedFile(path.join(groupsPath, `${packName}.md`), docs.packPages[packName]);
   }
   await removeObsoletePacks(vaultPath, packs);
 }

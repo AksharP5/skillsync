@@ -2,11 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, link, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { writeJson } from '../src/core/fs.js';
+import { exists, writeJson } from '../src/core/fs.js';
 import { git } from '../src/core/git.js';
 import { generateGroups } from '../src/core/groups.js';
 import { saveRegistry } from '../src/core/registry.js';
@@ -23,7 +23,7 @@ async function fixture(t) {
   await writeJson(configPath, { repoPath: vault, deviceId: 'test-device' });
   return {
     vault,
-    cli: () => execFileAsync(process.execPath, [cliPath, 'pack', 'list'], {
+    cli: (...args) => execFileAsync(process.execPath, [cliPath, 'pack', ...args], {
       env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config') },
     }),
   };
@@ -42,20 +42,20 @@ test('listing packs preserves vault documents and manifests until explicit regen
     await writeJson(path.join(vault, 'groups.json'), { packs });
     const before = await documents();
 
-    assert.equal((await cli()).stdout, 'starter\t1 skills\tStarter\n');
+    assert.equal((await cli('list')).stdout, 'starter\t1 skills\tStarter\n');
     assert.deepEqual(await documents(), before);
     assert.deepEqual(await readdir(path.join(vault, 'packs')), ['starter.json']);
   }
 
   await generateGroups({ vaultPath: vault });
   assert.deepEqual(await readdir(path.join(vault, 'packs')), ['replacement.json']);
-  assert.equal((await cli()).stdout, 'replacement\t1 skills\tReplacement\n');
+  assert.equal((await cli('list')).stdout, 'replacement\t1 skills\tReplacement\n');
 });
 
 test('listing an empty vault does not initialize generated or device state', async (t) => {
   const { vault, cli } = await fixture(t);
 
-  assert.equal((await cli()).stdout, '');
+  assert.equal((await cli('list')).stdout, '');
   assert.deepEqual(await readdir(vault), ['.git']);
 });
 
@@ -68,9 +68,58 @@ test('listing existing packs works in a read-only vault', {
   await writeJson(path.join(packs, 'manual.json'), { name: 'manual', skills: ['example'] });
   await chmod(vault, 0o555);
   try {
-    assert.equal((await cli()).stdout, 'manual\t1 skills\t\n');
+    assert.equal((await cli('list')).stdout, 'manual\t1 skills\t\n');
     assert.deepEqual((await readdir(vault)).sort(), ['.git', 'packs']);
   } finally {
     await chmod(vault, 0o755);
   }
+});
+
+test('manual packs accept filesystem aliases and exact names without valid group config', async (t) => {
+  const { vault, cli } = await fixture(t);
+  const packs = path.join(vault, 'packs');
+  const manifest = path.join(packs, 'café.json');
+  const show = 'café (1 skills)\n- example\n';
+  await writeJson(manifest, { name: 'café', skills: ['example'] });
+  for (const alias of ['cafe\u0301', 'CAFÉ']) {
+    if (await exists(path.join(packs, `${alias}.json`))) {
+      assert.equal((await cli('show', alias)).stdout, show);
+    } else {
+      await assert.rejects(() => cli('show', alias), /Pack not found/);
+    }
+  }
+
+  await writeFile(path.join(vault, 'groups.json'), '{invalid');
+  assert.equal((await cli('show', 'café')).stdout, show);
+  assert.equal((await cli('list')).stdout, 'café\t1 skills\t\n');
+
+  for (const name of [null, 42, '../other']) {
+    await writeJson(manifest, { name, skills: ['example'] });
+    await assert.rejects(() => cli('show', 'café'), /Invalid pack manifest: .*Pack name must be/);
+  }
+});
+
+test('pack lookup distinguishes filesystem aliases and separate hard links', async (t) => {
+  const { vault, cli } = await fixture(t);
+  const packs = path.join(vault, 'packs');
+  const pack = path.join(packs, 'manual.json');
+  const alias = path.join(packs, 'Manual.json');
+  const show = 'manual (1 skills)\n- example\n';
+  await writeJson(pack, { name: 'manual', skills: ['example'] });
+  await link(pack, path.join(vault, 'outside-packs.json'));
+
+  const aliased = await exists(alias);
+  if (aliased) {
+    assert.equal((await cli('show', 'Manual')).stdout, show);
+    await link(pack, path.join(packs, 'other.json'));
+  } else {
+    await assert.rejects(() => cli('show', 'Manual'), /Pack not found/);
+    await link(pack, alias);
+  }
+
+  await assert.rejects(() => cli('show', 'Manual'), /Pack name mismatch/);
+  assert.equal((await cli('show', 'manual')).stdout, show);
+  const { stdout, stderr } = await cli('list');
+  assert.equal(stdout, 'manual\t1 skills\t\n');
+  assert.match(stderr, /Skipping pack name mismatch/);
 });

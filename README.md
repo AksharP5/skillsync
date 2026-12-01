@@ -493,6 +493,10 @@ Malformed device assignments or inventories stop sync with an error naming the s
 
 Run `skillsync groups` to regenerate pack manifests and group pages from `groups.json`. Packs removed from the configuration, or left without available skills, disappear from the generated outputs. Cleanup preserves unmanaged files and edited group pages.
 
+Each generated pack needs its own manifest and group page. `skillsync groups` checks for existing output aliases before syncing. Generation checks the full plan before replacing the README, group index, manifests, or pages. If a check reports overlapping names, rename one pack or give the existing file the configured spelling before regenerating.
+
+When multiple outputs are new, generation checks their names in a temporary subdirectory of each output directory. This check assumes the subdirectory inherits its parent's filename rules. Read-only previews show the planned names.
+
 `groups.json` must be an object. Its optional `packs` field maps pack names to arrays of skill names or objects with a required `skills` array. Optional pack titles and descriptions must be strings. The optional `sources` and `categories` maps each associate a label with an array of skill names. Missing `skills` is an error; use `"skills": []` for an intentionally empty pack. Invalid configuration stops generation before commits or generated-file changes; use `"packs": {}` to remove every generated pack explicitly.
 
 `skillsync pack list` reads existing pack manifests without initializing or changing the vault. Run `skillsync groups` to apply changes from `groups.json` before listing or installing updated packs. For a pack name that starts with a dash, put options first and the name after `--`, as in `skillsync pack install --target codex -- --demo`.
