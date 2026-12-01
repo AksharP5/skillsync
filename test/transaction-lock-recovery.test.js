@@ -2,16 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { applyFilesystemPlan } from '../src/core/transaction.js';
 
 async function fixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-lock-recovery-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-lock-recovery-');
   const vaultPath = path.join(root, 'vault');
   const target = path.join(root, 'target');
   const source = path.join(root, 'source');

@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { writePromptPreload } from '../test-support/prompt-preload.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { git } from '../src/core/git.js';
 
 const execFileAsync = promisify(execFile);
@@ -47,8 +47,7 @@ test('npm query matches the declared Node ranges across release boundaries and p
 });
 
 async function fixture(t, prompts, options) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-startup-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-startup-');
   const preload = await writePromptPreload(root, prompts, options);
   const env = { ...process.env, HOME: root };
   return {

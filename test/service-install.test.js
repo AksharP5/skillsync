@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { chmod, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+
+import { tempDir } from '../test-support/temp-dir.js';
 
 const execFileAsync = promisify(execFile);
 const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
@@ -14,8 +15,7 @@ for (const mode of ['absolute', 'unset', 'empty', 'relative']) {
   test(`service install uses the systemd directory for ${mode} XDG_CONFIG_HOME`, {
     skip: process.platform !== 'linux',
   }, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-service-install-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-service-install-');
     const home = path.join(root, 'home');
     const bin = path.join(root, 'bin');
     const callsPath = path.join(root, 'systemctl-calls');
