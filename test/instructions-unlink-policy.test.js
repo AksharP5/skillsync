@@ -5,10 +5,11 @@ import { promisify } from 'node:util';
 import { link, lstat, mkdir, readFile, readdir, readlink, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { configureGlobalInstructions, loadLocalDevice } from '../src/core/device.js';
-import { git } from '../src/core/git.js';
 
 const execFileAsync = promisify(execFile);
 const content = '# Shared instructions\n';
@@ -25,15 +26,9 @@ async function fixture(t, { installed = true, manual = false, claudeOnly = false
     await mkdir(path.dirname(claude), { recursive: true });
     await symlink(chained === 'relative' ? path.relative(path.dirname(claude), codex) : codex, claude);
   }
-  await git(['init', '--bare', '--initial-branch=main', remote]);
-  await git(['init', '--initial-branch=main', vault]);
-  await git(['config', 'user.name', 'SkillSync Test'], vault);
-  await git(['config', 'user.email', 'test@example.invalid'], vault);
+  await initGitVault(vault, remote);
   await writeFile(path.join(vault, 'README.md'), '# Test vault\n');
-  await git(['add', '.'], vault);
-  await git(['commit', '-m', 'initial vault'], vault);
-  await git(['remote', 'add', 'origin', remote], vault);
-  await git(['push', '-u', 'origin', 'main'], vault);
+  await publishGitVault(vault, remote, 'initial vault');
   const configHome = path.join(home, '.config');
   await mkdir(path.join(configHome, 'skillsync'), { recursive: true });
   await writeFile(path.join(configHome, 'skillsync', 'config.json'), JSON.stringify({
@@ -59,14 +54,10 @@ export async function input() { throw Error('Unexpected input'); }
 export async function confirm() { throw Error('Unexpected confirmation'); }
 export async function checkbox() { throw Error('Unexpected checkbox'); }
 `, { setupStdin: 'if (process.env.SKILLSYNC_CAPTURE_CHOICES) process.stdin.isTTY = true;' });
-  const cli = (args, options = {}) => execFileAsync(process.execPath, [
-    '--import', preload, path.resolve('src/cli.js'), ...args,
-  ], {
+  const cli = (args, options = {}) => runCli(home, args, {
+    nodeArgs: ['--import', preload],
     cwd: options.cwd,
-    env: {
-      ...process.env, HOME: home, XDG_CONFIG_HOME: configHome,
-      PATH: bin, ...options.env,
-    },
+    env: cliEnv(home, { PATH: bin, ...options.env }),
     timeout: 15000,
   });
   await cli(['instructions', 'import', '--name', 'workstation', '--from', codex,

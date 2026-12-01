@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
@@ -5,6 +6,7 @@ import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { writeCliConfig } from '../test-support/cli.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { loadDevice } from '../src/core/device.js';
@@ -18,41 +20,31 @@ async function fixture(t) {
   const remote = path.join(root, 'remote.git');
   const a = path.join(root, 'a');
   const b = path.join(root, 'b');
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
-  const gitIn = (args, cwd) => git(args, cwd, { env });
   async function clone(vaultPath) {
-    await gitIn(['clone', '--no-local', remote, vaultPath]);
-    for (const [name, value] of [
-      ['user.name', 'SkillSync Test'],
-      ['user.email', 'test@example.invalid'],
-      ['commit.gpgsign', 'false'],
-      ['core.hooksPath', '/dev/null'],
-    ]) await gitIn(['config', name, value], vaultPath);
+    await git(['clone', '--no-local', remote, vaultPath]);
   }
-  await gitIn(['init', '--bare', '-b', 'main', remote]);
+  await git(['init', '--bare', '-b', 'main', remote]);
   await clone(a);
   await mkdir(path.join(a, 'skills', 'demo'), { recursive: true });
   await writeFile(path.join(a, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
-  await gitIn(['add', '-A'], a);
-  await gitIn(['commit', '-m', 'seed skill'], a);
-  await gitIn(['push', '-u', 'origin', 'main'], a);
+  await git(['add', '-A'], a);
+  await git(['commit', '-m', 'seed skill'], a);
+  await git(['push', '-u', 'origin', 'main'], a);
   for (const [deviceId, repoPath] of [['a', a], ['b', b]]) {
-    const configDir = path.join(root, `home-${deviceId}`, '.config', 'skillsync');
-    await mkdir(configDir, { recursive: true });
-    await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath, deviceId }));
+    await writeCliConfig(path.join(root, `home-${deviceId}`), repoPath, deviceId);
   }
   const cli = (deviceId, args, preload) => execFileAsync(process.execPath, [
     ...(preload ? ['--import', preload] : []), cliPath, ...args,
   ], {
     cwd: root,
     env: {
-      ...env,
+      ...process.env,
       HOME: path.join(root, `home-${deviceId}`),
       XDG_CONFIG_HOME: path.join(root, `home-${deviceId}`, '.config'),
     },
     timeout: 15000,
   });
-  return { root, a, b, clone, cli, gitIn };
+  return { root, a, b, clone, cli };
 }
 
 async function confirmation(root, answer) {
@@ -101,8 +93,8 @@ for (const interactive of [false, true]) {
 }
 
 test('delete stops before changing the skill or initializing metadata when pull fails', async (t) => {
-  const { root, a, cli, gitIn } = await fixture(t);
-  await gitIn(['remote', 'set-url', 'origin', path.join(root, 'missing.git')], a);
+  const { root, a, cli } = await fixture(t);
+  await git(['remote', 'set-url', 'origin', path.join(root, 'missing.git')], a);
 
   await assert.rejects(cli('a', ['delete', 'demo', '-y']), (error) => {
     assert.equal(error.code, 1);
@@ -112,7 +104,7 @@ test('delete stops before changing the skill or initializing metadata when pull 
   });
 
   assert.equal(await readFile(path.join(a, 'skills', 'demo', 'SKILL.md'), 'utf8'), '# Demo\n');
-  assert.equal((await gitIn(['status', '--porcelain'], a)).stdout, '');
+  assert.equal((await git(['status', '--porcelain'], a)).stdout, '');
   for (const name of ['registry.json', 'vault.json', 'devices', 'state', '.git/skillsync/local']) {
     await assert.rejects(lstat(path.join(a, name)), { code: 'ENOENT' });
   }
@@ -120,8 +112,8 @@ test('delete stops before changing the skill or initializing metadata when pull 
 
 for (const interactive of [false, true]) {
   test(`${interactive ? 'cancelled' : 'unconfirmed non-interactive'} delete leaves the checkout untouched`, async (t) => {
-    const { root, a, cli, gitIn } = await fixture(t);
-    await gitIn(['remote', 'set-url', 'origin', path.join(root, 'missing.git')], a);
+    const { root, a, cli } = await fixture(t);
+    await git(['remote', 'set-url', 'origin', path.join(root, 'missing.git')], a);
     if (interactive) {
       const { stdout } = await cli('a', ['delete', 'demo'], await confirmation(root, 'wrong-name'));
       assert.match(stdout, /Cancelled\./);
@@ -133,6 +125,6 @@ for (const interactive of [false, true]) {
       });
     }
     assert.equal(await readFile(path.join(a, 'skills', 'demo', 'SKILL.md'), 'utf8'), '# Demo\n');
-    assert.equal((await gitIn(['status', '--porcelain'], a)).stdout, '');
+    assert.equal((await git(['status', '--porcelain'], a)).stdout, '');
   });
 }

@@ -7,6 +7,8 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
+import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { addTarget, newDevice, saveDevice, setSkillTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -22,20 +24,9 @@ async function fixture(t, {
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const other = path.join(root, 'other');
-  const env = {
-    ...process.env,
-    HOME: root,
-    XDG_CONFIG_HOME: path.join(root, '.config'),
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'SkillSync Test',
-    GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'SkillSync Test',
-    GIT_COMMITTER_EMAIL: 'test@example.invalid',
-  };
+  const env = cliEnv(root);
   const git = (args, cwd) => execFileAsync('git', args, { cwd, env });
-  await git(['init', '--bare', '-b', 'main', remote]);
-  await git(['init', '-b', 'main', vaultPath]);
+  await initGitVault(vaultPath, remote, git);
   for (const name of ['demo', 'another']) {
     const directory = path.join(vaultPath, 'skills', name);
     await mkdir(directory, { recursive: true });
@@ -52,15 +43,10 @@ async function fixture(t, {
     await setSkillTargets({ vaultPath, deviceId: 'worker', skillName: 'demo', targets: initialTargets });
   }
   await prepareState?.(vaultPath);
-  await git(['add', '-A'], vaultPath);
-  await git(['commit', '-m', 'seed fixture'], vaultPath);
-  await git(['remote', 'add', 'origin', remote], vaultPath);
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
+  await publishGitVault(vaultPath, remote, 'seed fixture', git);
   await git(['clone', remote, other]);
 
-  const configDir = path.join(root, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({ version: 1, repoPath: vaultPath, deviceId: 'controller' }));
+  await writeCliConfig(root, vaultPath, 'controller');
   // Match canonical matrix writes and Git lock paths that still use the configured vault.
   const hooks = extraPreload?.({ root, vaultPath, canonicalVaultPath: await realpath(vaultPath) }) ?? '';
   const preload = await writePromptPreload(root, prompts ?? `import assert from 'node:assert/strict';
@@ -102,8 +88,8 @@ export async function input() { throw Error('Unexpected input'); }
 `, { setupStdin: `process.stdin.isTTY = true;
 ${hooks}` });
 
-  const run = (...args) => execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), ...args], { env, timeout: 15000 });
-  const cli = (...args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], { env, timeout: 15000 });
+  const run = (...args) => runCli(root, args, { env, nodeArgs: ['--import', preload], timeout: 15000 });
+  const cli = (...args) => runCli(root, args, { env, timeout: 15000 });
   const manifests = async () => ({
     local: JSON.parse(await readFile(path.join(vaultPath, 'devices', 'worker.json'), 'utf8')),
     upstream: JSON.parse(await readFile(path.join(other, 'devices', 'worker.json'), 'utf8')),

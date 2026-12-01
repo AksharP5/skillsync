@@ -1,18 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
+import { seedReadmeVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
-const cliPath = path.resolve('src/cli.js');
 
 async function makeSkill(root, name, body) {
   const dir = path.join(root, name);
@@ -23,8 +20,6 @@ async function makeSkill(root, name, body) {
 
 async function commitFixture(repo) {
   await git(['init', repo]);
-  await git(['config', 'user.email', 'test@example.invalid'], repo);
-  await git(['config', 'user.name', 'SkillSync Test'], repo);
   await git(['add', '.'], repo);
   await git(['commit', '-m', 'fixture'], repo);
   await git(['branch', '-M', 'main'], repo);
@@ -34,25 +29,14 @@ async function fixture(t) {
   const home = await tempDir(t, 'skillsync-import-test-');
   const vault = path.join(home, 'vault');
   const remote = path.join(home, 'vault.git');
-  await mkdir(vault);
-  await writeFile(path.join(vault, 'README.md'), '# Test vault\n');
-  await commitFixture(vault);
-  await git(['init', '--bare', remote]);
-  await git(['remote', 'add', 'origin', remote], vault);
-  await git(['push', '-u', 'origin', 'main'], vault);
-  const configDir = path.join(home, '.config', 'skillsync');
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
-    version: 1,
-    repoPath: vault,
-    deviceId: 'test-device',
-  }));
+  await seedReadmeVault(vault, remote, 'fixture');
+  await writeCliConfig(home, vault, 'test-device');
   return {
     home,
     vault,
-    cli: (args, env = {}) => execFileAsync(process.execPath, [cliPath, ...args], {
+    cli: (args, env = {}) => runCli(home, args, {
       cwd: home,
-      env: { ...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), ...env },
+      env: cliEnv(home, env),
     }),
   };
 }
