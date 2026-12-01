@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { addTarget, applyLinks, installSkill } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 import { applyFilesystemPlan } from '../src/core/transaction.js';
@@ -57,10 +58,9 @@ for (const phase of ['manifest', 'marker removal', 'backup pruning']) {
     await addTarget({ ...options, name: 'codex', targetPath: target, autoImport: false });
     await installSkill({ ...options, skillName: 'demo', targets: ['codex'] });
     const method = phase === 'manifest' ? 'rename' : phase === 'marker removal' ? 'rm' : 'readdir';
-    const original = fs[method];
     let injected = false;
     let reported = false;
-    const mock = t.mock.method(fs, method, async (...args) => {
+    await scopedMock(t, method, async (original, ...args) => {
       const matches = phase === 'manifest'
         ? path.basename(args[1]) === 'manifest.json' && JSON.parse(await fs.readFile(args[0], 'utf8')).state === 'applied'
         : phase === 'marker removal' ? args[0] === markerPath
@@ -78,14 +78,9 @@ for (const phase of ['manifest', 'marker removal', 'backup pruning']) {
         throw new Error(`Finalization ${phase} failed`);
       }
       return original(...args);
-    });
-    syncBuiltinESMExports();
-    try {
+    }, async () => {
       await assert.rejects(() => applyLinks({ ...options, afterApply: async () => { reported = true; } }), /Finalization .* failed/);
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    });
     assert.equal(injected, true);
     assert.equal(reported, false);
     await assert.rejects(() => fs.lstat(destination), { code: 'ENOENT' });
@@ -101,9 +96,8 @@ test('callback rollback failure retains a journal and recovers the local backup 
   const { destination, transactions, markerPath, options } = await fixture(t);
   const failure = new Error('Reconciliation failed');
   const rollbackFailure = new Error('Backup restore failed');
-  const cp = fs.cp;
   let rollbackAttempted = false;
-  const mock = t.mock.method(fs, 'cp', async (source, ...args) => {
+  await scopedMock(t, 'cp', async (cp, source, ...args) => {
     if (source.startsWith(path.join(transactions, 'backups'))) {
       rollbackAttempted = true;
       assert.equal(JSON.parse(await fs.readFile(markerPath, 'utf8')).device_id, 'local');
@@ -111,9 +105,7 @@ test('callback rollback failure retains a journal and recovers the local backup 
       throw rollbackFailure;
     }
     return cp(source, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     await assert.rejects(() => applyFilesystemPlan({ ...options, afterApply: async () => {
       await assert.rejects(() => fs.lstat(markerPath), { code: 'ENOENT' });
       throw failure;
@@ -122,10 +114,7 @@ test('callback rollback failure retains a journal and recovers the local backup 
       assert.match(error.message, /Backup restore failed/);
       return true;
     });
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
   assert.equal(rollbackAttempted, true);
   const marker = JSON.parse(await fs.readFile(markerPath, 'utf8'));
   const manifestPath = path.join(transactions, 'backups', 'local', marker.backup_id, 'manifest.json');

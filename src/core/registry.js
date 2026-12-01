@@ -6,7 +6,9 @@ import { isDeepStrictEqual } from 'node:util';
 
 import { withDirectoryLease } from './lease.js';
 import { checkSkillFolder } from './check.js';
-import { normalizeGlobalInstalled, normalizeInstalled, readDeviceState, writeDeviceState } from './device-assignments.js';
+import {
+  legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
+} from './device-assignments.js';
 import { git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, withVaultReferences } from './git.js';
 import {
   assertSafePathSegment,
@@ -419,7 +421,7 @@ async function deleteSkill(vaultPath, skillName, onlyRequestedName) {
   const devices = await readAssignmentManifests(vaultPath);
   const { folder, requested, names, skillPath } = await inspectDeletionIdentity({
     vaultPath, skillName, registry, onlyRequestedName,
-    devices: devices.map(({ installed, globalInstalled }) => ({ installed, global_installed: globalInstalled })),
+    devices: devices.map(({ desired }) => desired),
   });
   // Approval covered only the requested registry key.
   if (onlyRequestedName && names.size > 1) return false;
@@ -493,11 +495,8 @@ async function readAssignmentManifests(vaultPath) {
     if (!file.endsWith('.json')) continue;
     const filePath = path.join(devicesDir, file);
     const device = await readDeviceState(filePath);
-    devices.push({
-      file, filePath, device,
-      installed: normalizeInstalled(device?.installed),
-      globalInstalled: normalizeGlobalInstalled(device),
-    });
+    const desired = normalizeDesiredState(device, file.slice(0, -'.json'.length));
+    devices.push({ file, filePath, device, desired });
   }
   return devices;
 }
@@ -505,59 +504,20 @@ async function readAssignmentManifests(vaultPath) {
 async function skillAssignmentRemovals(vaultPath, devices, names) {
   const updates = [];
   let publishesInventory = false;
-  for (const { file, filePath, device, installed, globalInstalled } of devices) {
+  for (const { file, filePath, device, desired } of devices) {
+    const { installed, global_installed: globalInstalled, device_id: deviceId } = desired;
     if (![...names].some((name) => Object.hasOwn(installed, name) || globalInstalled.includes(name))) continue;
+    assertSafePathSegment(deviceId, 'Device ID');
     for (const name of names) delete installed[name];
-    const deviceId = assertSafePathSegment(file.slice(0, -'.json'.length), 'Device ID');
+    desired.global_installed = globalInstalled.filter((name) => !names.has(name));
+    desired.generation = nextDesiredGeneration(desired.generation, deviceId);
     const statePath = path.join(vaultPath, 'state', file);
-    if (!await exists(statePath) && device && [
-      'display_name',
-      'last_seen',
-      'applied_generation',
-      'targets',
-      'detected',
-      'instructions',
-    ].some((key) => Object.hasOwn(device, key))) {
-      const targets = Object.fromEntries(Object.entries(device.targets || {}).map(([name, target]) => [
-        name,
-        {
-          path: target.path,
-          mode: target.mode || 'symlink',
-          ...(target.scan_path ? { scan_path: target.scan_path } : {}),
-          auto_adopt: Boolean(target.auto_adopt ?? target.auto_import),
-        },
-      ]));
+    const legacy = await exists(statePath) ? null : legacyReportedStateFromManifest(device, deviceId);
+    if (legacy) {
       publishesInventory = true;
-      updates.push({
-        filePath: statePath,
-        write: writeJson,
-        value: {
-          version: 1,
-          device_id: deviceId,
-          display_name: device.display_name || deviceId,
-          applied_generation: Number.isInteger(Number(device.applied_generation))
-            ? Math.max(0, Number(device.applied_generation))
-            : 0,
-          targets,
-          detected: device.detected && typeof device.detected === 'object' ? device.detected : {},
-          instructions: device.instructions || {},
-        },
-      });
+      updates.push({ filePath: statePath, value: legacy, write: writeJson });
     }
-    const desiredGeneration = Number(device.generation ?? device.desired_generation);
-    updates.push({
-      filePath,
-      write: writeJson,
-      value: {
-        version: 1,
-        device_id: deviceId,
-        generation: Number.isInteger(desiredGeneration) && desiredGeneration >= 0
-          ? desiredGeneration + 1
-          : 1,
-        installed,
-        global_installed: globalInstalled.filter((name) => !names.has(name)),
-      },
-    });
+    updates.push({ filePath, value: desired, write: writeJson });
   }
   return { updates, publishesInventory };
 }
