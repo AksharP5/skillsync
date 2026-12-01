@@ -77,6 +77,8 @@ SkillSync stores local configuration in `~/.config/skillsync/config.json`. Read 
 
 Relative vault paths passed to `setup --path` or `connect --path`, target paths, and `--scan-path` values are saved as absolute paths based on the directory where you configure them. Later commands and the background service keep using those locations. To anchor a relative path saved by an older version, rerun its setup, connect, or target-add command from the original directory.
 
+Choose the root of the vault's Git checkout for `--path`. You can use a linked worktree or clone a new vault inside an unrelated Git repository. A SkillSync vault cannot itself contain another checkout. If an existing vault path resolves to a different Git worktree, SkillSync reports that root and stops before writing vault data.
+
 ## Interactive UI
 
 Run SkillSync without a command:
