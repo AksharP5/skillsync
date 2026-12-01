@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lstat, mkdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
@@ -30,11 +31,6 @@ import { syncVault } from '../src/core/sync.js';
 import { checkVault, checkVaultForPush } from '../src/core/check.js';
 import { assignPluginProfile, savePluginProfile } from '../src/core/plugins.js';
 
-async function configureUser(repoPath) {
-  await git(['config', 'user.email', 'test@example.invalid'], repoPath);
-  await git(['config', 'user.name', 'SkillSync Test'], repoPath);
-}
-
 async function commitFile(repoPath, fileName, body, message) {
   await writeFile(path.join(repoPath, fileName), body);
   await git(['add', fileName], repoPath);
@@ -43,7 +39,6 @@ async function commitFile(repoPath, fileName, body, message) {
 
 async function initializeVaultRepo(vaultPath) {
   await git(['init', vaultPath]);
-  await configureUser(vaultPath);
   await ensureVault(vaultPath);
 }
 
@@ -86,7 +81,6 @@ async function pushRaceFixture(t, duringPush = '') {
   await git(['init', '--bare', remote]);
   await git(['clone', remote, local]);
   await git(['checkout', '-b', 'main'], local);
-  await configureUser(local);
   await ensureVault(local);
   await mkdir(path.dirname(path.join(local, skillPath)), { recursive: true });
   await writeFile(path.join(local, skillPath), '# Version 1\n');
@@ -98,7 +92,6 @@ async function pushRaceFixture(t, duringPush = '') {
   await git(['push', '-u', 'origin', 'main'], local);
   await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
   await git(['clone', remote, other]);
-  await configureUser(other);
   await writeFile(path.join(other, skillPath), '# Version 2\n');
   await rebuildRegistry(other);
 
@@ -272,7 +265,6 @@ test('syncVault pushes existing ahead commits after pulling remote changes', asy
 
   await git(['init', '--bare', remote]);
   await git(['clone', remote, first]);
-  await configureUser(first);
   await writeFile(path.join(first, 'README.md'), '# Vault\n');
   await writeFile(path.join(first, 'registry.json'), `${JSON.stringify({ version: 1, skills: {} }, null, 2)}\n`);
   await git(['add', 'README.md', 'registry.json'], first);
@@ -281,9 +273,7 @@ test('syncVault pushes existing ahead commits after pulling remote changes', asy
   await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
 
   await git(['clone', remote, stale]);
-  await configureUser(stale);
   await git(['clone', remote, other]);
-  await configureUser(other);
 
   await commitFile(other, 'remote.txt', 'remote change\n', 'remote change');
   await git(['push'], other);
@@ -423,7 +413,6 @@ test('a push never introduces an unreadable plugin report but tolerates one alre
   await writeFile(path.join(upstream, report), '{"installed": [');
   await commitAllIfChanged(upstream, 'a newer client wrote this report');
   await git(['clone', upstream, local]);
-  await configureUser(local);
   await ensureVault(local);
 
   await writeFile(path.join(local, 'notes.txt'), 'unrelated change\n');
@@ -452,7 +441,6 @@ for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, tr
     await git(['init', '--bare', remote]);
     await git(['clone', remote, local]);
     await git(['checkout', '-b', 'main'], local);
-    await configureUser(local);
     await ensureVault(local);
     await mkdir(path.dirname(path.join(local, skillFile)), { recursive: true });
     await writeFile(path.join(local, skillFile), '# Demo\n');
@@ -465,7 +453,6 @@ for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, tr
     const registryBefore = await readFile(path.join(local, 'registry.json'), 'utf8');
 
     await git(['clone', remote, other]);
-    await configureUser(other);
     if (remoteChange === 'deletion') {
       await git(['rm', notes], other);
       await git(['commit', '-m', 'remote deletion'], other);
@@ -551,12 +538,10 @@ for (const { name, pull, commits } of [
     await git(['init', '--bare', remote]);
     await git(['clone', remote, local]);
     await git(['checkout', '-b', 'main'], local);
-    await configureUser(local);
     await commitSkills(local, { alpha: '# alpha\n' });
     await git(['push', '-u', 'origin', 'main'], local);
     await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
     await git(['clone', remote, upstream]);
-    await configureUser(upstream);
 
     for (const [side, changes] of commits) {
       await commitSkills(side === 'local' ? local : upstream, changes);
@@ -593,7 +578,6 @@ test('an unresolved rebase preserves the primary failure and supports recovery a
   await git(['init', '--bare', remote]);
   await git(['clone', remote, local]);
   await git(['checkout', '-b', 'main'], local);
-  await configureUser(local);
   await ensureVault(local);
   await mkdir(path.dirname(path.join(local, skillPath)), { recursive: true });
   await writeFile(path.join(local, skillPath), '# Demo\nOriginal\n');
@@ -603,7 +587,6 @@ test('an unresolved rebase preserves the primary failure and supports recovery a
   await git(['push', '-u', 'origin', 'main'], local);
   await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
   await git(['clone', remote, other]);
-  await configureUser(other);
   await commitFile(other, skillPath, '# Demo\nRemote\n', 'remote edit');
   await git(['push'], other);
   await commitFile(local, skillPath, '# Demo\nLocal\n', 'local edit');
@@ -656,7 +639,6 @@ test('sync checks every pending commit on linear and merged histories before pus
 
   await git(['init', '--bare', remote]);
   await git(['clone', remote, seed]);
-  await configureUser(seed);
   await ensureVault(seed);
   await writeFile(path.join(seed, 'notes.txt'), 'safe notes\n');
   await git(['add', '-A'], seed);
@@ -667,7 +649,6 @@ test('sync checks every pending commit on linear and merged histories before pus
   for (const merged of [false, true]) for (const unsafe of [false, true]) {
     const pending = path.join(root, `clone-${merged}-${unsafe}`);
     await git(['clone', remote, pending]);
-    await configureUser(pending);
     const before = (await git(['rev-parse', 'HEAD'], pending)).stdout;
     if (merged) await git(['switch', '-c', 'notes'], pending);
     await commitFile(pending, 'notes.txt', unsafe ? 'sk-proj-1234567890abcdefghijklmnop\n' : 'draft notes\n', 'draft');
@@ -794,7 +775,6 @@ for (const directory of ['devices', 'state']) for (const callerHasClaude of [fal
 
     await git(['init', '--bare', remote]);
     await git(['clone', remote, first]);
-    await configureUser(first);
     await ensureVault(first);
     const profile = globalInstructionsVaultPath(first, 'shared');
     await mkdir(path.dirname(profile), { recursive: true });
@@ -808,9 +788,7 @@ for (const directory of ['devices', 'state']) for (const callerHasClaude of [fal
     await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
 
     await git(['clone', remote, victim]);
-    await configureUser(victim);
     await git(['clone', remote, other]);
-    await configureUser(other);
     await writeLegacyPath(other, forged);
     await git(['add', historicalManifest], other);
     await git(['commit', '-m', 'change reported path'], other);

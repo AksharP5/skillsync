@@ -31,7 +31,7 @@ import {
   validateRequestedTargets,
 } from './core/device.js';
 import { checkVault, checkVaultForPush } from './core/check.js';
-import { isGlobalInstallTarget } from './core/device-assignments.js';
+import { assignedTargets, isGlobalInstallTarget } from './core/device-assignments.js';
 import {
   assignedSkillNames,
   matrixAssignmentChanges,
@@ -710,8 +710,7 @@ async function commitInitialVault(repoPath) {
 
 async function status() {
   const config = await configured();
-  await refreshChangedRegistryEntries(config.repoPath);
-  const registry = await loadRegistry(config.repoPath);
+  const registry = await refreshChangedRegistryEntries(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const detectedCount = countDetectedSkills(device);
   console.log(`Vault: ${config.repoPath}`);
@@ -722,75 +721,72 @@ async function status() {
 }
 
 function countDetectedSkills(device) {
-  return Object.values(device.detected || {}).reduce((count, skills) => count + (Array.isArray(skills) ? skills.length : 0), 0);
+  return Object.values(device.detected).reduce((count, skills) => count + skills.length, 0);
 }
 
 async function listSkills() {
   const config = await configured();
-  await refreshChangedRegistryEntries(config.repoPath);
-  const registry = await loadRegistry(config.repoPath);
+  const registry = await refreshChangedRegistryEntries(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const names = Object.keys(registry.skills).sort();
   if (!names.length) {
     console.log('No skills in vault yet. Add one with: skillsync add <skill-folder>');
     return;
   }
-  const localByName = new Map((await localSkillEntries(device, registry, config.repoPath)).map((skill) => [skill.name, skill]));
+  const localByName = await localSkillsByName(device, registry, config.repoPath);
   for (const name of names) {
-    const localSkill = localByName.get(name);
-    const targetSummary = localSkill ? localSkillTargetSummary(localSkill) : '';
-    const state = localSkill?.globalInstalled || localSkill?.managedTargets.length ? 'managed' : 'local';
-    console.log(`${targetSummary ? '✓' : '○'} ${name}${targetSummary ? `  [${state}: ${targetSummary}]` : ''}`);
+    const label = localTargetLabel(localByName.get(name));
+    console.log(`${label ? '✓' : '○'} ${name}${label}`);
   }
 }
 
-async function localSkillEntries(device, registry, vaultPath) {
+async function localSkillsByName(device, registry, vaultPath) {
   const byName = new Map();
-  const entryFor = (name) => {
+  const globalSkills = new Set(device.global_installed);
+  function entryFor(name) {
     if (!byName.has(name)) {
+      const targets = assignedTargets(device, name);
       byName.set(name, {
         name,
-        managedTargets: new Set(),
-        globalInstalled: false,
+        managedTargets: globalSkills.has(name) ? ['global', ...targets] : targets,
         detectedTargets: [],
         inVault: Object.hasOwn(registry.skills, name),
       });
     }
     return byName.get(name);
-  };
-
-  for (const [name, targets] of Object.entries(device.installed || {})) {
-    const entry = entryFor(name);
-    for (const target of Array.isArray(targets) ? targets : []) entry.managedTargets.add(target);
   }
+  for (const name of assignedSkillNames(device)) entryFor(name);
 
-  for (const name of Array.isArray(device.global_installed) ? device.global_installed : []) {
-    entryFor(name).globalInstalled = true;
-  }
-
-  for (const [targetName, skills] of Object.entries(device.detected || {})) {
-    if (!Array.isArray(skills)) continue;
+  for (const [targetName, skills] of Object.entries(device.detected)) {
     for (const skill of skills) {
       // Vendor skills belong to their plugin or Claude account sync; never offer to manage or remove them.
       if (skill.vendor) continue;
       const entry = entryFor(skill.name);
-      entry.inVault ||= Boolean(skill.in_vault);
+      const inVault = Boolean(skill.in_vault) || Object.hasOwn(registry.skills, skill.name);
+      entry.inVault ||= inVault;
       entry.detectedTargets.push({
         targetName,
         path: skill.path,
-        inVault: Boolean(skill.in_vault) || Object.hasOwn(registry.skills, skill.name),
+        inVault,
         managed: await isManagedSkillPath({ vaultPath, device, targetName, skill }),
       });
     }
   }
+  for (const entry of byName.values()) {
+    entry.detectedTargets.sort((a, b) => compareLabels(a.targetName, b.targetName)
+      || compareLabels(a.path ?? '', b.path ?? ''));
+  }
+  return byName;
+}
 
-  return Array.from(byName.values())
-    .map((entry) => ({
-      ...entry,
-      managedTargets: [...entry.managedTargets].sort(),
-      detectedTargets: entry.detectedTargets.sort((a, b) => a.targetName.localeCompare(b.targetName) || a.path.localeCompare(b.path)),
-    }))
-    .sort((a, b) => a.name.localeCompare(b.name));
+function sortedLocalSkills(byName) {
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+// Locale sorting can tie distinct names, such as NFC and NFD spellings of the same label.
+function compareLabels(left, right) {
+  if (left === right) return 0;
+  return left.localeCompare(right) || (left < right ? -1 : 1);
 }
 
 function localSkillLabel(skill) {
@@ -799,21 +795,20 @@ function localSkillLabel(skill) {
     return `${target.targetName}/${target.path}`;
   }))];
   const parts = [];
-  const managedTargets = [...skill.managedTargets];
-  if (skill.globalInstalled) managedTargets.unshift('global');
-  if (managedTargets.length) parts.push(`managed: ${managedTargets.join(', ')}`);
+  if (skill.managedTargets.length) parts.push(`managed: ${skill.managedTargets.join(', ')}`);
   if (localTargets.length) parts.push(`local: ${localTargets.join(', ')}`);
   parts.push(skill.inVault ? 'in vault' : 'local only');
   return `${skill.name}  [${parts.join(' | ')}]`;
 }
 
-function localSkillTargetSummary(skill) {
+function localTargetLabel(skill) {
+  if (!skill) return '';
   const targets = new Set([
-    ...(skill.globalInstalled ? ['global'] : []),
     ...skill.managedTargets,
     ...skill.detectedTargets.map((target) => target.targetName),
   ]);
-  return [...targets].sort().join(', ');
+  const state = skill.managedTargets.length ? 'managed' : 'local';
+  return `  [${state}: ${[...targets].sort().join(', ')}]`;
 }
 
 async function groupsCommand(rest) {
@@ -1011,21 +1006,20 @@ function deviceApplyState(device) {
 
 async function installedCommand(rest = []) {
   const config = await configured();
-  await refreshChangedRegistryEntries(config.repoPath);
-  const registry = await loadRegistry(config.repoPath);
+  const registry = await refreshChangedRegistryEntries(config.repoPath);
   const deviceId = requestedDeviceId(config, rest);
   const device = await requireKnownDevice(config.repoPath, deviceId);
-  const localSkills = await localSkillEntries(device, registry, config.repoPath);
+  const localByName = await localSkillsByName(device, registry, config.repoPath);
   const isLocalDevice = deviceId === config.deviceId;
   const projectionsBySkill = isLocalDevice
     ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, deviceId }))
     : new Map();
-  if (!localSkills.length) {
+  if (!localByName.size) {
     console.log(`No skills are recorded for ${device.display_name}.`);
     return;
   }
   console.log(`${isLocalDevice ? 'Local' : 'Configured'} skills on ${device.display_name} (${deviceApplyState(device)}):`);
-  for (const skill of localSkills) {
+  for (const skill of sortedLocalSkills(localByName)) {
     console.log(`- ${localSkillLabel(skill)}`);
     for (const projection of projectionsBySkill.get(skill.name) || []) {
       console.log(`  -> ${projectionDetailLabel(projection)}`);
@@ -2323,29 +2317,22 @@ async function skillsScreen(config) {
     console.log('\nNo skills in vault yet. Use Add/import first.\n');
     return;
   }
-  const localByName = new Map((await localSkillEntries(device, registry, config.repoPath)).map((skill) => [skill.name, skill]));
-  const localVaultNames = new Set([...localByName.values()].filter((skill) => skill.inVault).map((skill) => skill.name));
+  const localByName = await localSkillsByName(device, registry, config.repoPath);
   const selectionChanges = (selectedNames) => skillSelectionChanges({
     skills: names,
     selected: selectedNames,
-    installed: localVaultNames,
+    installed: localByName.keys(),
   });
   const selected = await promptMenu('checkbox', {
     message: `Install skills on ${device.display_name}`,
     pageSize: promptPageSize(names.length, { min: 10, max: 32, reservedRows: 5 }),
     instructions: 'Space toggles skills. Enter applies changes. Esc goes back.',
-    choices: names.map((name) => {
-      const localSkill = localByName.get(name);
-      const targetSummary = localSkill ? localSkillTargetSummary(localSkill) : '';
-      const state = localSkill?.globalInstalled || localSkill?.managedTargets.length ? 'managed' : 'local';
-      const targetLabel = targetSummary ? `  [${state}: ${targetSummary}]` : '';
-      return {
-        name: `${name}${targetLabel}`,
-        short: name,
-        value: name,
-        checked: localVaultNames.has(name),
-      };
-    }),
+    choices: names.map((name) => ({
+      name: name + localTargetLabel(localByName.get(name)),
+      short: name,
+      value: name,
+      checked: localByName.has(name),
+    })),
     theme: {
       style: {
         renderSelectedChoices: (choices) => renderSkillSelectionChanges(
@@ -2369,7 +2356,7 @@ async function skillsScreen(config) {
     if (!targets.length) return;
   }
 
-  const localToRemove = toUninstall.map((name) => localByName.get(name)).filter(Boolean);
+  const localToRemove = toUninstall.map((name) => localByName.get(name));
   if (localToRemove.some(hasUnmanagedDetectedTargets)) {
     const confirmed = await confirm({
       message: 'Remove selected local detected skill folders from this device?',
@@ -2394,11 +2381,10 @@ async function skillsScreen(config) {
 
 async function installedScreen(config) {
   const { confirm } = await import('@inquirer/prompts');
-  await refreshChangedRegistryEntries(config.repoPath);
-  const registry = await loadRegistry(config.repoPath);
+  const registry = await refreshChangedRegistryEntries(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
-  const localSkills = await localSkillEntries(device, registry, config.repoPath);
-  if (!localSkills.length) {
+  const localByName = await localSkillsByName(device, registry, config.repoPath);
+  if (!localByName.size) {
     await promptMenu('select', {
       message: `Local skills on ${device.display_name}`,
       pageSize: 1,
@@ -2408,13 +2394,12 @@ async function installedScreen(config) {
     });
     return;
   }
-  const localByName = new Map(localSkills.map((skill) => [skill.name, skill]));
 
   const selected = await promptMenu('checkbox', {
     message: `Local skills on ${device.display_name}`,
-    pageSize: promptPageSize(localSkills.length, { min: 8, max: 28, reservedRows: 5 }),
+    pageSize: promptPageSize(localByName.size, { min: 8, max: 28, reservedRows: 5 }),
     instructions: 'Space selects skills. Enter chooses an action. Esc goes back.',
-    choices: localSkills.map((skill) => ({
+    choices: sortedLocalSkills(localByName).map((skill) => ({
       name: localSkillLabel(skill),
       short: skill.name,
       value: skill.name,
@@ -2584,7 +2569,7 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
     });
     const { approved, skipped: unavailable } = await inspectRemovableTargetPaths(candidates, skill.name);
     skippedPaths.push(...unavailable);
-    const targets = new Set(skill.managedTargets);
+    const targets = new Set(assignedTargets(device, skill.name));
     for (const target of skill.detectedTargets) {
       if (target.managed && target.inVault) targets.add(target.targetName);
     }
@@ -2901,25 +2886,31 @@ async function deviceDetailScreen(config, deviceId) {
   if (action === 'destinations') await deviceSkillDestinationsScreen(config, deviceId);
 }
 
+async function loadDeviceSkillChoices(vaultPath, deviceId, { toggle = false } = {}) {
+  const registry = await loadRegistry(vaultPath);
+  const device = await requireKnownDevice(vaultPath, deviceId);
+  const names = Object.keys(registry.skills).sort();
+  const assigned = toggle ? assignedSkillNames(device) : null;
+  const globalSkills = new Set(device.global_installed);
+  const unassignedSuffix = toggle ? '' : '  [off]';
+  const choices = names.map((name) => {
+    const targets = skillAssignmentTargets(device, name, globalSkills);
+    const suffix = targets.length ? `  [${targets.join(', ')}]` : unassignedSuffix;
+    const label = `${name}${suffix}`;
+    if (assigned) return { name: label, short: name, value: name, checked: assigned.has(name) };
+    return { name: label, value: name };
+  });
+  return { device, names, assigned, choices };
+}
+
 async function deviceSkillsScreen(config, deviceId) {
   const { confirm } = await import('@inquirer/prompts');
-  const registry = await loadRegistry(config.repoPath);
-  const device = await requireKnownDevice(config.repoPath, deviceId);
-  const names = Object.keys(registry.skills).sort();
-  const assigned = assignedSkillNames(device);
+  const { device, names, assigned, choices } = await loadDeviceSkillChoices(config.repoPath, deviceId, { toggle: true });
   const selected = await promptMenu('checkbox', {
     message: `Skills assigned to ${device.display_name}`,
     pageSize: promptPageSize(names.length, { min: 10, max: 32, reservedRows: 5 }),
     instructions: 'Space toggles skills. Enter stages changes. Esc goes back.',
-    choices: names.map((name) => {
-      const targets = skillAssignmentTargets(device, name);
-      return {
-        name: `${name}${targets.length ? `  [${targets.join(', ')}]` : ''}`,
-        short: name,
-        value: name,
-        checked: assigned.has(name),
-      };
-    }),
+    choices,
   });
   if (!selected) return;
   const { toInstall, toUninstall } = skillSelectionChanges({ skills: names, selected, installed: assigned });
@@ -2945,19 +2936,11 @@ async function deviceSkillsScreen(config, deviceId) {
 }
 
 async function deviceSkillDestinationsScreen(config, deviceId) {
-  const registry = await loadRegistry(config.repoPath);
-  const device = await requireKnownDevice(config.repoPath, deviceId);
-  const names = Object.keys(registry.skills).sort();
+  const { device, choices } = await loadDeviceSkillChoices(config.repoPath, deviceId);
   const skillName = await promptMenu('select', {
     message: `Choose a skill for ${device.display_name}`,
-    pageSize: promptPageSize(names.length, { min: 10, max: 32 }),
-    choices: names.map((name) => {
-      const targets = skillAssignmentTargets(device, name);
-      return {
-        name: `${name}${targets.length ? `  [${targets.join(', ')}]` : '  [off]'}`,
-        value: name,
-      };
-    }),
+    pageSize: promptPageSize(choices.length, { min: 10, max: 32 }),
+    choices,
   });
   if (!skillName) return;
   const targets = await chooseTargetsForDevice(device, {

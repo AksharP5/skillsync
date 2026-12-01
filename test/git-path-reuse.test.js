@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
@@ -58,8 +59,7 @@ test('private path reuse keeps linked worktree metadata separate', async (t) => 
   const repo = path.join(root, 'repo');
   const worktree = path.join(root, 'worktree');
   await git(['init', '--quiet', repo]);
-  await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-    'commit', '--quiet', '--allow-empty', '-m', 'initial'], repo);
+  await git(['commit', '--quiet', '--allow-empty', '-m', 'initial'], repo);
   await git(['worktree', 'add', '-b', 'linked', worktree], repo);
   const expected = await Promise.all([repo, worktree].map((cwd) => gitPrivatePath(cwd, 'transactions')));
   assert.notEqual(expected[0], expected[1]);

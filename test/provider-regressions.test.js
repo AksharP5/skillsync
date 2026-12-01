@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
@@ -14,8 +15,6 @@ import { syncVault } from '../src/core/sync.js';
 test('pending history starts at the first commit on each branch, including an orphan', async (t) => {
   const vault = await tempDir(t);
   await git(['init', '-b', 'main'], vault);
-  await git(['config', 'user.name', 'SkillSync Test'], vault);
-  await git(['config', 'user.email', 'test@example.invalid'], vault);
   for (const branch of ['main', 'orphan']) {
     if (branch === 'orphan') await git(['switch', '--orphan', branch], vault);
     assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
@@ -24,7 +23,7 @@ test('pending history starts at the first commit on each branch, including an or
     assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
     await git(['add', '--', filename], vault);
     assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
-    await git(['-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-m', branch], vault);
+    await git(['commit', '-m', branch], vault);
     assert.equal((await git(['show', `HEAD:${filename}`], vault)).stdout, `${branch} notes\n`);
     assert.deepEqual(await checkPendingGitHistory(vault), { commits: 1 });
   }
@@ -52,8 +51,6 @@ for (const linked of [false, true]) {
     const main = path.join(root, 'main');
     const topic = linked ? path.join(root, 'linked') : main;
     await git(['init', '-b', 'main', main]);
-    await git(['config', 'user.email', 'test@example.invalid'], main);
-    await git(['config', 'user.name', 'SkillSync Test'], main);
     await writeFile(path.join(main, 'notes.txt'), 'original\n');
     await commitAllIfChanged(main, 'original');
     if (linked) await git(['worktree', 'add', '-b', 'topic', topic], main);

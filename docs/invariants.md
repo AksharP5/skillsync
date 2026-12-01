@@ -64,6 +64,12 @@ Consider a sorted sequence of regular files with distinct UTF-8 relative paths c
 
 The old format omitted the byte count. For example, one file named `a` with contents `x\0b\0y` and two files named `a` and `b` containing `x` and `y` respectively yield identical legacy input bytes. Existing unchanged registry entries can retain that hash for compatibility. [Counterexample family](../test/directory-hash-framing.test.js)
 
+## Skill source classifications
+
+Each registered name starts as `unknown`. A member of the normalized `hyperframes` pack starts as `curated` if its name contains `hyperframes` or is `motion-graphics`, `product-launch-video` or `website-to-video`. Then each source list overwrites the registered names it contains, in `Object.entries(sources)` order after JSON parsing. After any prefix of those entries, each name holds its default or the normalized label of the last matching entry in that prefix. The aliases `user`, `mine` and `personal` normalize to `curated`, and `third-party` to `third_party`. `curated`, `generated`, `bundled`, `third_party` and `unknown` retain their spelling. Every other label becomes `unknown`. The old order let the default override a configured `unknown` for `hyperframes`.
+
+Setting a map value for an existing key preserves the size and iteration order. The final map therefore has exactly one entry per registered name, in sorted name order. The bucket pass places each entry into exactly one bucket. Both the Markdown source headings and the CLI summary use those bucket lengths, which sum to the number of registered names. The CLI orders the buckets by the first occurrence of each source among the sorted names. [Source classification and counts](../test/groups.test.js)
+
 ## Deleting skills with equivalent Unicode spellings
 
 In a vault containing separate composed and decomposed spellings of `café`, deletion used to take the first normalized directory match and remove the metadata for the requested spelling. On Linux those can be different skills. Deleting the same name twice could remove both folders.
@@ -75,6 +81,12 @@ While SkillSync holds the references lease, an exact directory spelling wins. Fo
 For a discovered skill `s`, define `aliases(s)` as its declared name and folder basename. For a nonempty request set `W`, selection emits each input record whose aliases intersect `W`, in discovery order. After any prefix of the input, the matched-name set contains exactly the aliases of emitted records. Initially it is empty. Each selected record adds both aliases, and each skipped record leaves it unchanged. The final missing-name pass therefore reports exactly the requested names absent from every discovered skill, preserving the original error order and duplicates. An empty request returns the discovery list.
 
 The same argument bounds work to one discovery pass and one request pass, assuming constant-time set operations. Previously each requested folder alias could trigger another scan through all selected records. [Selection by folder and declared name](../test/source.test.js)
+
+## Group category summaries
+
+Take the category label after `titleCase`. The round trip covers well-formed Unicode labels without NUL, CR or LF, stored as UTF-8, when the renderer passes the raw fragment to an HTML parser as body content. Replacing `&`, `<` and `>` in that order produces `&amp;`, `&lt;` and `&gt;` without escaping the ampersands introduced by the last two replacements.
+
+The resulting label consists of ordinary text and complete character references. In HTML body text, each reference emits its decoded character directly into the text node. For example, `&amp;#60;` yields the literal text `&#60;`. Concatenating the decoded characters yields the normalized label and the appended count in `summary.textContent`. The old output let Chromium read `<Draft>` as a tag in `Video <Draft> & QA`. Outside the stated domain, Chromium drops the NUL in `A\0B`. [Category summary output](../test/groups.test.js)
 
 ## Plugin profiles
 
