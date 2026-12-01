@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { runCli, writeCliConfig } from '../test-support/cli.js';
 import { publishGitVault } from '../test-support/git-vault.js';
+import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
@@ -59,7 +60,7 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   const confirmationMessage = action === 'update'
     ? `Replace ${selected.length} local detected skill folder${selected.length === 1 ? '' : 's'} with vault-managed links/copies?`
     : 'Uninstall demo from this device?';
-  await writeFile(path.join(root, 'prompts.mjs'), `import { writeFile } from 'node:fs/promises';
+  const preload = await writePromptPreload(root, `import { writeFile } from 'node:fs/promises';
 let menus = 0;
 export async function select({message}) {
   if (message === 'SkillSync') return menus++ === 0 ? 'installed' : 'quit';
@@ -79,13 +80,6 @@ export async function confirm({message, default: defaultValue}) {
 
 export async function input() { throw Error('Unexpected input'); }
 `);
-  await writeFile(path.join(root, 'loader.mjs'), `export async function resolve(specifier, context, nextResolve) {
-  if (specifier === '@inquirer/prompts') return {url: new URL('./prompts.mjs', import.meta.url).href, shortCircuit: true};
-  return nextResolve(specifier, context);
-}`);
-  const preload = path.join(root, 'preload.mjs');
-  await writeFile(preload, `import {register} from 'node:module';
-register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;`);
   const cli = (...args) => runCli(home, args, { timeout: 15000 });
   const uninstall = () => runCli(home, [], { nodeArgs: ['--import', preload], timeout: 15000 });
   return { root, home, vaultPath, scanRoot, scanPath, targetPath, options, cli, uninstall };
