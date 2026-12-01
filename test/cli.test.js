@@ -12,6 +12,7 @@ import {
   readFile,
   readlink,
   realpath,
+  rename,
   rm,
   symlink,
   unlink,
@@ -30,11 +31,13 @@ import {
   loadDevice,
   loadLocalDevice,
   scanTargets,
+  setGlobalInstructionsProfile,
   setTargetAutoImport,
 } from '../src/core/device.js';
 import { exists, writeJson } from '../src/core/fs.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { generateGroups } from '../src/core/groups.js';
+import { sweepUnusedGlobalInstructionProfiles } from '../src/core/instructions.js';
 import {
   assignPluginProfile,
   loadPluginAssignment,
@@ -1259,6 +1262,52 @@ exit 1
       assert.deepEqual(state.disabled, ['gmail@openai-curated']);
       assert.equal(await readFile(callsPath, 'utf8'), 'plugin list --json\n');
     }
+  });
+}
+
+for (const canonicalExists of [false, true]) {
+  test(`a misplaced shared profile survives check, status and cleanup with canonical profile ${canonicalExists ? 'present' : 'absent'}`, async (t) => {
+    const home = await tempDir(t);
+    const vault = path.join(home, 'vault');
+    await seedConfiguredVault(home, vault);
+    await ensureVault(vault);
+    const canonical = path.join(vault, 'globals', 'AGENTS.md');
+    const namedDirectory = path.join(vault, 'globals', 'agents');
+    const misplaced = path.join(namedDirectory, 'shared.md');
+    await mkdir(namedDirectory, { recursive: true });
+    await writeFile(misplaced, '# Manually written\n');
+    if (canonicalExists) await writeFile(canonical, '# Original shared\n');
+
+    for (const run of [
+      () => runCli(home, ['check']),
+      () => runCli(home, ['instructions', 'status']),
+      () => runCli(home, ['sync', '--no-pull']),
+      () => sweepUnusedGlobalInstructionProfiles(vault),
+    ]) {
+      await assert.rejects(run, (error) => {
+        assert.match(error.message, /globals\/agents\/shared\.md/);
+        assert.match(error.message, /globals\/AGENTS\.md/);
+        return true;
+      });
+      assert.equal(await readFile(misplaced, 'utf8'), '# Manually written\n');
+      if (canonicalExists) assert.equal(await readFile(canonical, 'utf8'), '# Original shared\n');
+      else await assert.rejects(readFile(canonical), { code: 'ENOENT' });
+    }
+
+    const repaired = canonicalExists ? path.join(namedDirectory, 'team.md') : canonical;
+    await rename(misplaced, repaired);
+    await setGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'reader', profile: 'shared' });
+    if (canonicalExists) {
+      await setGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'writer', profile: 'team' });
+    }
+    await runCli(home, ['check']);
+    const { stdout } = await runCli(home, ['instructions', 'status']);
+    assert.match(stdout, /^- shared: .* \[reader\]$/m);
+    if (canonicalExists) {
+      assert.match(stdout, /^- team: .* \[writer\]$/m);
+      assert.equal(await readFile(canonical, 'utf8'), '# Original shared\n');
+    }
+    assert.equal(await readFile(repaired, 'utf8'), '# Manually written\n');
   });
 }
 
