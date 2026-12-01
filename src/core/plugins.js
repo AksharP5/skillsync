@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFile, readdir, rm } from 'node:fs/promises';
+import { readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -541,16 +541,11 @@ async function listClaudePlugins(runCommand, { claudeConfigDir = defaultClaudeCo
   const [plugins, marketplaces, checkouts] = await Promise.all([
     runCommand('claude', ['plugin', 'list', '--json'], { timeoutMs: 30_000 }),
     runCommand('claude', ['plugin', 'marketplace', 'list', '--json'], { timeoutMs: 30_000 }),
-    // Read only. The list commands omit sparse checkouts; without this record they look portable.
-    readFile(path.join(claudeConfigDir, 'plugins', 'known_marketplaces.json'), 'utf8')
-      .then((text) => JSON.parse(text))
-      .catch(() => ({})),
+    // The list commands omit sparse checkouts. A failed read cannot establish portability.
+    readJson(path.join(claudeConfigDir, 'plugins', 'known_marketplaces.json'), {}),
   ]);
-  return normalizeClaudePluginList(
-    JSON.parse(plugins.stdout),
-    JSON.parse(marketplaces.stdout),
-    checkouts && typeof checkouts === 'object' ? checkouts : {},
-  );
+  if (!isPlainObject(checkouts)) throw new Error('Invalid Claude Code marketplace checkout inventory');
+  return normalizeClaudePluginList(JSON.parse(plugins.stdout), JSON.parse(marketplaces.stdout), checkouts);
 }
 
 function defaultClaudeConfigDir() {
@@ -599,25 +594,37 @@ async function installCodexPlugins({ missing, runCommand }) {
   return failures;
 }
 
+// Inspection uses null for device-only sources and omits marketplaces it did not list.
+function matchesMarketplaceSource(configured, expected) {
+  return configured !== null && (expected === undefined || configured === expected);
+}
+
 async function installClaudePlugins({ missing, profile, inspection, runCommand }) {
   const failures = new Map();
   const configured = new Map(Object.entries(inspection.marketplaces));
+  const expected = new Map(Object.entries(profile.marketplaces));
   const unavailable = new Map();
   for (const selector of missing) {
     const marketplace = selectorMarketplace(selector);
-    const source = profile.marketplaces[marketplace];
-    if (source && !unavailable.has(marketplace) && configured.has(marketplace)
-      && configured.get(marketplace) !== source) {
-      unavailable.set(marketplace, `the ${marketplace} marketplace on this device comes from ${configured.get(marketplace) || 'a local folder'}, not ${source}`);
-    }
-    if (source && !unavailable.has(marketplace) && !configured.has(marketplace)) {
-      const added = await runCommand(
-        'claude',
-        ['plugin', 'marketplace', 'add', source, '--json'],
-        { timeoutMs: 120_000 },
-      ).then(() => true, () => false);
-      if (added) configured.set(marketplace, source);
-      else unavailable.set(marketplace, `could not add the ${marketplace} plugin marketplace from ${source}`);
+    const source = expected.get(marketplace);
+    const currentSource = configured.get(marketplace);
+    if (!unavailable.has(marketplace)) {
+      if (PROVIDERS.claude.unmanagedMarketplaces.has(marketplace)) {
+        unavailable.set(marketplace, `the ${marketplace} marketplace is managed locally by Claude Code; remove this plugin from the shared profile`);
+      } else if (currentSource !== undefined && !matchesMarketplaceSource(currentSource, source)) {
+        const reason = source
+          ? `the ${marketplace} marketplace on this device comes from ${currentSource || 'a local folder'}, not ${source}`
+          : `the ${marketplace} marketplace on this device comes from a local folder or another device-only source; configure a portable source for ${marketplace} in Claude Code`;
+        unavailable.set(marketplace, reason);
+      } else if (source && currentSource === undefined) {
+        const added = await runCommand(
+          'claude',
+          ['plugin', 'marketplace', 'add', source, '--json'],
+          { timeoutMs: 120_000 },
+        ).then(() => true, () => false);
+        if (added) configured.set(marketplace, source);
+        else unavailable.set(marketplace, `could not add the ${marketplace} plugin marketplace from ${source}`);
+      }
     }
     if (unavailable.has(marketplace)) {
       failures.set(selector, unavailable.get(marketplace));
@@ -634,6 +641,23 @@ async function installClaudePlugins({ missing, profile, inspection, runCommand }
     });
   }
   return failures;
+}
+
+function claudePluginUpdateTargets(profile, inspection) {
+  const configured = new Map(Object.entries(inspection.marketplaces));
+  const expected = new Map(Object.entries(profile.marketplaces));
+  const marketplaces = [...expected]
+    .filter(([name, source]) => !PROVIDERS.claude.unmanagedMarketplaces.has(name)
+      && matchesMarketplaceSource(configured.get(name), source))
+    .map(([name]) => name);
+  const installed = new Set(inspection.installed
+    .filter((plugin) => isPortable(plugin, 'claude')
+      && matchesMarketplaceSource(configured.get(plugin.marketplace), expected.get(plugin.marketplace)))
+    .map(({ selector }) => selector));
+  return {
+    marketplaces,
+    plugins: profile.plugins.filter((selector) => installed.has(selector)),
+  };
 }
 
 // Third-party marketplaces do not auto-update unless the user opts in from /plugin, so refresh the
@@ -914,7 +938,6 @@ export async function syncPlugins({
   const report = pluginReport({ agent, deviceId, assignment, profile, inspection: available ? inspection : undefined });
   // Without a live inspection, only replace an unreadable report.
   if (available || ownReportUnreadable) await publishPluginReport(vaultPath, report, { repairOnly: !available });
-  const installed = new Set(inspection.installed.map(({ selector }) => selector));
   return {
     ...(available ? report : previousState || report),
     available,
@@ -922,11 +945,7 @@ export async function syncPlugins({
     failed: nextLocal.failed,
     errorsChanged,
     ...(available && provider.update && profile && {
-      updateTargets: {
-        marketplaces: Object.keys(profile.marketplaces)
-          .filter((marketplace) => Object.hasOwn(inspection.marketplaces, marketplace)),
-        plugins: profile.plugins.filter((selector) => installed.has(selector)),
-      },
+      updateTargets: claudePluginUpdateTargets(profile, inspection),
     }),
   };
 }

@@ -8,18 +8,24 @@ import { addTarget, loadLocalDevice } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { syncVault } from '../src/core/sync.js';
 
-test('idle sync preserves device state files and still reports new local skills', async (t) => {
-  const root = await tempDir(t, 'skillsync-state-noop-');
+async function syncedTarget(t, prefix, { createTarget = false } = {}) {
+  const root = await tempDir(t, prefix);
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   await mkdir(vaultPath);
-  await mkdir(targetPath);
+  if (createTarget) await mkdir(targetPath);
   await git(['init', '--quiet'], vaultPath);
   const options = { vaultPath, deviceId: 'local', pull: false, pushChanges: false };
   await addTarget({ ...options, name: 'codex', targetPath, autoImport: false });
   await syncVault(options);
+  const localState = await gitPrivatePath(vaultPath, 'local', 'devices', 'local.json');
+  return { root, vaultPath, targetPath, options, localState };
+}
+
+test('idle sync preserves device state files and still reports new local skills', async (t) => {
+  const { vaultPath, targetPath, options, localState } = await syncedTarget(t, 'skillsync-state-noop-', { createTarget: true });
   const files = [
-    await gitPrivatePath(vaultPath, 'local', 'devices', 'local.json'),
+    localState,
     path.join(vaultPath, 'state', 'local.json'),
     path.join(vaultPath, 'devices', 'local.json'),
   ];
@@ -47,14 +53,7 @@ test('idle sync preserves device state files and still reports new local skills'
 
 for (const [kind, createLink] of [['symlink', symlink], ['hard link', link]]) {
   test(`idle sync replaces a private state ${kind} without chmodding its source`, async (t) => {
-    const root = await tempDir(t, 'skillsync-state-link-');
-    const vaultPath = path.join(root, 'vault');
-    const options = { vaultPath, deviceId: 'local', pull: false, pushChanges: false };
-    await mkdir(vaultPath);
-    await git(['init', '--quiet'], vaultPath);
-    await addTarget({ ...options, name: 'codex', targetPath: path.join(root, 'target'), autoImport: false });
-    await syncVault(options);
-    const localState = await gitPrivatePath(vaultPath, 'local', 'devices', 'local.json');
+    const { root, options, localState } = await syncedTarget(t, 'skillsync-state-link-');
     const content = await readFile(localState, 'utf8');
     const source = path.join(root, 'external.json');
     await writeFile(source, content, { mode: 0o644 });

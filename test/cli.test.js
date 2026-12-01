@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { PassThrough } from 'node:stream';
 import { promisify } from 'node:util';
 import {
   chmod,
@@ -23,6 +22,7 @@ import path from 'node:path';
 import { cliEnv, cliPath, runCli, writeCliConfig } from '../test-support/cli.js';
 import { seedReadmeVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
+import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
@@ -227,13 +227,6 @@ test('group generation rejects malformed config before committing or deleting pa
     assert.deepEqual(await Promise.all(files.map((file) => readFile(path.join(vault, file), 'utf8'))), before);
   }
 });
-
-async function makeSkill(root, name, body = '# Skill\n') {
-  const dir = path.join(root, name);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), body);
-  return dir;
-}
 
 async function configuredVault(t, { checkout = '.skillsync/repo', deviceId = 'test-device' } = {}) {
   const home = await tempDir(t);
@@ -1525,33 +1518,38 @@ for (const [repairConfig, suffix] of [
     await runCli(home, ['sync']);
     const beforeRestart = (await git(['rev-parse', 'HEAD'], first)).stdout;
     const remote = path.join(home, '.skillsync', 'test-remote.git');
-    const child = spawn(process.execPath, [cliPath, 'daemon', '--interval', '0.2'], {
-      env: cliEnv(home), timeout: 45000, stdio: ['ignore', 'pipe', 'pipe'],
-    });
+    const { desired_generation: nextGeneration } = await loadLocalDevice(second, 'next-device');
+    // Keep success and failure lines in the order the daemon emits them.
+    const child = spawn('/bin/sh', ['-c', 'exec "$@" 2>&1', 'skillsync-daemon',
+      process.execPath, cliPath, 'daemon', '--interval', '0.2',
+    ], { env: cliEnv(home), timeout: 45000, stdio: ['ignore', 'pipe', 'inherit'] });
     const closed = once(child, 'close');
-    const output = new PassThrough();
-    child.stdout.pipe(output, { end: false });
-    child.stderr.pipe(output, { end: false });
-    child.on('close', () => output.end());
     let phase = 'initial';
-    let successes = 0;
+    let invalidCycles = 0;
     let verified = false;
     const lines = [];
     try {
-      for await (const line of createInterface({ input: output })) {
+      for await (const line of createInterface({ input: child.stdout })) {
         lines.push(line);
-        if (phase === 'invalid' && line.includes('] sync failed:')) {
+        const synced = line.endsWith('] synced');
+        if (phase === 'invalid') {
+          // An old-config cycle can finish while the fixture is switching configs.
+          if (synced) {
+            assert.equal(invalidCycles, 0, 'invalid configuration must prevent successful syncs until repaired');
+            continue;
+          }
+          if (!line.includes('] sync failed:')) continue;
           assert.match(line, repairConfig === 'json' ? /Cannot read SkillSync config/ : /Vault path must be the Git worktree root/);
           if (repairConfig === 'worktree') {
             assert.equal(await exists(path.join(misplacedVault, 'vault.json')), false);
             assert.equal((await git(['rev-parse', 'main'], remote)).stdout, beforeRestart);
           }
+          if (++invalidCycles < 2) continue;
           await writeJson(configPath, nextConfig);
           phase = 'changed';
-          successes = 0;
           continue;
         }
-        if (!line.endsWith('] synced')) continue;
+        if (!synced) continue;
         if (phase === 'initial') {
           assert.equal((await git(['rev-parse', 'HEAD'], first)).stdout, beforeRestart);
           assert.equal((await git(['rev-parse', 'main'], remote)).stdout, beforeRestart);
@@ -1562,9 +1560,8 @@ for (const [repairConfig, suffix] of [
           phase = repairConfig ? 'invalid' : 'changed';
           continue;
         }
-        assert.equal(phase, 'changed', 'invalid configuration must prevent successful syncs until repaired');
-        successes += 1;
-        if (successes < 3) continue;
+        const { stdout: published } = await git(['show', 'main:state/next-device.json'], remote);
+        if (JSON.parse(published).applied_generation !== nextGeneration) continue;
         assert.equal(await readFile(path.join(nextTarget, 'demo', 'SKILL.md'), 'utf8'), '# Skill\n');
         verified = true;
         break;

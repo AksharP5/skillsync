@@ -5,24 +5,17 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { addTarget, installSkill, loadLocalDevice } from '../src/core/device.js';
-import { rebuildRegistry } from '../src/core/registry.js';
+import { seedAssignedTarget } from '../test-support/assigned-target.js';
+import { installSkill, loadLocalDevice } from '../src/core/device.js';
 import { syncVault } from '../src/core/sync.js';
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-rollback-overlap-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const vaultPath = path.join(root, 'vault');
-  const target = path.join(root, 'target');
-  const options = { vaultPath, deviceId: 'local', pull: false, pushChanges: false };
-  for (const name of ['first', 'second']) {
-    const directory = path.join(vaultPath, 'skills', name);
-    await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, 'SKILL.md'), `# ${name}\n`);
-  }
-  await rebuildRegistry(vaultPath);
-  await addTarget({ ...options, name: 'codex', targetPath: target, autoImport: false });
-  await installSkill({ ...options, skillName: 'first', targets: ['codex'] });
+  const { vaultPath, targetPath: target, options: device } = await seedAssignedTarget(root, {
+    autoImport: false, skills: { first: '# first\n', second: '# second\n' }, assigned: ['first'],
+  });
+  const options = { ...device, pull: false, pushChanges: false };
   return { vaultPath, target, options };
 }
 

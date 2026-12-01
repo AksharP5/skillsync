@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { chmod, lstat, mkdir, readFile, readdir, readlink, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { makeSkill } from '../test-support/skill.js';
 import { crossFilesystemTempDir, permissionsRequired, removeTestDirectory, tempDir } from '../test-support/temp-dir.js';
 import { checkVault } from '../src/core/check.js';
 import { sweepUnusedSkills } from '../src/core/device.js';
@@ -19,9 +20,8 @@ import {
 async function fixture(t, kind = 'git') {
   const root = await tempDir(t, 'skillsync-vault-delete-', { restoreWritePermissions: true });
   const vaultPath = path.join(root, 'vault');
-  const sourcePath = path.join(root, 'source');
-  await mkdir(path.join(sourcePath, 'assets'), { recursive: true });
-  await writeFile(path.join(sourcePath, 'SKILL.md'), '# Demo\n');
+  const sourcePath = await makeSkill(root, 'source', '# Demo\n');
+  await mkdir(path.join(sourcePath, 'assets'));
   await writeFile(path.join(sourcePath, 'notes.md'), '# User notes\n');
   await writeFile(path.join(sourcePath, 'assets', 'data.txt'), 'original asset\n');
   await chmod(path.join(sourcePath, 'assets'), 0o555);
