@@ -4,8 +4,8 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile 
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { addTarget, applyLinks, installSkill, loadLocalDevice } from '../src/core/device.js';
-import { rebuildRegistry } from '../src/core/registry.js';
 
 const needsPermissions = process.platform === 'win32' || !process.getuid || process.getuid() === 0;
 
@@ -16,16 +16,10 @@ async function fixture(t, mode) {
     for (const directory of writableOnCleanup) await chmod(directory, 0o755);
     await rm(root, { recursive: true, force: true });
   });
-  const vaultPath = path.join(root, 'vault');
-  const oldTarget = path.join(root, 'old');
+  const { vaultPath, targetPath: oldTarget, options } = await seedAssignedTarget(root, {
+    targetDirectory: 'old', skills: { demo: '# Demo\n' }, mode, autoImport: false,
+  });
   const nextTarget = path.join(root, 'new');
-  const options = { vaultPath, deviceId: 'local' };
-  const source = path.join(vaultPath, 'skills', 'demo');
-  await mkdir(source, { recursive: true });
-  await writeFile(path.join(source, 'SKILL.md'), '# Demo\n');
-  await rebuildRegistry(vaultPath);
-  await addTarget({ ...options, name: 'codex', targetPath: oldTarget, mode, autoImport: false });
-  await installSkill({ ...options, skillName: 'demo', targets: ['codex'] });
   await applyLinks(options);
   await writeFile(path.join(oldTarget, 'local-note.txt'), 'Keep local\n');
   const stateFiles = [

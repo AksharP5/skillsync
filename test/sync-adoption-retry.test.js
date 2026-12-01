@@ -1,23 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
+import { writeSkill } from '../test-support/skill.js';
 import { addTarget, installSkills, loadLocalDevice, managedProjections, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
-async function makeSkill(directory, body = '# Complete skill\n') {
-  await mkdir(directory, { recursive: true });
-  await writeFile(path.join(directory, 'SKILL.md'), body);
-}
-
 for (const mode of ['copy', 'symlink']) {
   test(`failed ${mode} adoption report preserves the baseline and ordinary sync retry`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-adoption-retry-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-adoption-retry-');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local', pull: false, pushChanges: false };
     const targetPath = path.join(root, 'target');
     const destination = path.join(targetPath, 'demo');
@@ -25,7 +20,7 @@ for (const mode of ['copy', 'symlink']) {
     await scanTargets(options);
     const before = await loadLocalDevice(options.vaultPath, 'local');
     const content = '---\nname: demo\n---\n# Complete user-authored skill\n';
-    await makeSkill(destination, content);
+    await writeSkill(destination, content);
 
     const statePath = path.join(options.vaultPath, 'state', 'local.json');
     const failure = Object.assign(new Error('Simulated full report filesystem'), { code: 'ENOSPC' });
@@ -65,8 +60,7 @@ for (const mode of ['copy', 'symlink']) {
 }
 
 test('cleanup uses the current local scan and keeps every other device reference', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-staged-cleanup-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-staged-cleanup-');
   const vaultPath = path.join(root, 'vault');
   const options = { vaultPath, deviceId: 'local', pushChanges: false };
   const remote = { vaultPath, deviceId: 'other' };
@@ -78,9 +72,9 @@ test('cleanup uses the current local scan and keeps every other device reference
       for (const reference of ['none', 'detected', 'assigned', 'both', 'global']) {
         const name = `${before ? 'seen' : 'new'}-${now ? 'present' : 'absent'}-${reference}`;
         cases.push({ name, before, now, reference });
-        await makeSkill(path.join(vaultPath, 'skills', name), `# Canonical ${name}\n`);
-        if (before) await makeSkill(path.join(target, name), `# Standalone ${name}\n`);
-        if (reference === 'detected' || reference === 'both') await makeSkill(path.join(otherTarget, name));
+        await writeSkill(path.join(vaultPath, 'skills', name), `# Canonical ${name}\n`);
+        if (before) await writeSkill(path.join(target, name), `# Standalone ${name}\n`);
+        if (reference === 'detected' || reference === 'both') await writeSkill(path.join(otherTarget, name), '# Complete skill\n');
       }
     }
   }
@@ -93,7 +87,7 @@ test('cleanup uses the current local scan and keeps every other device reference
   await scanTargets(remote);
   await scanTargets(options);
   for (const { name, before, now } of cases) {
-    if (!before && now) await makeSkill(path.join(target, name), `# Standalone ${name}\n`);
+    if (!before && now) await writeSkill(path.join(target, name), `# Standalone ${name}\n`);
     if (before && !now) await rm(path.join(target, name), { recursive: true });
   }
   await setVaultPolicy({ vaultPath, name: 'delete_unassigned_skills', enabled: true });

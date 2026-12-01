@@ -77,6 +77,8 @@ SkillSync stores local configuration in `~/.config/skillsync/config.json`. Read 
 
 Relative vault paths passed to `setup --path` or `connect --path`, target paths, and `--scan-path` values are saved as absolute paths based on the directory where you configure them. Later commands and the background service keep using those locations. To anchor a relative path saved by an older version, rerun its setup, connect, or target-add command from the original directory.
 
+Choose the root of the vault's Git checkout for `--path`. You can use a linked worktree or clone a new vault inside an unrelated Git repository. A SkillSync vault cannot itself contain another checkout. If an existing vault path resolves to a different Git worktree, SkillSync reports that root and stops before writing vault data.
+
 ## Interactive UI
 
 Run SkillSync without a command:
@@ -288,13 +290,15 @@ skillsync plugins status --agent claude
 
 With auto-adoption on, a plugin you install with `claude plugin install` or `/plugin` on one assigned device is installed on the others at their next sync. SkillSync imports user-scope plugins from `claude plugin list`. It skips project and local scope installs, plugins loaded from `~/.claude/skills` (`@skills-dir`), plugins synced from your claude.ai account, and plugins from marketplaces that another device couldn't add the same way: ones added from a local folder or file, and Git marketplaces that use a sparse checkout or a custom `marketplace.json` path.
 
-Claude Code keeps managing plugin files and versions; SkillSync never copies them into the vault. A Claude profile records where each third-party marketplace comes from, such as `hyperframes` from `heygen-com/hyperframes`. A device without that marketplace adds it with `claude plugin marketplace add` before installing. Anthropic's built-in directory needs no entry.
+Claude Code keeps managing plugin files and versions; SkillSync never copies them into the vault. A Claude profile records where each third-party marketplace comes from, such as `hyperframes` from `heygen-com/hyperframes`. A device without that marketplace adds it with `claude plugin marketplace add` before installing. Anthropic's built-in directory needs no entry. An older report made with a different marketplace order can appear pending until that device syncs with the updated client.
 
-A plugin installed on a device from a marketplace that was added there from a local folder or file is left alone, even if another device has a plugin with the same name. If such a local marketplace has the name of a marketplace in the profile, its plugins are not installed from it, and status shows the conflict.
+A marketplace backed by a local folder, file, sparse checkout, or custom manifest stays on its device. SkillSync skips installs and updates from those sources, even when another device has a plugin with the same name. Status shows the conflict when a desired plugin could not be installed. If marketplace checkout metadata is unreadable or invalid, SkillSync reports an inspection failure and retries on the next sync.
 
-Claude Code auto-updates its official marketplaces, but third-party marketplaces stay off unless you turn auto-update on in `/plugin`. SkillSync never edits Claude Code's settings. Instead, at most once a day, each device with a Claude profile runs `claude plugin marketplace update` for the profile's third-party marketplaces and `claude plugin update` for the profile's installed plugins. The service and `skillsync sync` run this after skill sync finishes, so it never holds up the sync that started it or blocks another sync, and a run stops after 10 minutes. A sync whose push fails skips the daily update until a sync succeeds. If an update fails, `skillsync plugins status` shows the error until the next daily attempt. If you prefer Claude Code's own auto-update, turn it on for a marketplace from the Marketplaces tab in `/plugin`; the daily update does no harm either way. Restart Claude Code to load updated plugins.
+Claude Code auto-updates its official marketplaces, but third-party marketplaces stay off unless you turn auto-update on in `/plugin`. SkillSync never edits Claude Code's settings. At most once a day, each device with a Claude profile runs `claude plugin marketplace update` for marketplaces with the same source as the profile. It runs `claude plugin update` for installed user-scope plugins in the profile, skipping local-only plugins and plugins whose marketplace source differs from the profile. The service and `skillsync sync` run this after skill sync finishes, so it never holds up the sync that started it or blocks another sync, and a run stops after 10 minutes. A sync whose push fails skips the daily update until a sync succeeds. If an update fails, `skillsync plugins status` shows the error until the next daily attempt. If you prefer Claude Code's own auto-update, turn it on for a marketplace from the Marketplaces tab in `/plugin`; the daily update does no harm either way. Restart Claude Code to load updated plugins.
 
 ### Failures and removals
+
+If a local plugin inspection fails, `skillsync plugins status` identifies the last reported inventory or says that no report exists. It only lists missing or disabled plugins for the assigned profile revision.
 
 When an install fails, `skillsync sync`, the service log, and `skillsync plugins use` show why, and `skillsync plugins status` lists it as failed with the reason, for example a plugin that needs approval in `/plugin`. The service does not retry that install until the profile changes. Run `skillsync sync` or `skillsync plugins use` to retry it now. A sync that cannot reach Codex or Claude Code reports it and keeps syncing skills.
 
@@ -474,7 +478,8 @@ The vault keeps cross-device assignments separate from device-reported local sta
 skills/          canonical skill folders
 devices/         desired assignments, editable from any connected device
 state/           local targets and inventory reported by each device
-globals/agents/  named global instruction profiles
+globals/AGENTS.md  the shared global instruction profile
+globals/agents/  other named global instruction profiles
 globals/assignments/  each device's selected instruction profile
 plugins/profiles/  named Codex plugin selections
 plugins/assignments/  each device's selected plugin profile
@@ -540,7 +545,7 @@ Vault deletion validates every desired device document before rewriting assignme
 
 Explicit deletion and automatic cleanup support imported read-only directories, including the skill root. They retain the complete skill with its original permissions under Git's private `skillsync/deleted-skills/` directory, or `.skillsync-local/deleted-skills/` in a plain vault. These backups stay on this device, are not indexed as skills, and are not automatically pruned. With Git metadata on another filesystem, deletion stages beside the skill and copies the backup into Git metadata before updating assignments and the registry.
 
-If a metadata write fails, deletion rolls back the skill, registry entry, and any assignment changes. If rollback also fails, SkillSync reports both errors. Repair the reported error and retry deletion.
+If a metadata write fails, deletion restores the skill and the original bytes and permissions of changed registry and assignment files. If rollback also fails, SkillSync reports both errors. Repair the reported error and retry deletion.
 
 By default, unused skills remain in the vault. To clean them up automatically during full syncs:
 
@@ -637,6 +642,8 @@ skillsync status
 skillsync installed
 skillsync installed --device workstation
 ```
+
+On the current device, `skillsync installed` shows when sync will switch a managed skill between copy and symlink mode. If a managed copy contains local edits, it reports them before suggesting a mode change.
 
 The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. It uses a macOS LaunchAgent or a Linux systemd user service.
 

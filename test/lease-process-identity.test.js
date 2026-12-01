@@ -1,23 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
-import fs, { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import fs, { mkdir, writeFile } from 'node:fs/promises';
 import { once } from 'node:events';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { acquireDirectoryLease } from '../src/core/lease.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
-async function temporaryRoot(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-lease-identity-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  return root;
-}
-
 test('a worker cannot replace a live lease held by another worker in the same process', async (t) => {
-  const root = await temporaryRoot(t);
+  const root = await tempDir(t);
   const release = await acquireDirectoryLease(root);
   t.after(release);
   const moduleUrl = new URL('../src/core/lease.js', import.meta.url);
@@ -33,16 +27,21 @@ test('a worker cannot replace a live lease held by another worker in the same pr
     }
   `;
   const worker = new Worker(new URL(`data:text/javascript,${encodeURIComponent(source)}`), { workerData: root });
-  t.after(() => worker.terminate());
+  const exited = once(worker, 'exit');
+  let message;
+  worker.once('message', (result) => { message = result; });
 
-  const [message] = await once(worker, 'message');
+  // The worker delivers all messages before its final exit event.
+  const [exitCode] = await exited;
+  assert.equal(exitCode, 0, 'Lease worker exited unsuccessfully');
+  assert.equal(typeof message, 'string', 'Lease worker exited without a result');
   assert.match(message, /Another SkillSync apply is already running/);
 });
 
 test('a stale lock is reclaimed after its PID is reused during the same boot', {
   skip: !existsSync(`/proc/${process.ppid}/stat`),
 }, async (t) => {
-  const root = await temporaryRoot(t);
+  const root = await tempDir(t);
   const lock = path.join(root, 'lock');
   await mkdir(lock);
   await writeFile(path.join(lock, 'owner.json'), JSON.stringify({
@@ -58,7 +57,7 @@ test('a stale lock is reclaimed after its PID is reused during the same boot', {
 
 for (const layout of ['current', 'legacy']) {
   test(`a ${layout} owner whose record cannot be read keeps its lease, while a stale malformed record can be reclaimed`, async (t) => {
-    const root = await temporaryRoot(t);
+    const root = await tempDir(t);
     const release = await acquireDirectoryLease(root);
     t.after(release);
     const lock = path.join(root, 'lock');
