@@ -296,6 +296,8 @@ Claude Code auto-updates its official marketplaces, but third-party marketplaces
 
 ### Failures and removals
 
+If a local plugin inspection fails, `skillsync plugins status` identifies the last reported inventory or says that no report exists. It only lists missing or disabled plugins for the assigned profile revision.
+
 When an install fails, `skillsync sync`, the service log, and `skillsync plugins use` show why, and `skillsync plugins status` lists it as failed with the reason, for example a plugin that needs approval in `/plugin`. The service does not retry that install until the profile changes. Run `skillsync sync` or `skillsync plugins use` to retry it now. A sync that cannot reach Codex or Claude Code reports it and keeps syncing skills.
 
 To stop syncing a plugin:
