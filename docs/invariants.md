@@ -2,6 +2,16 @@
 
 The checks below call the production implementation. The proofs assume ordinary successful filesystem operations except at the explicitly injected failure points. They cover cooperating SkillSync processes on one checkout. External edits, abrupt power loss and differences between filesystems require separate evidence.
 
+## Staged matrix saves
+
+The editor syncs before staging, so that preflight may already publish earlier work. It holds the vault references lease from the fresh assignment comparison through the last write. Any other cooperating assignment writer finishes before the comparison or runs after this batch. Each changed cell advances its device's desired generation once, and only affected manifests and any missing reports are written.
+
+Before the first write, a private record stores the physical vault root, Git HEAD, and each file's original and staged versions. A version is either absence or exact bytes and ordinary permission bits. After a stop between atomic writes, the completed prefix has the staged versions and the rest have their originals. While the record exists, SkillSync recovers under references before another assignment operation, pull, or Git staging. Projection planning takes its desired snapshot under references before deployment.
+
+Recovery checks all recorded files before restoring any. A file already at its original version can be skipped. Otherwise it must match the staged version, and recovery rechecks HEAD, containment, regular-file status and the version immediately before restoring it. Each successful restore changes one staged file back to its original, so every interruption leaves each file at one of those two versions. By induction, retry after storage repair restores the entire original batch. If the initial check finds changed HEAD, a different vault root, or a file matching neither version, recovery preserves the files and the record for review. Equal bytes and permissions provide the same evidence even if someone recreated the recorded version.
+
+Clearing the record after a complete save is the local commit point. A later Git failure leaves the complete batch for ordinary sync to publish. Git staging holds references. A separate gate serializes matrix saves with Git staging and commit, and user hooks run outside references. The argument assumes successful checkpoint writes, stable paths and cooperating writers. Concurrent manual edits, external Git commands and power loss fall outside the lease. The filesystem property checks 48 write boundaries and 110 recovery interruptions for batches of one to three files. [Filesystem recovery property](../test/matrix-assignment-recovery.test.js) · [CLI recovery and publication](../test/matrix-edit.test.js)
+
 ## Assignment changes
 
 For a single skill, let `B` be its current set of destinations. Local targets and the global assignment are distinct elements. For an explicit, nonempty request `R`, installation yields `B ∪ R`, replacement yields `R`, and removal yields `B ∖ R`. With an empty request, installation and replacement select all configured local targets. Removal clears every destination.
@@ -10,11 +20,27 @@ The representation splits the set into a list of local targets and one global me
 
 [The persisted-state test](../test/assignment-properties.test.js) runs all 192 combinations of prior state, request and operation for two local targets and the global assignment. It also checks the generation, the unrelated skill and the matrix diff after reading the manifest back.
 
+An effective assignment change requires a strictly newer safe integer for the desired generation. No-op edits preserve the existing generation. A matrix batch checks every changed cell before writing, and vault deletion restores the skill if a device generation blocks removal. [Generation boundary](../test/assignment-generation-boundary.test.js)
+
+## Cleanup eligibility
+
+For a single inventory revision, let `N` be the registered names, `T` the keys of all devices’ target assignment maps, `G` the names in their global assignments, and `D` the names in their reported scans. For distinct ASCII names, `listUnusedSkills` returns `N ∖ (T ∪ G ∪ D)`. Assume all manifests were read successfully, and use the current scan only when its revision matches.
+
+To see this, start with an empty set. For each device, `presentSkillNames` inserts every key of the target assignment map, every global assignment, and each nonempty reported name. Set insertion preserves existing members. By induction over devices, the final set is exactly `T ∪ G ∪ D`. Filtering registered names by nonmembership gives the result. This proves eligibility for a fixed revision. A later assignment changes the input, and a rejected push may require restoring an already swept folder.
+
+In two Git clones, a device can gain any subset of the three references after the sweeping device enumerates unused skills. The [eight-case regression](../test/cleanup-assignment-race.test.js) checks the final registry and file contents after reconciliation, including the empty subset. It exercises one ordering of the two pushes.
+
 ## Registry publication
 
 Before serialization, two imports of different skills could both read the same registry, create both folders and each write a snapshot containing only its own addition. Both returned success. Now the references lease covers comparison, import, registry publication and rollback. Assuming cooperating importers, the next successful import reads the preceding winner's registry. Induction over those successful imports therefore preserves the union of their skill names. Contending callers can retry a busy result. A caller which supplies its own full registry snapshot still owns its freshness.
 
 On first use, publishing a complete temporary file with an exclusive hard link gives initialization a single decision point. A successful link publishes the default. An existing valid destination wins. Filesystems without hard links use a lease and recheck the destination before writing. This prevents an earlier missing-file observation from overwriting a later import or policy update. The tests force that interleaving and start independent processes against an empty vault. [Registry publication and first reads](../test/registry-concurrency.test.js)
+
+## Instruction import
+
+Let `B` be the bytes returned by the initial read of the source. Assume existing vault profiles stay unchanged while the importer holds the instructions lease. If the requested profile exists, the import proceeds exactly when its bytes equal `B`. If the requested profile is new and deduplication is enabled, the importer reuses a candidate only after comparing both its hash and its bytes to `B`. In every remaining successful case it writes `B` to a new profile. These cases exhaust profile selection, so the selected canonical Markdown has contents `B` regardless of any later edit to the input file. This argument begins at the completed read and ends at profile selection.
+
+Previously, changing the source from different to equal bytes after the first read could make the importer accept a conflicting existing profile. Changing it back the other way could reject a legitimate match. The regression checks both edits for an explicitly requested existing profile and for duplicate discovery, then reads the deployed Markdown. [Concurrent source edits](../test/instructions-mutation-recovery.test.js)
 
 ## Backup retention
 
@@ -48,13 +74,17 @@ For one selector under a valid profile, membership requires that the selector ha
 
 The initial set contains the stored selectors. By induction over assignments and their installed entries, each eligible entry adds precisely its selector. All other entries leave the set unchanged. The final removal loop subtracts exactly its input set. Normalization sorts and deduplicates without changing membership. This proves the rule for any finite inventory under the provider's portability rules. Marketplace source selection and the behavior of external provider CLIs fall outside that argument. [Profile membership and provider integration tests](../test/plugins.test.js)
 
+## Supported Node versions
+
+The package manifest, the lockfile root and the locked prompt dependency must declare the same Node engine alternatives. A range accepts a version if any alternative accepts it, so sorting the alternatives preserves membership for every version. When npm is available, `npm query` checks seven accepted and eight rejected versions against the manifest and the locked dependency. These cover the 20.17, 22.13 and 23.5 cutoffs, Node 24 and the excluded 19 and 21 lines. The three prerelease cases are release candidates at the cutoffs, where semver's default rules and npm's install check agree. The exact comparison establishes parity under either set of rules. CI separately exercises four Node versions on two operating systems. [Package declarations](../test/cli-startup.test.js) · [CI matrix](../.github/workflows/ci.yml)
+
 ## Git recovery
 
 A rebase started by sync must leave the user on the original branch if conflict resolution fails and Git can abort. The previous implementation aborted when the resolver declined a conflict but left HEAD detached when it threw. Both cases now use Git's abort operation. The test verifies the exact branch, commit, index, conflicted file and unrelated autostashed local edit in an actual checkout. A separate test starts a rebase outside SkillSync and checks that sync preserves its staged resolution. [Sync-started rebase](../test/git.test.js) · [User-started rebase](../test/provider-regressions.test.js)
 
 ## Historical coverage
 
-The following regression families have executable properties with explicit domains. Each row names what varies and what a user should observe.
+The [historical coverage index](historical-regressions.md) maps each original fix to its current regression tests. The following families have executable properties with explicit domains. Each row names what varies and what a user should observe.
 
 | Historical fixes | Domain checked | Observable result |
 | --- | --- | --- |
@@ -74,11 +104,4 @@ The following regression families have executable properties with explicit domai
 | #177, #194, #64 | Inherited and login-only executable locations, equivalent add requests, combinations of provider package versions, authentication policy and bundled plugins | Tool detection follows the inherited environment. Repeated adds leave Git history intact. Provider-only metadata changes preserve the durable report. [Executable lookup](../test/command-exists.test.js), [repeated adds](../test/repeated-add.test.js), [plugins](../test/plugins.test.js) |
 | #195 | Every single byte split of a string containing one-, two-, three- and four-byte UTF-8 characters, with two exit statuses | Captured stdout and stderr preserve the original bytes as text on success and failure. [Child processes](../test/subprocess-utf8.test.js) |
 
-The first-parent history ending at `45c4166` contains 133 commits with a `fix` subject. A single commit can address several bugs. To find the test files changed by each original fix, including commits that changed none, run the following command from a clone with that history.
-
-```sh
-git log 45c4166 --first-parent --grep='^fix' --format='%h %s' --name-only |
-  awk '/^[0-9a-f]+ / {print "\n" $0} /^test\/.*\.test\.js$/ {print "  " $0}'
-```
-
-The original diff identifies the failing examples. Many remain specific to one fixture or process schedule. For instance, the Linux service path escaping checks use specific percent and dollar strings. The two-clone cleanup race tests exercise particular orders of events. The eight CI jobs exercise the supported Node and operating system combinations. Power loss during storage writes and arbitrary schedules between Git, other processes and the filesystem remain outside these proofs.
+Several different faults can share a fix commit. The historical index records where those faults still have individual regression examples. CI exercises the supported Node and operating system combinations. Power loss during storage writes and arbitrary schedules between Git, other processes and the filesystem remain outside these proofs.
