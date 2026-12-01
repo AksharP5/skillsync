@@ -476,7 +476,8 @@ The vault keeps cross-device assignments separate from device-reported local sta
 skills/          canonical skill folders
 devices/         desired assignments, editable from any connected device
 state/           local targets and inventory reported by each device
-globals/agents/  named global instruction profiles
+globals/AGENTS.md  the shared global instruction profile
+globals/agents/  other named global instruction profiles
 globals/assignments/  each device's selected instruction profile
 plugins/profiles/  named Codex plugin selections
 plugins/assignments/  each device's selected plugin profile
