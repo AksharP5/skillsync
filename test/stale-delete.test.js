@@ -2,12 +2,13 @@ import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
 import { writeCliConfig } from '../test-support/cli.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
+import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
@@ -25,8 +26,7 @@ async function fixture(t) {
   }
   await git(['init', '--bare', '-b', 'main', remote]);
   await clone(a);
-  await mkdir(path.join(a, 'skills', 'demo'), { recursive: true });
-  await writeFile(path.join(a, 'skills', 'demo', 'SKILL.md'), '# Demo\n');
+  await makeSkill(path.join(a, 'skills'), 'demo', '# Demo\n');
   await git(['add', '-A'], a);
   await git(['commit', '-m', 'seed skill'], a);
   await git(['push', '-u', 'origin', 'main'], a);
@@ -80,9 +80,7 @@ for (const interactive of [false, true]) {
     await assert.rejects(lstat(path.join(target, 'demo')), { code: 'ENOENT' });
     assert.deepEqual((await loadDevice(b, 'b')).installed, {});
 
-    const source = path.join(root, 'source');
-    await mkdir(source);
-    await writeFile(path.join(source, 'SKILL.md'), '# Demo\n');
+    const source = await makeSkill(root, 'source', '# Demo\n');
     await cli('a', ['add', source, '--name', 'demo', '--yes']);
     await cli('b', ['sync']);
 

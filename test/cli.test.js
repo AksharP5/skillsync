@@ -22,6 +22,7 @@ import path from 'node:path';
 import { cliEnv, cliPath, runCli, writeCliConfig } from '../test-support/cli.js';
 import { seedReadmeVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
+import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
@@ -226,13 +227,6 @@ test('group generation rejects malformed config before committing or deleting pa
     assert.deepEqual(await Promise.all(files.map((file) => readFile(path.join(vault, file), 'utf8'))), before);
   }
 });
-
-async function makeSkill(root, name, body = '# Skill\n') {
-  const dir = path.join(root, name);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), body);
-  return dir;
-}
 
 async function configuredVault(t, { checkout = '.skillsync/repo', deviceId = 'test-device' } = {}) {
   const home = await tempDir(t);
