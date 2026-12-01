@@ -5,13 +5,44 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
   applyGlobalInstructions,
   importGlobalInstructionsProfile,
   reconcileGlobalInstructionProviders,
+  selectGlobalInstructionsProfile,
 } from '../src/core/instructions.js';
+
+test('instruction backups preserve long and short filenames without replacing existing backups', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-01T12:34:56.789Z') });
+  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-instruction-backups-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vaultPath = path.join(root, 'vault');
+  const profile = '# Shared instructions\n';
+  await mkdir(path.join(vaultPath, 'globals'), { recursive: true });
+  await writeFile(path.join(vaultPath, 'globals', 'AGENTS.md'), profile);
+
+  const short = path.join(root, 'AGENTS.md.skillsync-backup-20261001123456789');
+  const fallback = path.join(root, 'instructions.skillsync-backup-20261001123456789');
+  await writeFile(short, '# Earlier short backup\n');
+  await writeFile(fallback, '# Earlier long backup\n');
+  const paths = ['AGENTS.md', `${'a'.repeat(240)}.md`, `${'b'.repeat(240)}.md`].map((name) => path.join(root, name));
+  const contents = ['# Original short\n', '# Original long A\n', '# Original long B\n'];
+  for (const [index, destination] of paths.entries()) await writeFile(destination, contents[index]);
+
+  const { backups } = await selectGlobalInstructionsProfile({ vaultPath, deviceId: 'local', profile: 'shared', targetPaths: paths });
+  assert.deepEqual(backups.map(({ backup }) => backup), [`${short}-1`, `${fallback}-1`, `${fallback}-2`]);
+  assert.equal(await readFile(short, 'utf8'), '# Earlier short backup\n');
+  assert.equal(await readFile(fallback, 'utf8'), '# Earlier long backup\n');
+  for (const [index, { destination, backup }] of backups.entries()) {
+    assert.equal(destination, paths[index]);
+    assert.equal(await readFile(backup, 'utf8'), contents[index]);
+    assert.equal((await lstat(destination)).isSymbolicLink(), true);
+    assert.equal(await readFile(destination, 'utf8'), profile);
+  }
+});
 
 test('a later instruction backup failure restores active files and permits the same import to retry',
   { skip: !process.getuid || process.getuid() === 0 }, async (t) => {
@@ -62,8 +93,7 @@ test('a later instruction backup failure restores active files and permits the s
   });
 
 test('failed instruction restoration keeps its backup and still restores other active files', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-instruction-restore-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-instruction-restore-');
   const destinations = ['first.md', 'second.md', 'third.md'].map((name) => path.join(root, name));
   const contents = ['# First\n', '# Second\n', '# Third\n'];
   for (const [index, destination] of destinations.entries()) {

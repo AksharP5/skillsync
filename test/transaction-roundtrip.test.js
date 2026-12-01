@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { writeJson, writePrivateJson } from '../src/core/fs.js';
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
 
 async function snapshot(file) {
@@ -29,8 +30,10 @@ test('every failed operation prefix restores the original targets and permits th
   await fs.writeFile(path.join(source, 'SKILL.md'), '# Replacement');
   const operations = [];
   for (const kind of ['absent', 'file', 'directory', 'link']) {
+    // These directory names fit the filesystem, but appending a UUID would make them too long.
+    const prefix = kind === 'directory' ? 'long-'.repeat(44) : '';
     for (const type of ['copy', 'remove', 'symlink']) {
-      const destination = path.join(target, `${kind}-${type}`);
+      const destination = path.join(target, `${prefix}${kind}-${type}`);
       if (kind === 'file') await fs.writeFile(destination, type, { mode: 0o650 });
       if (kind === 'link') await fs.symlink('missing-relative-target', destination);
       if (kind === 'directory') {
@@ -59,4 +62,24 @@ test('every failed operation prefix restores the original targets and permits th
   }
   await rollbackLatestFilesystemBackup(options);
   assert.deepEqual(await snapshot(target), original);
+});
+
+test('atomic JSON writers publish and clean up beside long filenames', async (t) => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-long-json-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const writes = [
+    ['public', writeJson],
+    ['private', writePrivateJson],
+    ['exclusive', (file, value) => writeJson(file, value, { exclusive: true })],
+  ];
+  for (const [kind, write] of writes) {
+    const file = path.join(root, `${'long-'.repeat(44)}${kind}.json`);
+    await write(file, { revision: 1 });
+    const replace = () => write(file, { revision: 2 });
+    const exclusive = kind === 'exclusive';
+    if (exclusive) await assert.rejects(replace, { code: 'EEXIST' });
+    else await replace();
+    assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), { revision: exclusive ? 1 : 2 });
+  }
+  assert.equal((await fs.readdir(root)).length, writes.length);
 });

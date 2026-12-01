@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkills, loadDevice, loadLocalDevice, planLinks, saveDevice, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
@@ -15,8 +16,7 @@ const exec = promisify(execFile);
 const deviceModule = new URL('../src/core/device.js', import.meta.url).href;
 
 test('invalid detected names preserve the last valid inventory and remain recoverable', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-names-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-scan-names-');
   const scanPath = path.join(root, 'scan');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
   await addTarget({ ...options, name: 'codex', targetPath: scanPath, autoImport: false });
@@ -49,8 +49,7 @@ test('invalid detected names preserve the last valid inventory and remain recove
 
 for (const throughSymlink of [false, true]) {
   test(`a realpath failure on a ${throughSymlink ? 'symlinked' : 'direct'} skill preserves the report until retry`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-realpath-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-scan-realpath-');
     const scan = path.join(root, 'scan');
     const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
     await mkdir(path.join(scan, 'seen'), { recursive: true });
@@ -117,8 +116,7 @@ for (const throughSymlink of [false, true]) {
 }
 
 test('missing scan roots and unresolvable links leave neighboring skills and links intact', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-safety-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-scan-safety-');
   const scanPath = path.join(root, 'scan');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'test-device' };
   await addTarget({ ...options, name: 'codex', targetPath: scanPath });
@@ -137,8 +135,7 @@ test('missing scan roots and unresolvable links leave neighboring skills and lin
 });
 
 test('scan persistence is locale independent while inspection retains display order', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-scan-collation-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-scan-collation-');
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   const options = { vaultPath, deviceId: 'local' };

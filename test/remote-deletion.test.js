@@ -1,10 +1,12 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, lstat, mkdir, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { crossFilesystemTempDir, tempDir } from '../test-support/temp-dir.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { addTarget, installSkill, loadLocalDevice } from '../src/core/device.js';
 import { commitAllIfChanged, git, gitPrivatePath } from '../src/core/git.js';
@@ -14,8 +16,7 @@ import { syncVault } from '../src/core/sync.js';
 const cache = Buffer.from([0, 255, 10, 123, 34, 108, 111, 99, 97, 108, 34, 58, 116, 114, 117, 101, 125]);
 
 async function deletionFixture(t, { ignore = 'root', mode = 'symlink', gitDir, extraSkills = [] } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-remote-deletion-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-remote-deletion-');
   const remote = path.join(root, 'remote.git');
   const local = path.join(root, 'local');
   const other = path.join(root, 'other');
@@ -26,7 +27,6 @@ async function deletionFixture(t, { ignore = 'root', mode = 'symlink', gitDir, e
   await git(['init', '--bare', remote]);
   await git(['clone', '--no-local', ...(gitDir ? ['--separate-git-dir', gitDir] : []), remote, local]);
   await git(['checkout', '-b', 'main'], local);
-  await configureUser(local);
   await ensureVault(local);
   await writeFile(path.join(local, '.gitignore'), ignore === 'skill' ? '' : '**/cache.bin\n');
   await mkdir(skill, { recursive: true });
@@ -45,25 +45,13 @@ async function deletionFixture(t, { ignore = 'root', mode = 'symlink', gitDir, e
   await git(['push', '-u', 'origin', 'main'], local);
   await git(['symbolic-ref', 'HEAD', 'refs/heads/main'], remote);
   await git(['clone', '--no-local', remote, other]);
-  await configureUser(other);
   if (ignore !== 'none') await writeFile(path.join(skill, 'cache.bin'), cache);
   return { root, remote, local, other, target, skill, options };
 }
 
 async function crossFilesystemFixture(t) {
-  let metadata;
-  try {
-    if ((await stat('/dev/shm')).dev === (await stat(tmpdir())).dev) {
-      t.skip('requires writable /dev/shm on another filesystem');
-      return null;
-    }
-    metadata = await mkdtemp('/dev/shm/skillsync-remote-deletion-git-');
-  } catch (error) {
-    if (!['ENOENT', 'ENOTDIR', 'EACCES', 'EROFS'].includes(error.code)) throw error;
-    t.skip('requires writable /dev/shm on another filesystem');
-    return null;
-  }
-  t.after(() => rm(metadata, { recursive: true, force: true }));
+  const metadata = await crossFilesystemTempDir(t, tmpdir(), 'skillsync-remote-deletion-git-');
+  if (!metadata) return null;
   return deletionFixture(t, { ignore: 'skill', gitDir: path.join(metadata, 'git') });
 }
 
@@ -95,13 +83,6 @@ async function preservedSkills(local) {
   return Object.values(await remnantEntries(root))
     .flatMap((backup) => Object.entries(backup))
     .sort(([left], [right]) => left.localeCompare(right));
-}
-
-async function configureUser(repo) {
-  await git(['config', 'user.name', 'SkillSync Test'], repo);
-  await git(['config', 'user.email', 'test@example.invalid'], repo);
-  await git(['config', 'commit.gpgsign', 'false'], repo);
-  await git(['config', 'core.hooksPath', '/dev/null'], repo);
 }
 
 async function deleteRemotely({ other }, { push = true } = {}) {

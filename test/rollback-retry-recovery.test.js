@@ -2,17 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 for (const deferRecovery of [false, true]) {
   const recovery = deferRecovery ? 'during the next apply' : 'immediately';
   test(`a partial manual rollback recovers ${recovery} and preserves both attempts`, async (t) => {
-    const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-rollback-retry-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-rollback-retry-');
     const vaultPath = path.join(root, 'vault');
     const target = path.join(root, 'target');
     const destinations = ['first', 'second'].map((name) => path.join(target, name));
@@ -61,8 +60,7 @@ for (const deferRecovery of [false, true]) {
 
 for (const damage of ['invalid JSON', 'unknown state', 'unreadable link']) {
   test(`rollback stops at a backup with ${damage} and skips unfinished backups after repair`, async (t) => {
-    const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-latest-backup-'));
-    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-latest-backup-');
     const vaultPath = path.join(root, 'vault');
     const target = path.join(root, 'target');
     const destination = path.join(target, 'demo');
@@ -105,8 +103,7 @@ for (const damage of ['invalid JSON', 'unknown state', 'unreadable link']) {
 }
 
 test('a failed capture preserves live files and earlier rollback even when its cleanup fails', async (t) => {
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-capture-cleanup-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-capture-cleanup-');
   const target = path.join(root, 'target');
   await fs.mkdir(target);
   const files = ['a', 'b'].map((name) => path.join(target, name));
@@ -153,8 +150,7 @@ test('a failed capture preserves live files and earlier rollback even when its c
 });
 
 test('interrupting rollback snapshot capture keeps local edits and releases the space for retry', async (t) => {
-  const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-rollback-capture-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-rollback-capture-');
   const vaultPath = path.join(root, 'vault');
   const target = path.join(root, 'target');
   await fs.mkdir(target);
