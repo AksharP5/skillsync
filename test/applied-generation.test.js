@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { installSkill, loadDevice, managedProjections } from '../src/core/device.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -19,23 +19,15 @@ for (const alreadyApplied of [false, true]) {
     const options = { ...device, pull: false, pushChanges: false };
     const planned = await installSkill({ ...options, skillName: 'first', targets: ['codex'] });
     if (alreadyApplied) await syncVault(options);
-    const readdir = fs.readdir;
     let changed = false;
-    const mocked = t.mock.method(fs, 'readdir', async (...args) => {
+    await scopedMock(t, 'readdir', async (readdir, ...args) => {
       const entries = await readdir(...args);
       if (!changed && args[0] === targetPath) {
         changed = true;
         await installSkill({ ...options, skillName: 'second', targets: ['codex'] });
       }
       return entries;
-    });
-    syncBuiltinESMExports();
-    try {
-      await syncVault(options);
-    } finally {
-      mocked.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => syncVault(options));
 
     assert.equal(changed, true);
     const pending = await loadDevice(vaultPath, 'local');

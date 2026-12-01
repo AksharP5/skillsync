@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { addTarget, applyLinks, installSkill, removeTarget, rollbackLinks } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -205,20 +205,14 @@ test('staging failure cleans read-only temporary copies and preserves the origin
   const { options, source, destination, targetPath } = await fixture(t);
   await writeFile(path.join(source, 'SKILL.md'), '# Updated\n');
   await rebuildRegistry(options.vaultPath);
-  const realWriteFile = fs.writeFile;
-  const mocked = t.mock.method(fs, 'writeFile', async (file, ...args) => {
+  await scopedMock(t, 'writeFile', async (realWriteFile, file, ...args) => {
     if (path.basename(file) === '.skillsync-owned.json') throw new Error('marker write failed');
     return realWriteFile(file, ...args);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     await assert.rejects(applyLinks(options), /Projection apply failed and was rolled back: marker write failed/);
     await assertSkill(destination, '# Original\n');
     assert.deepEqual(await readdir(targetPath), ['demo']);
-  } finally {
-    mocked.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
   await syncVault(options);
   await assertSkill(destination, '# Updated\n');
 });
@@ -227,24 +221,18 @@ test('read-only cleanup does not require chmod ownership of writable shared dire
   const { options, source, destination, targetPath } = await fixture(t);
   await chmod(destination, 0o775);
   const original = await stat(destination);
-  const realChmod = fs.chmod;
-  const mocked = t.mock.method(fs, 'chmod', async (file, mode) => {
+  await scopedMock(t, 'chmod', async (realChmod, file, mode) => {
     const info = await lstat(file);
     if (file === destination && info.isDirectory() && info.dev === original.dev && info.ino === original.ino) {
       throw Object.assign(new Error('Shared directory is owned by another user'), { code: 'EPERM' });
     }
     return realChmod(file, mode);
-  });
-  syncBuiltinESMExports();
-  try {
+  }, async () => {
     await writeFile(path.join(source, 'SKILL.md'), '# Updated\n');
     await syncVault(options);
     await assertSkill(destination, '# Updated\n');
     assert.deepEqual(await readdir(targetPath), ['demo']);
-  } finally {
-    mocked.mock.restore();
-    syncBuiltinESMExports();
-  }
+  });
 });
 
 test('a read-only target root is never unlocked to create projections', permissionsRequired, async (t) => {

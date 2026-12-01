@@ -4,6 +4,7 @@ import {
   lstat,
   mkdtemp,
   mkdir,
+  readdir,
   readFile,
   readlink,
   realpath,
@@ -21,7 +22,6 @@ import {
   addSkillToVault,
   deleteSkillFromVault,
   loadRegistry,
-  loadVaultConfig,
   rebuildRegistry,
   saveRegistry,
   setVaultPolicy,
@@ -46,7 +46,6 @@ import {
   scanTargets,
   setDeviceAutoImport,
   setGlobalInstructionsProfile,
-  setSkillTargets,
   setTargetAutoImport,
   skillAssignmentCount,
   sweepUnusedSkills,
@@ -78,7 +77,6 @@ import {
   setDraftSkillAssignmentTargets,
   skillDeviceMarker,
   skillDeviceState,
-  skillSelectionChanges,
 } from '../src/core/matrix.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -177,94 +175,114 @@ test('installSkill creates device state and applyLinks creates/removes safe syml
   assert.match(skillStillExists, /# Bog/);
 });
 
-test('device generations distinguish desired assignments from locally applied state', async () => {
-  const root = await tempDir();
-  const { vaultPath: vault } = await seedAssignedTarget(root, {
-    deviceId: 'remote-device', targetDirectory: 'codex-skills', skills: { 'paper-mcp': '# Paper\n' },
+for (const { name, deviceId, directory, apply } of [
+  {
+    name: 'device generations distinguish desired assignments from locally applied state',
+    deviceId: 'remote-device',
+    directory: 'codex-skills',
+    async apply(options) {
+      await applyLinks(options);
+      await markDeviceApplied(options);
+    },
+  },
+  {
+    name: 'sync applies the latest desired generation on the target device',
+    deviceId: 'remote',
+    directory: 'remote-codex',
+    apply: (options) => syncVault({ ...options, pull: false, pushChanges: false }),
+  },
+]) {
+  test(name, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const { options, targetPath } = await seedAssignedTarget(root, {
+      deviceId, targetDirectory: directory, skills: { 'paper-mcp': '# Paper\n' },
+    });
+
+    const pending = await loadDevice(options.vaultPath, deviceId);
+    assert.equal(pending.desired_generation, 1);
+    assert.equal(pending.applied_generation, 0);
+
+    await apply(options);
+
+    const applied = await loadDevice(options.vaultPath, deviceId);
+    assert.equal(applied.desired_generation, pending.desired_generation);
+    assert.equal(applied.applied_generation, applied.desired_generation);
+    assert.equal((await lstat(path.join(targetPath, 'paper-mcp'))).isSymbolicLink(), true);
   });
+}
 
-  const pending = await loadDevice(vault, 'remote-device');
-  assert.equal(pending.desired_generation, 1);
-  assert.equal(pending.applied_generation, 0);
-
-  await applyLinks({ vaultPath: vault, deviceId: 'remote-device' });
-  await markDeviceApplied({ vaultPath: vault, deviceId: 'remote-device' });
-
-  const applied = await loadDevice(vault, 'remote-device');
-  assert.equal(applied.applied_generation, applied.desired_generation);
+test('apply repairs vault-owned dangling projections through physical and aliased targets', async (t) => {
+  const root = await tempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vaultPath = path.join(root, 'vault');
+  const source = await makeSkill(path.join(vaultPath, 'skills'), 'example', '# Canonical\n');
+  await rebuildRegistry(vaultPath);
+  for (const deviceId of ['physical', 'linked-target', 'linked-parent']) {
+    const physical = path.join(root, deviceId, 'dotfiles', 'opencode', 'skills');
+    await mkdir(physical, { recursive: true });
+    let target = physical;
+    if (deviceId === 'linked-target') {
+      target = path.join(root, 'target-alias');
+      await symlink(physical, target, 'dir');
+    }
+    if (deviceId === 'linked-parent') {
+      const alias = path.join(root, 'parent-alias');
+      await symlink(path.dirname(physical), alias, 'dir');
+      target = path.join(alias, 'skills');
+    }
+    const options = { vaultPath, deviceId };
+    await addTarget({ ...options, name: 'opencode', targetPath: target });
+    await installSkill({ ...options, skillName: 'example', targets: ['opencode'] });
+    const projection = path.join(target, 'example');
+    const gone = path.join(vaultPath, 'skills', 'deleted');
+    // Older versions computed relative links from the configured alias.
+    const links = [gone, path.relative(physical, gone)];
+    if (target !== physical) links.push(path.relative(target, source));
+    for (const link of links) {
+      await symlink(link, projection, 'dir');
+      await assert.rejects(realpath(projection), { code: 'ENOENT' });
+      await applyLinks(options);
+      assert.equal(await realpath(projection), await realpath(source));
+      assert.equal(await readFile(path.join(projection, 'SKILL.md'), 'utf8'), '# Canonical\n');
+      assert.equal((await managedProjections(options))[0].status, 'ok');
+      assert.deepEqual((await applyLinks(options)).operations, []);
+      await unlink(projection);
+    }
+  }
 });
 
-test('applyLinks replaces broken vault-owned symlinks instead of failing with EEXIST', async () => {
+test('deleting vault skills removes their dangling links behind a target alias and preserves unrelated dangling links', async (t) => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'opencode-skills');
-  await mkdir(target, { recursive: true });
-  await makeSkill(path.join(vault, 'skills'), 'design-taste-frontend', '# Design\n');
-  await rebuildRegistry(vault);
-
-  const deviceId = 'test-device';
-  await addTarget({ vaultPath: vault, deviceId, name: 'opencode', targetPath: target, mode: 'symlink' });
-  await installSkill({ vaultPath: vault, deviceId, skillName: 'design-taste-frontend', targets: ['opencode'] });
-
-  const link = path.join(target, 'design-taste-frontend');
-  const brokenOwnedTarget = path.join(vault, 'skills', 'missing-skill');
-  await symlink(path.relative(target, brokenOwnedTarget), link, 'dir');
-
-  await applyLinks({ vaultPath: vault, deviceId });
-  await applyLinks({ vaultPath: vault, deviceId });
-
-  const stat = await lstat(link);
-  assert.equal(stat.isSymbolicLink(), true);
-  const resolved = path.resolve(path.dirname(link), await readlink(link));
-  assert.equal(resolved, path.join(vault, 'skills', 'design-taste-frontend'));
-});
-
-test('applyLinks repairs skill links through a symlinked target directory', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const home = path.join(root, 'home');
-  const physicalTarget = path.join(root, 'dotfiles', 'opencode', 'skills');
-  const target = path.join(home, '.config', 'opencode', 'skills');
-  await mkdir(path.join(home, '.config'), { recursive: true });
-  await mkdir(physicalTarget, { recursive: true });
-  await symlink(path.dirname(physicalTarget), path.join(home, '.config', 'opencode'), 'dir');
-  const source = await makeSkill(path.join(vault, 'skills'), 'cohall', '# Cohall\n');
-  await rebuildRegistry(vault);
-
-  const deviceId = 'test-device';
-  await addTarget({ vaultPath: vault, deviceId, name: 'opencode', targetPath: target, mode: 'symlink' });
-  await installSkill({ vaultPath: vault, deviceId, skillName: 'cohall', targets: ['opencode'] });
-
-  const link = path.join(target, 'cohall');
-  await symlink(path.relative(target, source), link, 'dir');
-  await assert.rejects(() => realpath(link), { code: 'ENOENT' });
-
-  await applyLinks({ vaultPath: vault, deviceId });
-
-  assert.equal(await realpath(link), await realpath(source));
-  const [projection] = await managedProjections({ vaultPath: vault, deviceId });
-  assert.equal(projection.status, 'ok');
-});
-
-test('a dangling projection behind a symlinked target directory is removed after its skill is deleted', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'home', '.skillsync', 'repo');
-  const physicalTarget = path.join(root, 'dotfiles-skills');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vaultPath = path.join(root, 'home', '.skillsync', 'repo');
+  const physical = path.join(root, 'dotfiles-skills');
   const target = path.join(root, 'home', '.claude', 'skills');
-  await mkdir(physicalTarget, { recursive: true });
+  const options = { vaultPath, deviceId: 'laptop' };
+  await mkdir(physical, { recursive: true });
   await mkdir(path.dirname(target), { recursive: true });
-  await symlink(physicalTarget, target, 'dir');
-  await makeSkill(path.join(vault, 'skills'), 'foo');
-  await rebuildRegistry(vault);
-  const deviceId = 'laptop';
-  await addTarget({ vaultPath: vault, deviceId, name: 'claude', targetPath: target });
-  await installSkill({ vaultPath: vault, deviceId, skillName: 'foo', targets: ['claude'] });
-  await applyLinks({ vaultPath: vault, deviceId });
+  await symlink(physical, target, 'dir');
+  const skills = ['current', 'legacy'];
+  for (const skill of skills) await makeSkill(path.join(vaultPath, 'skills'), skill);
+  await rebuildRegistry(vaultPath);
+  await addTarget({ ...options, name: 'claude', targetPath: target });
+  for (const skillName of skills) await installSkill({ ...options, skillName, targets: ['claude'] });
+  await applyLinks(options);
+  const legacy = path.join(target, 'legacy');
+  await unlink(legacy);
+  await symlink(path.relative(target, path.join(vaultPath, 'skills', 'legacy')), legacy, 'dir');
+  const local = path.join(target, 'local-only');
+  const external = path.join(root, 'missing-local-skill');
+  await symlink(external, local, 'dir');
 
-  await deleteSkillFromVault({ vaultPath: vault, skillName: 'foo' });
-  await applyLinks({ vaultPath: vault, deviceId });
-
-  await assert.rejects(() => lstat(path.join(target, 'foo')), { code: 'ENOENT' });
+  for (const skillName of skills) {
+    await deleteSkillFromVault({ vaultPath, skillName });
+    assert.ok((await lstat(path.join(target, skillName))).isSymbolicLink());
+    await assert.rejects(realpath(path.join(target, skillName)), { code: 'ENOENT' });
+  }
+  await applyLinks(options);
+  for (const skill of skills) await assert.rejects(lstat(path.join(target, skill)), { code: 'ENOENT' });
+  assert.equal(await readlink(local), external);
 });
 
 test('adding two targets accepts exactly disjoint roots or equal roots with equal modes', async (t) => {
@@ -300,6 +318,35 @@ test('adding two targets accepts exactly disjoint roots or equal roots with equa
   }
 });
 
+test('apply rejects overlapping roots after a configured directory alias moves', async (t) => {
+  const root = await tempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const outer = path.join(root, 'outer');
+  const inner = path.join(outer, 'inner');
+  const separate = path.join(root, 'separate');
+  const alias = path.join(root, 'alias');
+  const vaultPath = path.join(root, 'vault');
+  await mkdir(inner, { recursive: true });
+  await mkdir(separate);
+  await makeSkill(path.join(vaultPath, 'skills'), 'demo');
+  await rebuildRegistry(vaultPath);
+  for (const [fixed, moved] of [[outer, inner], [inner, outer]]) {
+    const options = { vaultPath, deviceId: path.basename(fixed) };
+    await symlink(separate, alias, 'dir');
+    await addTarget({ ...options, name: 'fixed', targetPath: fixed });
+    await addTarget({ ...options, name: 'alias', targetPath: alias });
+    await installSkill({ ...options, skillName: 'demo', targets: ['fixed', 'alias'] });
+    await unlink(alias);
+    await symlink(moved, alias, 'dir');
+
+    await assert.rejects(applyLinks(options), /Configured skill targets cannot overlap/);
+    for (const directory of [outer, inner, separate]) {
+      await assert.rejects(lstat(path.join(directory, 'demo')), { code: 'ENOENT' });
+    }
+    await unlink(alias);
+  }
+});
+
 test('installSkill tracks device-global installs without an agent target', async () => {
   const root = await tempDir();
   const vault = path.join(root, 'vault');
@@ -320,74 +367,25 @@ test('installSkill tracks device-global installs without an agent target', async
   assert.deepEqual(uninstalled.global_installed, []);
 });
 
-test('installSkill adds destinations without removing existing assignments', async () => {
+test('removing a configured target cleans only its projections and unknown targets leave state untouched', async (t) => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Shared\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: path.join(root, 'codex') });
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'opencode', targetPath: path.join(root, 'opencode') });
-
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'shared-skill', targets: ['codex'] });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'shared-skill', targets: ['opencode'] });
-  await installSkill({ vaultPath: vault, deviceId: 'macbook', skillName: 'shared-skill', targets: ['global'] });
-
-  const device = await loadDevice(vault, 'macbook');
-  assert.deepEqual(device.installed['shared-skill'], ['codex', 'opencode']);
-  assert.deepEqual(device.global_installed, ['shared-skill']);
-});
-
-test('setSkillTargets replaces a skill assignment with exact destinations', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Shared\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: path.join(root, 'codex') });
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'opencode', targetPath: path.join(root, 'opencode') });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex', 'opencode', 'global'],
-  });
-
-  const before = await loadDevice(vault, 'macbook');
-  await setSkillTargets({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['opencode'],
-  });
-
-  const after = await loadDevice(vault, 'macbook');
-  assert.deepEqual(after.installed['shared-skill'], ['opencode']);
-  assert.deepEqual(after.global_installed, []);
-  assert.equal(after.desired_generation, before.desired_generation + 1);
-});
-
-test('removing a target cleans SkillSync-owned projections but preserves unmanaged folders', async () => {
-  const root = await tempDir();
-  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const { vaultPath, targetPath: target, options } = await seedAssignedTarget(root, {
     deviceId: 'macbook', targetDirectory: 'codex', skills: { 'shared-skill': '# Shared\n' },
   });
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
+  await applyLinks(options);
   await makeSkill(target, 'local-only', '# Local\n');
+  const projection = path.join(target, 'shared-skill');
 
-  await removeTargetAndPrune({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-  });
-
-  await assert.rejects(() => lstat(path.join(target, 'shared-skill')));
-  assert.equal(
-    await readFile(path.join(target, 'local-only', 'SKILL.md'), 'utf8'),
-    '# Local\n',
-  );
-  await assert.rejects(
-    removeTargetAndPrune({ vaultPath: vault, deviceId: 'macbook', name: 'codx' }),
-    /Unknown target on this device: codx/,
-  );
+  for (const [name, configured] of [['codx', true], ['toString', true], ['codex', false]]) {
+    if (!configured) await removeTargetAndPrune({ ...options, name: 'codex' });
+    const before = await loadLocalDevice(vaultPath, options.deviceId);
+    await assert.rejects(removeTargetAndPrune({ ...options, name }), { message: `Unknown target on this device: ${name}` });
+    assert.deepEqual(await loadLocalDevice(vaultPath, options.deviceId), before);
+    if (configured) assert.equal(await readFile(path.join(projection, 'SKILL.md'), 'utf8'), '# Shared\n');
+    else await assert.rejects(lstat(projection), { code: 'ENOENT' });
+    assert.equal(await readFile(path.join(target, 'local-only', 'SKILL.md'), 'utf8'), '# Local\n');
+  }
 });
 
 test('scanTargets records unmanaged local skills from a separate scan path', async () => {
@@ -747,41 +745,40 @@ test('forking a shared instruction profile gives one device an independent edita
   assert.equal((await loadDevice(vault, 'archlinux')).instructions.agents.profile, 'shared-team');
 });
 
-test('replacing instruction paths preserves removed managed and unmanaged files', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const codex = path.join(root, 'codex.md');
-  const opencode = path.join(root, 'opencode.md');
-  const grok = path.join(root, 'grok.md');
-  await writeFile(codex, '# Original\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'workstation',
-    profile: 'original',
-    sourcePath: codex,
-    targetPaths: [codex, opencode],
-  });
-  await unlink(opencode);
-  await writeFile(opencode, '# Unmanaged replacement\n');
-  await writeFile(globalInstructionsVaultPath(vault, 'next'), '# Next\n');
+test('replacing instruction paths preserves local content for every retained destination subset', async (t) => {
+  for (const keepManaged of [false, true]) for (const keepUnmanaged of [false, true]) {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { vaultPath: path.join(root, 'vault'), deviceId: 'workstation' };
+    const managed = path.join(root, 'codex.md');
+    const unmanaged = path.join(root, 'opencode.md');
+    const added = path.join(root, 'grok.md');
+    await writeFile(managed, '# Original\n');
+    await importGlobalInstructionsProfile({
+      ...options, profile: 'original', sourcePath: managed, targetPaths: [managed, unmanaged],
+    });
+    await unlink(unmanaged);
+    await writeFile(unmanaged, '# Local replacement\n');
+    await writeFile(globalInstructionsVaultPath(options.vaultPath, 'next'), '# Next\n');
+    const targetPaths = [added, ...(keepManaged ? [managed] : []), ...(keepUnmanaged ? [unmanaged] : [])];
 
-  await selectGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'workstation',
-    profile: 'next',
-    targetPaths: [grok],
-  });
+    const selected = await selectGlobalInstructionsProfile({ ...options, profile: 'next', targetPaths });
 
-  assert.equal((await lstat(codex)).isFile(), true);
-  assert.equal(await readFile(codex, 'utf8'), '# Original\n');
-  assert.equal(await readFile(opencode, 'utf8'), '# Unmanaged replacement\n');
-  assert.equal(await readFile(grok, 'utf8'), '# Next\n');
-  assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, [grok]);
-  await assert.rejects(() => readFile(globalInstructionsVaultPath(vault, 'original')), { code: 'ENOENT' });
+    assert.equal((await lstat(managed)).isFile(), !keepManaged);
+    assert.equal(await readFile(managed, 'utf8'), keepManaged ? '# Next\n' : '# Original\n');
+    assert.equal((await lstat(unmanaged)).isFile(), !keepUnmanaged);
+    assert.equal(await readFile(unmanaged, 'utf8'), keepUnmanaged ? '# Next\n' : '# Local replacement\n');
+    assert.deepEqual(selected.backups.map(({ destination }) => destination), keepUnmanaged ? [unmanaged] : []);
+    if (keepUnmanaged) assert.equal(await readFile(selected.backups[0].backup, 'utf8'), '# Local replacement\n');
+    assert.equal(await readFile(added, 'utf8'), '# Next\n');
+    assert.deepEqual((await loadLocalDevice(options.vaultPath, options.deviceId)).instructions.agents.paths, targetPaths);
+    await assert.rejects(readFile(globalInstructionsVaultPath(options.vaultPath, 'original')), { code: 'ENOENT' });
+  }
 });
 
-test('changing an instruction path to a symlinked directory alias keeps it linked', async () => {
+test('switching an instruction path between its physical and aliased directories keeps it linked', async (t) => {
   const root = await tempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
   const vault = path.join(root, 'vault');
   const directory = path.join(root, 'config');
   const alias = path.join(root, 'config-alias');
@@ -797,157 +794,111 @@ test('changing an instruction path to a symlinked directory alias keeps it linke
     sourcePath: original,
   });
 
-  await selectGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'workstation',
-    profile: 'shared',
-    targetPaths: [targetPath],
-  });
-
-  assert.equal((await lstat(original)).isSymbolicLink(), true);
-  assert.equal(await readFile(targetPath, 'utf8'), '# Instructions\n');
+  for (const selected of [targetPath, original]) {
+    await selectGlobalInstructionsProfile({
+      vaultPath: vault, deviceId: 'workstation', profile: 'shared', targetPaths: [selected],
+    });
+    assert.equal((await lstat(original)).isSymbolicLink(), true);
+    assert.equal(await readFile(targetPath, 'utf8'), '# Instructions\n');
+    assert.deepEqual((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths, [selected]);
+  }
 });
 
-test('an unmanaged instruction conflict leaves every profile link unchanged', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const first = path.join(root, 'first.md');
-  const second = path.join(root, 'second.md');
-  await writeFile(first, '# Original\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'workstation',
-    profile: 'original',
-    sourcePath: first,
-    targetPaths: [first, second],
-  });
-  const originalLink = await readlink(first);
-  await unlink(second);
-  await writeFile(second, '# Unmanaged replacement\n');
-  await writeFile(globalInstructionsVaultPath(vault, 'next'), '# Next\n');
-  await assignGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'workstation',
-    profile: 'next',
-  });
+test('an unmanaged instruction conflict preserves every destination regardless of its position', async (t) => {
+  for (const conflictIndex of [0, 1, 2]) for (const kind of ['file', 'link']) {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { vaultPath: path.join(root, 'vault'), deviceId: 'workstation' };
+    const paths = ['a.md', 'b.md', 'c.md'].map((name) => path.join(root, name));
+    const conflict = paths[conflictIndex];
+    const missing = paths[(conflictIndex + 1) % paths.length];
+    const managed = paths[(conflictIndex + 2) % paths.length];
+    await writeFile(paths[0], '# Original\n');
+    await importGlobalInstructionsProfile({ ...options, profile: 'original', sourcePath: paths[0], targetPaths: paths });
+    const originalLink = await readlink(managed);
+    await unlink(missing);
+    await unlink(conflict);
+    const external = path.join(root, 'local-edit.md');
+    await writeFile(kind === 'file' ? conflict : external, '# Local replacement\n');
+    if (kind === 'link') await symlink(external, conflict);
+    await writeFile(globalInstructionsVaultPath(options.vaultPath, 'next'), '# Next\n');
+    await assignGlobalInstructionsProfile({ ...options, profile: 'next' });
 
-  await assert.rejects(
-    () => applyGlobalInstructions({ vaultPath: vault, deviceId: 'workstation' }),
-    /Refusing to overwrite unmanaged global instructions/,
-  );
-  assert.equal(await readlink(first), originalLink);
-  assert.equal((await loadLocalDevice(vault, 'workstation')).instructions.agents.applied_profile, 'original');
-  await disableGlobalInstructions({ vaultPath: vault, deviceId: 'workstation' });
-  assert.equal((await lstat(first)).isFile(), true);
-  assert.equal(await readFile(first, 'utf8'), '# Original\n');
-  assert.equal(await readFile(second, 'utf8'), '# Unmanaged replacement\n');
+    await assert.rejects(applyGlobalInstructions(options), /Refusing to overwrite unmanaged global instructions/);
+    assert.equal(await readlink(managed), originalLink);
+    await assert.rejects(lstat(missing), { code: 'ENOENT' });
+    assert.equal((await loadLocalDevice(options.vaultPath, options.deviceId)).instructions.agents.applied_profile, 'original');
+    await disableGlobalInstructions(options);
+    assert.equal((await lstat(managed)).isFile(), true);
+    assert.equal(await readFile(managed, 'utf8'), '# Original\n');
+    assert.equal(await readFile(conflict, 'utf8'), '# Local replacement\n');
+    if (kind === 'link') assert.equal(await readlink(conflict), external);
+  }
 });
 
-test('remote profile selection stays pending until that device applies it', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const remote = path.join(root, 'remote', 'AGENTS.md');
-  const alternate = path.join(root, 'alternate', 'AGENTS.md');
-  await mkdir(path.dirname(remote), { recursive: true });
-  await mkdir(path.dirname(alternate), { recursive: true });
-  await writeFile(remote, '# Original\n');
-  await writeFile(alternate, '# Alternate\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'remote',
-    profile: 'original',
-    sourcePath: remote,
-  });
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'controller',
-    profile: 'alternate',
-    sourcePath: alternate,
-  });
-  const originalLink = await readlink(remote);
-  const reportedBeforeAssignment = await readFile(path.join(vault, 'state', 'remote.json'), 'utf8');
-  const desiredBeforeAssignment = await readFile(path.join(vault, 'devices', 'remote.json'), 'utf8');
+for (const [rewriteLegacyManifest, title] of [
+  [false, 'remote profile selection stays pending until that device applies it'],
+  [true, 'v0.9 device rewrites cannot erase a profile assignment from another device'],
+]) {
+  test(title, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const vaultPath = path.join(root, 'vault');
+    const remote = path.join(root, 'remote', 'AGENTS.md');
+    const options = { vaultPath, deviceId: 'remote' };
+    for (const [deviceId, profile, directory, content] of [
+      ['remote', 'original', 'remote', '# Original\n'],
+      ['controller', 'alternate', 'alternate', '# Alternate\n'],
+    ]) {
+      const sourcePath = path.join(root, directory, 'AGENTS.md');
+      await mkdir(path.dirname(sourcePath), { recursive: true });
+      await writeFile(sourcePath, content);
+      await importGlobalInstructionsProfile({ vaultPath, deviceId, profile, sourcePath });
+    }
+    const originalLink = await readlink(remote);
+    const desiredPath = path.join(vaultPath, 'devices', 'remote.json');
+    const reportPath = path.join(vaultPath, 'state', 'remote.json');
+    const desiredBefore = await readFile(desiredPath);
+    const reportBefore = await readFile(reportPath);
+    const originalProfile = globalInstructionsVaultPath(vaultPath, 'original');
 
-  await assignGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'remote',
-    profile: 'alternate',
-  });
-  let device = await loadDevice(vault, 'remote');
-  assert.equal(device.instructions.agents.profile, 'alternate');
-  assert.equal(device.instructions.agents.applied_profile, 'original');
-  assert.equal(await readlink(remote), originalLink);
-  assert.equal(await readFile(path.join(vault, 'state', 'remote.json'), 'utf8'), reportedBeforeAssignment);
-  assert.equal(await readFile(path.join(vault, 'devices', 'remote.json'), 'utf8'), desiredBeforeAssignment);
-  assert.equal(
-    JSON.parse(await readFile(globalInstructionsAssignmentPath(vault, 'remote'), 'utf8')).profile,
-    'alternate',
-  );
-  assert.equal(await readFile(globalInstructionsVaultPath(vault, 'original'), 'utf8'), '# Original\n');
+    await assignGlobalInstructionsProfile({ ...options, profile: 'alternate' });
+    if (rewriteLegacyManifest) {
+      await writeFile(desiredPath, `${JSON.stringify({
+        version: 1,
+        device_id: 'remote',
+        display_name: 'remote',
+        desired_generation: 0,
+        applied_generation: 0,
+        targets: {},
+        installed: {},
+        global_installed: [],
+        detected: {},
+      }, null, 2)}\n`);
+    }
 
-  await initializeLocalPathState({ vaultPath: vault, deviceId: 'remote' });
-  await applyGlobalInstructions({ vaultPath: vault, deviceId: 'remote' });
-  await markDeviceApplied({ vaultPath: vault, deviceId: 'remote' });
-  device = await loadDevice(vault, 'remote');
-  assert.equal(device.instructions.agents.applied_profile, 'alternate');
-  assert.equal(device.desired_generation, device.applied_generation);
-  assert.equal(await readFile(remote, 'utf8'), '# Alternate\n');
-  await assert.rejects(
-    () => readFile(globalInstructionsVaultPath(vault, 'original'), 'utf8'),
-    { code: 'ENOENT' },
-  );
-});
+    const pending = await loadDevice(vaultPath, 'remote');
+    assert.equal(pending.instructions.agents.profile, 'alternate');
+    assert.equal(pending.instructions.agents.applied_profile, 'original');
+    const assignment = JSON.parse(await readFile(globalInstructionsAssignmentPath(vaultPath, 'remote'), 'utf8'));
+    assert.equal(assignment.profile, 'alternate');
+    const desiredAfter = await readFile(desiredPath);
+    if (rewriteLegacyManifest) assert.equal(Object.hasOwn(JSON.parse(desiredAfter.toString('utf8')), 'instructions'), false);
+    else assert.deepEqual(desiredAfter, desiredBefore);
+    assert.deepEqual(await readFile(reportPath), reportBefore);
+    assert.equal(await readlink(remote), originalLink);
+    assert.equal(await readFile(originalProfile, 'utf8'), '# Original\n');
 
-test('v0.9 device rewrites cannot erase a profile assignment from another device', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const remote = path.join(root, 'remote', 'AGENTS.md');
-  const alternate = path.join(root, 'alternate', 'AGENTS.md');
-  await mkdir(path.dirname(remote), { recursive: true });
-  await mkdir(path.dirname(alternate), { recursive: true });
-  await writeFile(remote, '# Original\n');
-  await writeFile(alternate, '# Alternate\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'remote',
-    profile: 'original',
-    sourcePath: remote,
+    await initializeLocalPathState(options);
+    await applyGlobalInstructions(options);
+    await markDeviceApplied(options);
+    const applied = await loadDevice(vaultPath, 'remote');
+    assert.equal(applied.instructions.agents.applied_profile, 'alternate');
+    assert.equal(applied.desired_generation, applied.applied_generation);
+    assert.equal(await readFile(remote, 'utf8'), '# Alternate\n');
+    await assert.rejects(readFile(originalProfile), { code: 'ENOENT' });
   });
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'controller',
-    profile: 'alternate',
-    sourcePath: alternate,
-  });
-  await assignGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'remote',
-    profile: 'alternate',
-  });
-
-  const desiredPath = path.join(vault, 'devices', 'remote.json');
-  await writeFile(desiredPath, `${JSON.stringify({
-    version: 1,
-    device_id: 'remote',
-    display_name: 'remote',
-    desired_generation: 0,
-    applied_generation: 0,
-    targets: {},
-    installed: {},
-    global_installed: [],
-    detected: {},
-  }, null, 2)}\n`);
-
-  const desired = JSON.parse(await readFile(desiredPath, 'utf8'));
-  const assignment = JSON.parse(
-    await readFile(globalInstructionsAssignmentPath(vault, 'remote'), 'utf8'),
-  );
-  const device = await loadDevice(vault, 'remote');
-  assert.equal(Object.hasOwn(desired, 'instructions'), false);
-  assert.equal(assignment.profile, 'alternate');
-  assert.equal(device.instructions.agents.profile, 'alternate');
-  assert.equal(device.instructions.agents.applied_profile, 'original');
-});
+}
 
 test('one device profile can safely project to both Codex and OpenCode global paths', async () => {
   const root = await tempDir();
@@ -1030,69 +981,47 @@ test('Cursor rule stays linked to the selected AGENTS.md profile as it changes',
   );
 });
 
-test('Cursor rule repair recognizes a missing generated file through aliased parent and vault directories', async () => {
-  const physicalRoot = await tempDir();
-  const root = path.join(await tempDir(), 'root');
-  await symlink(physicalRoot, root, 'dir');
-  const physicalVault = path.join(root, 'physical-vault');
-  const vault = path.join(root, 'vault');
-  const source = path.join(root, 'AGENTS.md');
+async function seedCursorInstructions(t) {
+  const root = await tempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const options = { vaultPath: path.join(root, 'vault'), deviceId: 'macbook' };
+  const sourcePath = path.join(root, 'AGENTS.md');
+  const codex = path.join(root, '.codex', 'AGENTS.md');
   const cursor = path.join(root, '.cursor', 'rules', 'skillsync.mdc');
-  await mkdir(physicalVault);
-  await symlink(physicalVault, vault, 'dir');
-  await writeFile(source, '# Shared\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    profile: 'shared',
-    sourcePath: source,
-    targetPaths: [cursor],
-  });
-  const generatedRule = await realpath(cursor);
-  await unlink(generatedRule);
+  await writeFile(sourcePath, '# Original\n');
+  await importGlobalInstructionsProfile({ ...options, profile: 'shared', sourcePath, targetPaths: [codex, cursor] });
+  return { options, codex, cursor };
+}
 
-  await applyGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
-  assert.equal(await realpath(cursor), generatedRule);
-  assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Shared\n$/);
-});
+async function assertStandaloneCursorRule(cursor, content) {
+  assert.equal((await lstat(cursor)).isFile(), true);
+  assert.equal(await readFile(cursor, 'utf8'), `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`);
+}
 
 for (const action of ['unlink', 'remote disable']) {
-  test(`Cursor ${action} preserves standalone instructions when the generated rule is missing`, async () => {
-    const root = await tempDir();
-    const vault = path.join(root, 'vault');
-    const source = path.join(root, 'AGENTS.md');
-    const codex = path.join(root, '.codex', 'AGENTS.md');
-    const cursor = path.join(root, '.cursor', 'rules', 'skillsync.mdc');
-    await writeFile(source, '# Original\n');
-    await importGlobalInstructionsProfile({
-      vaultPath: vault,
-      deviceId: 'macbook',
-      profile: 'shared',
-      sourcePath: source,
-      targetPaths: [codex, cursor],
-    });
-    const profile = globalInstructionsVaultPath(vault);
+  test(`Cursor ${action} preserves standalone instructions when the generated rule is missing`, async (t) => {
+    const { options, codex, cursor } = await seedCursorInstructions(t);
+    const profile = globalInstructionsVaultPath(options.vaultPath);
     await writeFile(profile, '# Latest instructions\n');
     await unlink(await realpath(cursor));
 
     if (action === 'unlink') {
-      await removeGlobalInstructionsPath({ vaultPath: vault, deviceId: 'macbook', targetPath: cursor });
+      await removeGlobalInstructionsPath({ ...options, targetPath: cursor });
       assert.equal((await lstat(codex)).isSymbolicLink(), true);
       assert.equal(await readFile(codex, 'utf8'), '# Latest instructions\n');
     }
     if (action === 'remote disable') {
       await unlink(codex);
       await writeFile(codex, '# Unmanaged local instructions\n');
-      await setGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'macbook', profile: null });
-      const applied = await applyGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
+      await setGlobalInstructionsProfile({ ...options, profile: null });
+      const applied = await applyGlobalInstructions(options);
       assert.equal(applied.enabled, false);
       assert.deepEqual(applied.prunedProfiles, ['shared']);
       assert.equal(await readFile(codex, 'utf8'), '# Unmanaged local instructions\n');
     }
 
-    assert.equal((await lstat(cursor)).isFile(), true);
-    assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Latest instructions\n$/);
-    const device = await loadLocalDevice(vault, 'macbook');
+    await assertStandaloneCursorRule(cursor, '# Latest instructions\n');
+    const device = await loadLocalDevice(options.vaultPath, options.deviceId);
     assert.equal(device.instructions.agents.applied_profile, action === 'unlink' ? 'shared' : null);
   });
 }
@@ -1136,86 +1065,65 @@ for (const localRule of [null, 'matching', 'different']) {
   });
 }
 
-test('Cursor rules preserve their format and latest profile content when switching, unlinking, and disabling', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const source = path.join(root, 'AGENTS.md');
-  const codex = path.join(root, '.codex', 'AGENTS.md');
-  const cursor = path.join(root, '.cursor', 'rules', 'skillsync.mdc');
-  await writeFile(source, '# Original\n');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    profile: 'shared',
-    sourcePath: source,
-    targetPaths: [codex, cursor],
-  });
+test('Cursor rules preserve their format and latest profile content when switching, unlinking, and disabling', async (t) => {
+  const { options, codex, cursor } = await seedCursorInstructions(t);
   const originalRule = await realpath(cursor);
-  const alternate = globalInstructionsVaultPath(vault, 'alternate');
+  const alternate = globalInstructionsVaultPath(options.vaultPath, 'alternate');
   await mkdir(path.dirname(alternate), { recursive: true });
   await writeFile(alternate, '# Alternate\n');
-  await selectGlobalInstructionsProfile({ vaultPath: vault, deviceId: 'macbook', profile: 'alternate' });
+  await selectGlobalInstructionsProfile({ ...options, profile: 'alternate' });
   assert.equal(await readFile(codex, 'utf8'), '# Alternate\n');
   assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Alternate\n$/);
   await assert.rejects(() => lstat(originalRule), { code: 'ENOENT' });
 
   await writeFile(alternate, '# Updated before unlink\n');
-  await removeGlobalInstructionsPath({ vaultPath: vault, deviceId: 'macbook', targetPath: cursor });
-  assert.equal((await lstat(cursor)).isFile(), true);
-  assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Updated before unlink\n$/);
+  await removeGlobalInstructionsPath({ ...options, targetPath: cursor });
+  await assertStandaloneCursorRule(cursor, '# Updated before unlink\n');
 
   await selectGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
+    ...options,
     profile: 'alternate',
     targetPaths: [codex, cursor],
   });
   const generatedRule = await realpath(cursor);
   await writeFile(alternate, '# Updated before disable\n');
-  await disableGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
-  assert.equal((await lstat(cursor)).isFile(), true);
-  assert.match(await readFile(cursor, 'utf8'), /alwaysApply: true\n---\n# Updated before disable\n$/);
+  await disableGlobalInstructions(options);
+  await assertStandaloneCursorRule(cursor, '# Updated before disable\n');
   assert.equal(await readFile(codex, 'utf8'), '# Updated before disable\n');
   await assert.rejects(() => lstat(generatedRule), { code: 'ENOENT' });
 });
 
-test('global instruction links work through a symlinked config directory', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const home = path.join(root, 'home');
-  const config = path.join(root, 'dotfiles');
-  const source = path.join(root, 'source', 'AGENTS.md');
-  const codex = path.join(home, '.codex', 'AGENTS.md');
-  const opencode = path.join(home, '.config', 'opencode', 'AGENTS.md');
-  await mkdir(path.dirname(source), { recursive: true });
-  await mkdir(path.dirname(codex), { recursive: true });
-  await mkdir(path.join(config, 'opencode'), { recursive: true });
-  await writeFile(source, '# Shared instructions\n');
-  await symlink(config, path.join(home, '.config'), 'dir');
-  await importGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    profile: 'shared',
-    sourcePath: source,
-    targetPaths: [codex],
+for (const form of ['absolute', 'relative', 'legacy alias-relative']) {
+  test(`global instructions resolve ${form} links through a symlinked config directory`, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const vaultPath = path.join(root, 'vault');
+    const options = { vaultPath, deviceId: 'macbook' };
+    const physical = path.join(root, 'dotfiles');
+    const alias = path.join(root, 'home', '.config');
+    const destination = path.join(alias, 'opencode', 'AGENTS.md');
+    const physicalParent = path.join(physical, 'opencode');
+    await mkdir(path.dirname(alias), { recursive: true });
+    await mkdir(physicalParent, { recursive: true });
+    await symlink(physical, alias, 'dir');
+    const profile = globalInstructionsVaultPath(vaultPath);
+    await mkdir(path.dirname(profile), { recursive: true });
+    await writeFile(profile, '# Shared instructions\n');
+    let link = profile;
+    if (form === 'relative') link = path.relative(physicalParent, profile);
+    if (form === 'legacy alias-relative') link = path.relative(path.dirname(destination), profile);
+    await symlink(link, destination, 'file');
+    if (form === 'legacy alias-relative') await assert.rejects(readFile(destination), { code: 'ENOENT' });
+
+    const selected = await selectGlobalInstructionsProfile({ ...options, profile: 'shared', targetPaths: [destination] });
+    if (form !== 'legacy alias-relative') assert.deepEqual(selected.backups, []);
+    assert.equal(await realpath(destination), await realpath(profile));
+    const before = await lstat(destination);
+    await applyGlobalInstructions(options);
+    assert.equal((await lstat(destination)).ino, before.ino);
+    assert.equal(await readFile(destination, 'utf8'), '# Shared instructions\n');
   });
-
-  const profile = globalInstructionsVaultPath(vault, 'shared');
-  await symlink(path.relative(path.dirname(opencode), profile), opencode, 'file');
-  await assert.rejects(() => readFile(opencode), { code: 'ENOENT' });
-
-  await selectGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    profile: 'shared',
-    targetPaths: [codex, opencode],
-  });
-
-  assert.equal(await readFile(opencode, 'utf8'), '# Shared instructions\n');
-  assert.equal(await realpath(opencode), await realpath(profile));
-  await applyGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
-  assert.equal(await readFile(opencode, 'utf8'), '# Shared instructions\n');
-});
+}
 
 test('global instruction discovery inventories managed and differing provider files', async () => {
   const root = await tempDir();
@@ -1409,76 +1317,82 @@ test('remote instruction assignment waits for the target to report profile suppo
   assert.equal((await loadDevice(vault, 'remote')).instructions.agents.profile, 'shared');
 });
 
-test('instruction profile selection backs up an aliased local file only once', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const profile = globalInstructionsVaultPath(vault);
-  const directory = path.join(root, 'local');
-  const alias = path.join(root, 'alias');
-  const localFile = path.join(directory, 'AGENTS.md');
-  const aliasedFile = path.join(alias, 'AGENTS.md');
-  await mkdir(path.dirname(profile), { recursive: true });
-  await mkdir(directory);
-  await symlink(directory, alias, 'dir');
-  await writeFile(profile, '# Shared\n');
-  await writeFile(localFile, '# Local\n');
+for (const { name, targets, afterUnlink, otherContents } of [
+  { name: 'physical first', targets: ['physical', 'alias', 'other'], afterUnlink: ['alias', 'other'] },
+  { name: 'alias first', targets: ['alias', 'physical', 'other'], afterUnlink: ['physical', 'other'] },
+  {
+    name: 'repeated aliases interleaved across two existing files',
+    targets: ['alias', 'otherAlias', 'alias', 'physical', 'other', 'otherAlias'],
+    afterUnlink: ['otherAlias', 'physical', 'other'],
+    otherContents: '# Other local file\n',
+  },
+]) {
+  test(`instruction paths preserve one backup per file and stay linked until the last unlink (${name})`, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const vaultPath = path.join(root, 'vault');
+    const options = { vaultPath, deviceId: 'macbook' };
+    const profile = globalInstructionsVaultPath(vaultPath);
+    const files = {
+      physical: path.join(root, 'physical', 'AGENTS.md'),
+      alias: path.join(root, 'alias', 'AGENTS.md'),
+      other: path.join(root, 'other', 'AGENTS.md'),
+      otherAlias: path.join(root, 'other-alias', 'AGENTS.md'),
+    };
+    await mkdir(path.dirname(profile), { recursive: true });
+    await mkdir(path.dirname(files.physical));
+    await symlink(path.dirname(files.physical), path.dirname(files.alias), 'dir');
+    if (otherContents) {
+      await mkdir(path.dirname(files.other));
+      await writeFile(files.other, otherContents);
+      await symlink(path.dirname(files.other), path.dirname(files.otherAlias), 'dir');
+    }
+    const localContents = '# Local\n';
+    const sharedContents = '# Shared\n';
+    await writeFile(profile, sharedContents);
+    await writeFile(files.physical, localContents);
+    const selected = await selectGlobalInstructionsProfile({
+      ...options, profile: 'shared', targetPaths: targets.map((target) => files[target]),
+    });
+    const profilePath = await realpath(profile);
+    const [removed, remaining] = targets[0] === 'alias'
+      ? [files.alias, files.physical]
+      : [files.physical, files.alias];
+    const deployed = [removed, ...afterUnlink.map((target) => files[target])];
+    for (const file of deployed) {
+      assert.equal(await realpath(file), profilePath);
+      assert.equal(await readFile(file, 'utf8'), sharedContents);
+    }
 
-  const result = await selectGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    profile: 'shared',
-    targetPaths: [localFile, aliasedFile],
+    const backupPaths = [];
+    for (const [file, previous] of [[files.physical, localContents], [files.other, otherContents]]) {
+      const directory = await realpath(path.dirname(file));
+      const backups = (await readdir(directory))
+        .filter((name) => name.startsWith('AGENTS.md.skillsync-backup-'))
+        .map((name) => path.join(directory, name));
+      assert.deepEqual(await Promise.all(backups.map((backup) => readFile(backup, 'utf8'))), previous ? [previous] : []);
+      backupPaths.push(...backups);
+    }
+    assert.deepEqual(
+      (await Promise.all(selected.backups.map(({ backup }) => realpath(backup)))).sort(),
+      backupPaths.sort(),
+    );
+
+    const result = await removeGlobalInstructionsPath({ ...options, targetPath: removed });
+    assert.deepEqual(result.paths, deployed.slice(1));
+    assert.equal(await realpath(remaining), profilePath);
+    await writeFile(profile, '# Updated\n');
+    await applyGlobalInstructions(options);
+    for (const file of deployed) {
+      assert.equal(await realpath(file), profilePath);
+      assert.equal(await readFile(file, 'utf8'), '# Updated\n');
+    }
+    await removeGlobalInstructionsPath({ ...options, targetPath: remaining });
+    assert.equal((await lstat(files.physical)).isFile(), true);
+    assert.equal(await readFile(files.physical, 'utf8'), '# Updated\n');
+    assert.equal(await realpath(files.other), profilePath);
   });
-
-  assert.equal(result.backups.length, 1);
-  assert.equal(await readFile(result.backups[0].backup, 'utf8'), '# Local\n');
-  for (const destination of [localFile, aliasedFile]) {
-    assert.equal((await lstat(destination)).isSymbolicLink(), true);
-    assert.equal(await realpath(destination), await realpath(profile));
-    assert.equal(await readFile(destination, 'utf8'), '# Shared\n');
-  }
-});
-
-test('unlinking an instruction path keeps its remaining directory alias linked', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const profile = globalInstructionsVaultPath(vault);
-  const directory = path.join(root, 'local');
-  const alias = path.join(root, 'alias');
-  const localFile = path.join(directory, 'AGENTS.md');
-  const aliasedFile = path.join(alias, 'AGENTS.md');
-  const otherFile = path.join(root, 'other', 'AGENTS.md');
-  await mkdir(path.dirname(profile), { recursive: true });
-  await mkdir(directory);
-  await symlink(directory, alias, 'dir');
-  await writeFile(profile, '# Shared\n');
-  await selectGlobalInstructionsProfile({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    profile: 'shared',
-    targetPaths: [localFile, aliasedFile, otherFile],
-  });
-
-  const result = await removeGlobalInstructionsPath({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    targetPath: aliasedFile,
-  });
-  assert.deepEqual(result.paths, [localFile, otherFile]);
-  assert.equal(await realpath(localFile), await realpath(profile));
-  await writeFile(profile, '# Updated\n');
-  await applyGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
-  assert.equal(await readFile(localFile, 'utf8'), '# Updated\n');
-
-  await removeGlobalInstructionsPath({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    targetPath: localFile,
-  });
-  assert.equal((await lstat(localFile)).isSymbolicLink(), false);
-  assert.equal(await readFile(localFile, 'utf8'), '# Updated\n');
-  assert.equal(await realpath(otherFile), await realpath(profile));
-});
+}
 
 test('instruction profile selection validates every destination before moving local files', async () => {
   const root = await tempDir();
@@ -1620,121 +1534,59 @@ test('editable matrix stages exact device assignment changes without mutating th
   assert.deepEqual(initial[1].global_installed, []);
 });
 
-test('skill browser summarizes only the install and removal delta', () => {
-  const changes = skillSelectionChanges({
-    skills: ['already-installed', 'new-skill', 'removed-skill'],
-    installed: ['already-installed', 'removed-skill'],
-    selected: ['already-installed', 'new-skill'],
-  });
-
-  assert.deepEqual(changes, {
-    toInstall: ['new-skill'],
-    toUninstall: ['removed-skill'],
-  });
+test('skill browser renders mixed and empty selection changes', () => {
+  const changes = { toInstall: ['new-skill'], toUninstall: ['removed-skill'] };
   assert.equal(renderSkillSelectionChanges(changes), 'Install: new-skill; Remove: removed-skill');
   assert.equal(renderSkillSelectionChanges({ toInstall: [], toUninstall: [] }), 'No changes');
 });
 
-test('auto-import baselines existing local skills and adopts only newly detected skills', async () => {
+test('auto-import adopts only eligible new skills and preserves the other sources', async (t) => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(target, 'existing-local', '# Existing\n');
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await scanTargets({ vaultPath: vault, deviceId: 'macbook' });
-  await setTargetAutoImport({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    enabled: true,
-  });
-
-  await makeSkill(target, 'new-local', '---\nname: new-local\n---\n# New\n');
-  const result = await syncVault({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    pull: false,
-    pushChanges: false,
-  });
-
-  assert.deepEqual(result.autoImported.map((entry) => entry.name), ['new-local']);
-  const registry = await loadRegistry(vault);
-  assert.equal(registry.skills['existing-local'], undefined);
-  assert.ok(registry.skills['new-local']);
-  const device = await loadDevice(vault, 'macbook');
-  assert.deepEqual(device.installed['new-local'], ['codex']);
-  assert.equal((await lstat(path.join(target, 'new-local'))).isSymbolicLink(), true);
-  assert.equal((await lstat(path.join(target, 'existing-local'))).isDirectory(), true);
-
-  const secondSync = await syncVault({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    pull: false,
-    pushChanges: false,
-  });
-  assert.deepEqual(secondSync.autoImported, []);
-});
-
-test('auto-import leaves a different same-name local skill untouched for explicit conflict resolution', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Vault\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await scanTargets({ vaultPath: vault, deviceId: 'macbook' });
-  await setTargetAutoImport({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    enabled: true,
-  });
-  await makeSkill(target, 'shared-skill', '# Local\n');
-
-  const result = await syncVault({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    pull: false,
-    pushChanges: false,
-  });
-
-  assert.deepEqual(result.autoImported, []);
-  assert.equal(result.autoImportConflicts.length, 1);
-  assert.equal(await readFile(path.join(target, 'shared-skill', 'SKILL.md'), 'utf8'), '# Local\n');
-  assert.equal(await readFile(path.join(vault, 'skills', 'shared-skill', 'SKILL.md'), 'utf8'), '# Vault\n');
-});
-
-test('auto-import will not follow a symlinked parent outside the managed target', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const vaultPath = path.join(root, 'vault');
+  const options = { vaultPath, deviceId: 'macbook' };
+  const targetPath = path.join(root, 'codex-skills');
   const external = path.join(root, 'external');
-  await mkdir(target, { recursive: true });
-  await mkdir(external, { recursive: true });
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await scanTargets({ vaultPath: vault, deviceId: 'macbook' });
-  await setTargetAutoImport({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    enabled: true,
-  });
-  await makeSkill(external, 'outside-skill', '# Outside\n');
-  await symlink(external, path.join(target, 'linked-parent'), 'dir');
+  const existing = await makeSkill(targetPath, 'existing-local', '# Existing\n');
+  const canonical = await makeSkill(path.join(vaultPath, 'skills'), 'shared-skill', '# Vault\n');
+  await rebuildRegistry(vaultPath);
+  await addTarget({ ...options, name: 'codex', targetPath });
+  await scanTargets(options);
+  await setTargetAutoImport({ ...options, name: 'codex', enabled: true });
 
-  const result = await syncVault({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    pull: false,
-    pushChanges: false,
-  });
+  const incoming = await makeSkill(targetPath, 'new-local', '---\nname: new-local\n---\n# New\n');
+  const conflict = await makeSkill(targetPath, 'shared-skill', '# Local\n');
+  const outside = await makeSkill(external, 'outside-skill', '# Outside\n');
+  await symlink(external, path.join(targetPath, 'linked-parent'), 'dir');
 
-  assert.deepEqual(result.autoImported, []);
-  assert.equal((await loadRegistry(vault)).skills['outside-skill'], undefined);
-  assert.equal(
-    await readFile(path.join(external, 'outside-skill', 'SKILL.md'), 'utf8'),
-    '# Outside\n',
-  );
+  const sync = () => syncVault({ ...options, pull: false, pushChanges: false });
+  const result = await sync();
+  const registry = await loadRegistry(vaultPath);
+  const device = await loadDevice(vaultPath, options.deviceId);
+
+  await t.test('only the newly eligible skill is installed as a link', async () => {
+    assert.deepEqual(result.autoImported.map(({ name }) => name), ['new-local']);
+    assert.ok(registry.skills['new-local']);
+    assert.deepEqual(device.installed['new-local'], ['codex']);
+    assert.equal((await lstat(incoming)).isSymbolicLink(), true);
+  });
+  await t.test('the baselined skill is left as a local directory', async () => {
+    assert.equal(registry.skills['existing-local'], undefined);
+    assert.equal((await lstat(existing)).isDirectory(), true);
+    assert.equal(await readFile(path.join(existing, 'SKILL.md'), 'utf8'), '# Existing\n');
+  });
+  await t.test('a same-name conflict retains both versions for explicit resolution', async () => {
+    assert.deepEqual(result.autoImportConflicts.map(({ name }) => name), ['shared-skill']);
+    assert.equal(await readFile(path.join(conflict, 'SKILL.md'), 'utf8'), '# Local\n');
+    assert.equal(await readFile(path.join(canonical, 'SKILL.md'), 'utf8'), '# Vault\n');
+  });
+  await t.test('a skill behind an outside directory link is not adopted', async () => {
+    assert.equal(registry.skills['outside-skill'], undefined);
+    assert.equal(await readFile(path.join(outside, 'SKILL.md'), 'utf8'), '# Outside\n');
+  });
+  await t.test('the same scan has nothing more to adopt', async () => {
+    assert.deepEqual((await sync()).autoImported, []);
+  });
 });
 
 test('copy projection ownership requires a matching vault marker', async () => {
@@ -1759,112 +1611,90 @@ test('copy projection ownership requires a matching vault marker', async () => {
   assert.equal(await readFile(path.join(unmanaged, 'SKILL.md'), 'utf8'), '# Keep\n');
 });
 
-test('approved local skill replacement is backed up without weakening unmanaged path protection', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  const destination = await makeSkill(target, 'shared-skill', '# Local\n');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Vault\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex'],
+for (const { name, directory, aliases, assignedTarget } of [
+  {
+    name: 'approved local skill replacement is backed up without weakening unmanaged path protection',
+    directory: 'codex-skills',
+    aliases: [],
+    assignedTarget: 'codex',
+  },
+  {
+    name: 'replacement approvals for either target alias or the physical path cover the same skill',
+    directory: 'physical-skills',
+    aliases: ['first', 'second'],
+    assignedTarget: 'second',
+  },
+]) {
+  test(name, async (t) => {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { vaultPath: path.join(root, 'vault'), deviceId: 'macbook' };
+    const physicalTarget = path.join(root, directory);
+    const destination = await makeSkill(physicalTarget, 'shared-skill', '# Local\n');
+    const aliasTargets = aliases.map((alias) => [alias, path.join(root, `${alias}-skills`)]);
+    for (const [, targetPath] of aliasTargets) await symlink(physicalTarget, targetPath, 'dir');
+    await makeSkill(path.join(options.vaultPath, 'skills'), 'shared-skill', '# Vault\n');
+    await rebuildRegistry(options.vaultPath);
+    const targets = aliasTargets.length ? aliasTargets : [[assignedTarget, physicalTarget]];
+    for (const [target, targetPath] of targets) await addTarget({ ...options, name: target, targetPath });
+    await installSkill({ ...options, skillName: 'shared-skill', targets: [assignedTarget] });
+
+    const contentPath = path.join(destination, 'SKILL.md');
+    await assert.rejects(() => applyLinks(options), /Refusing to overwrite unmanaged target path/);
+    assert.equal(await readFile(contentPath, 'utf8'), '# Local\n');
+
+    for (const approved of [physicalTarget, ...aliasTargets.map(([, targetPath]) => targetPath)]) {
+      const result = await applyLinks({
+        ...options, replaceUnmanagedPaths: [path.join(approved, 'shared-skill')],
+      });
+      assert.equal(result.operations.length, 1);
+      assert.equal((await lstat(destination)).isSymbolicLink(), true);
+      assert.equal(await readFile(contentPath, 'utf8'), '# Vault\n');
+
+      await rollbackLinks(options);
+      assert.equal((await lstat(destination)).isDirectory(), true);
+      assert.equal(await readFile(contentPath, 'utf8'), '# Local\n');
+      await assert.rejects(lstat(path.join(destination, '.skillsync-owned.json')), { code: 'ENOENT' });
+    }
   });
+}
 
-  await assert.rejects(
-    () => applyLinks({ vaultPath: vault, deviceId: 'macbook' }),
-    /Refusing to overwrite unmanaged target path/,
-  );
+for (const vaultChanged of [false, true]) {
+  for (const copyChanged of [false, true]) {
+    const scenario = `vault changed: ${vaultChanged}, copy changed: ${copyChanged}`;
+    test(`managed copy updates and rollback preserve edits (${scenario})`, async (t) => {
+      const root = await tempDir();
+      t.after(() => rm(root, { recursive: true, force: true }));
+      const { options, targetPath: target } = await seedAssignedTarget(root, {
+        deviceId: 'macbook', targetDirectory: 'codex-skills', mode: 'copy', skills: { 'shared-skill': '# Original\n' },
+      });
+      const source = path.join(options.vaultPath, 'skills', 'shared-skill');
+      const copy = path.join(target, 'shared-skill', 'SKILL.md');
+      await applyLinks(options);
 
-  await applyLinks({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    replaceUnmanagedPaths: [destination],
-  });
-  assert.equal(await readFile(path.join(destination, 'SKILL.md'), 'utf8'), '# Vault\n');
+      const vaultContent = vaultChanged ? '# Vault edit\n' : '# Original\n';
+      const priorCopy = copyChanged ? '# Local edit\n' : '# Original\n';
+      if (vaultChanged) {
+        await writeFile(path.join(source, 'SKILL.md'), vaultContent);
+        await rebuildRegistry(options.vaultPath);
+      }
+      if (copyChanged) {
+        await writeFile(copy, priorCopy);
+        await assert.rejects(applyLinks(options), /Managed copy has local changes/);
+        assert.equal(await readFile(copy, 'utf8'), priorCopy);
+      }
 
-  await rollbackLinks({ vaultPath: vault, deviceId: 'macbook' });
-  assert.equal((await lstat(destination)).isDirectory(), true);
-  assert.equal(await readFile(path.join(destination, 'SKILL.md'), 'utf8'), '# Local\n');
-  await assert.rejects(() => lstat(path.join(destination, '.skillsync-owned.json')), { code: 'ENOENT' });
-});
-
-test('approved local replacement works through equivalent target aliases', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const physicalTarget = path.join(root, 'physical-skills');
-  const firstAlias = path.join(root, 'first-skills');
-  const secondAlias = path.join(root, 'second-skills');
-  await makeSkill(physicalTarget, 'shared-skill', '# Local\n');
-  await symlink(physicalTarget, firstAlias, 'dir');
-  await symlink(physicalTarget, secondAlias, 'dir');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Vault\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'first', targetPath: firstAlias });
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'second', targetPath: secondAlias });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['second'],
-  });
-
-  await applyLinks({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    replaceUnmanagedPaths: [path.join(secondAlias, 'shared-skill')],
-  });
-
-  assert.equal(
-    await readFile(path.join(physicalTarget, 'shared-skill', 'SKILL.md'), 'utf8'),
-    '# Vault\n',
-  );
-});
-
-test('copy projections refuse local edits unless discarding them is explicit', async () => {
-  const root = await tempDir();
-  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
-    deviceId: 'macbook', targetDirectory: 'codex-skills', mode: 'copy', skills: { 'shared-skill': '# Vault\n' },
-  });
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-
-  const localSkill = path.join(target, 'shared-skill', 'SKILL.md');
-  await writeFile(localSkill, '# Local edit\n');
-
-  await assert.rejects(
-    () => applyLinks({ vaultPath: vault, deviceId: 'macbook' }),
-    /Managed copy has local changes/,
-  );
-  assert.equal(await readFile(localSkill, 'utf8'), '# Local edit\n');
-
-  await applyLinks({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    discardLocalChanges: true,
-  });
-  assert.equal(await readFile(localSkill, 'utf8'), '# Vault\n');
-});
-
-test('copy projections update when the vault changes without local drift', async () => {
-  const root = await tempDir();
-  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
-    deviceId: 'macbook', targetDirectory: 'codex-skills', mode: 'copy', skills: { 'shared-skill': '# First\n' },
-  });
-  const vaultSkill = path.join(vault, 'skills', 'shared-skill');
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-
-  await writeFile(path.join(vaultSkill, 'SKILL.md'), '# Second\n');
-  await rebuildRegistry(vault);
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-
-  assert.equal(
-    await readFile(path.join(target, 'shared-skill', 'SKILL.md'), 'utf8'),
-    '# Second\n',
-  );
-});
+      const result = await applyLinks({ ...options, discardLocalChanges: copyChanged });
+      assert.equal(await readFile(copy, 'utf8'), vaultContent);
+      assert.equal(result.operations.length, vaultChanged || copyChanged ? 1 : 0);
+      if (result.operations.length) {
+        assert.equal((await rollbackLinks(options)).restored, 1);
+        assert.equal(await readFile(copy, 'utf8'), priorCopy);
+        assert.equal(await readFile(path.join(source, 'SKILL.md'), 'utf8'), vaultContent);
+      }
+    });
+  }
+}
 
 test('projection apply restores every destination after a write failure', async () => {
   const root = await tempDir();
@@ -1942,58 +1772,30 @@ test('projection planning runs after interrupted apply recovery', async () => {
   assert.equal(JSON.parse(await readFile(manifestPath, 'utf8')).state, 'recovered');
 });
 
-test('rollback restores the previous copy projection', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  const vaultSkill = await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# First\n');
-  await rebuildRegistry(vault);
-  await addTarget({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    name: 'codex',
-    targetPath: target,
-    mode: 'copy',
-  });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex'],
-  });
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-  await writeFile(path.join(vaultSkill, 'SKILL.md'), '# Second\n');
-  await rebuildRegistry(vault);
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
+test('rollback restores the captured projection after its target is removed', async (t) => {
+  for (const mode of ['copy', 'symlink']) for (const keepOther of [false, true]) {
+    const root = await tempDir();
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const options = { vaultPath: path.join(root, 'vault'), deviceId: 'macbook' };
+    const target = path.join(root, 'codex-skills');
+    const destination = path.join(target, 'shared-skill');
+    const skill = await makeSkill(path.join(options.vaultPath, 'skills'), 'shared-skill', '# Shared\n');
+    await rebuildRegistry(options.vaultPath);
+    await addTarget({ ...options, name: 'codex', targetPath: target, mode });
+    if (keepOther) await addTarget({ ...options, name: 'other', targetPath: path.join(root, 'other') });
+    await installSkill({ ...options, skillName: 'shared-skill', targets: ['codex'] });
+    await applyLinks(options);
+    await removeTargetAndPrune({ ...options, name: 'codex' });
+    await assert.rejects(lstat(destination), { code: 'ENOENT' });
+    await writeFile(path.join(skill, 'SKILL.md'), '# New canonical content\n');
 
-  const result = await rollbackLinks({ vaultPath: vault, deviceId: 'macbook' });
+    const result = await rollbackLinks(options);
 
-  assert.equal(result.restored, 1);
-  assert.equal(
-    await readFile(path.join(target, 'shared-skill', 'SKILL.md'), 'utf8'),
-    '# First\n',
-  );
-});
-
-test('rollback restores projections from a removed target', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  const target = path.join(root, 'codex-skills');
-  await makeSkill(path.join(vault, 'skills'), 'shared-skill', '# Shared\n');
-  await rebuildRegistry(vault);
-  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target });
-  await installSkill({
-    vaultPath: vault,
-    deviceId: 'macbook',
-    skillName: 'shared-skill',
-    targets: ['codex'],
-  });
-  await applyLinks({ vaultPath: vault, deviceId: 'macbook' });
-  await removeTargetAndPrune({ vaultPath: vault, deviceId: 'macbook', name: 'codex' });
-
-  await rollbackLinks({ vaultPath: vault, deviceId: 'macbook' });
-
-  assert.equal((await lstat(path.join(target, 'shared-skill'))).isSymbolicLink(), true);
+    assert.equal(result.restored, 1);
+    assert.equal((await lstat(destination)).isSymbolicLink(), mode === 'symlink');
+    assert.equal(await readFile(path.join(destination, 'SKILL.md'), 'utf8'), mode === 'copy' ? '# Shared\n' : '# New canonical content\n');
+    assert.deepEqual(Object.keys((await loadLocalDevice(options.vaultPath, options.deviceId)).targets), keepOther ? ['other'] : []);
+  }
 });
 
 test('vault checks reject stale registry entries, secrets, and symlinks', async () => {
@@ -2053,18 +1855,6 @@ test('adding a skill rejects credentials before copying it into the vault', asyn
     /Possible GitHub token/,
   );
   await assert.rejects(() => lstat(path.join(vault, 'skills', 'unsafe-skill')));
-});
-
-test('unused-skill sweep is disabled by default', async () => {
-  const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await makeSkill(path.join(vault, 'skills'), 'library-skill', '# Library\n');
-  await rebuildRegistry(vault);
-
-  assert.equal((await loadVaultConfig(vault)).policies.delete_unassigned_skills, false);
-  assert.deepEqual(await listUnusedSkills(vault), ['library-skill']);
-  assert.deepEqual(await sweepUnusedSkills({ vaultPath: vault }), []);
-  assert.ok((await loadRegistry(vault)).skills['library-skill']);
 });
 
 test('unused-skill sweep removes fully absent skills and protects assigned or detected skills', async () => {
@@ -2147,18 +1937,41 @@ test('deleteSkillFromVault removes the skill from registry and every device mani
   assert.ok(device.desired_generation > device.applied_generation);
 });
 
-test('deleteSkillFromVault reports whether it removed a folder or registry entry', async () => {
-  const vault = path.join(await tempDir(), 'vault');
-  for (const name of ['registered-only', 'folder-only']) await makeSkill(path.join(vault, 'skills'), name);
-  await rebuildRegistry(vault);
-  await rm(path.join(vault, 'skills', 'registered-only'), { recursive: true });
-  const registry = await loadRegistry(vault);
+test('deleteSkillFromVault reports whether it removed a folder or registry entry', async (t) => {
+  const vault = await tempDir();
+  t.after(() => rm(vault, { recursive: true, force: true }));
+  const skills = path.join(vault, 'skills');
+  const cases = [
+    ['neither', false, false],
+    ['folder-only', true, false],
+    ['registry-only', false, true],
+    ['both', true, true],
+  ];
+  const sentinelContents = '# Unrelated skill\n';
+  const sentinelFolder = await makeSkill(skills, 'sentinel', sentinelContents);
+  for (const [name, hasFolder, hasEntry] of cases) {
+    if (hasFolder || hasEntry) await makeSkill(skills, name);
+  }
+  const registry = await rebuildRegistry(vault);
+  await rm(path.join(skills, 'registry-only'), { recursive: true });
   delete registry.skills['folder-only'];
   await saveRegistry(vault, registry);
 
-  assert.equal(await deleteSkillFromVault({ vaultPath: vault, skillName: 'registered-only' }), true);
-  assert.equal(await deleteSkillFromVault({ vaultPath: vault, skillName: 'folder-only' }), true);
-  assert.equal(await deleteSkillFromVault({ vaultPath: vault, skillName: 'folder-only' }), false);
+  const initialRegistry = await loadRegistry(vault);
+  for (const [skillName, hasFolder, hasEntry] of cases) {
+    const folder = path.join(skills, skillName);
+    if (hasFolder) assert.ok((await lstat(folder)).isDirectory());
+    else await assert.rejects(lstat(folder), { code: 'ENOENT' });
+    assert.equal(Object.hasOwn(initialRegistry.skills, skillName), hasEntry, skillName);
+
+    const remove = () => deleteSkillFromVault({ vaultPath: vault, skillName });
+    assert.equal(await remove(), hasFolder || hasEntry, skillName);
+    await assert.rejects(lstat(folder), { code: 'ENOENT' });
+    assert.equal(Object.hasOwn((await loadRegistry(vault)).skills, skillName), false, skillName);
+    assert.equal(await remove(), false, skillName);
+  }
+  assert.equal(await readFile(path.join(sentinelFolder, 'SKILL.md'), 'utf8'), sentinelContents);
+  assert.deepEqual((await loadRegistry(vault)).skills, { sentinel: initialRegistry.skills.sentinel });
 });
 
 test('deleteSkillFromVault leaves a folder whose name differs only by case', async (t) => {
@@ -2213,65 +2026,83 @@ test('path-like skill names and device IDs are rejected before filesystem access
   assert.equal(await readFile(path.join(outside, 'keep.txt'), 'utf8'), 'keep');
 });
 
-test('generated pack names cannot escape the vault output folders', async () => {
+test('pack preview and generation agree on filenames and preserve output for invalid names', async (t) => {
   const root = await tempDir();
+  t.after(() => rm(root, { recursive: true, force: true }));
   const vault = path.join(root, 'vault');
-  await makeSkill(path.join(vault, 'skills'), 'paper-mcp', '# Paper\n');
+  await makeSkill(path.join(vault, 'skills'), 'paper-mcp');
   await rebuildRegistry(vault);
-  await writeFile(path.join(vault, 'groups.json'), JSON.stringify({
-    packs: {
-      '../escape': {
-        skills: ['paper-mcp'],
-      },
-    },
-  }));
+  const names = ['research', 'Team notes.v2'];
+  const skills = ['paper-mcp'];
+  const config = path.join(vault, 'groups.json');
+  const packs = Object.fromEntries(names.map((name) => [name, skills]));
+  await writeFile(config, JSON.stringify({ packs }));
+  const packFiles = names.flatMap((name) => [`packs/${name}.json`, `groups/${name}.md`]);
+  const files = ['README.md', 'GROUPS.md', ...packFiles].sort();
 
-  await assert.rejects(
-    () => generateGroups({ vaultPath: vault, write: true }),
-    /Pack name must be one non-empty path segment/,
-  );
-  await assert.rejects(() => lstat(path.join(root, 'escape.json')));
+  assert.deepEqual((await generateGroups({ vaultPath: vault, write: false })).files.sort(), files);
+  for (const file of packFiles) await assert.rejects(lstat(path.join(vault, file)), { code: 'ENOENT' });
+  assert.deepEqual((await generateGroups({ vaultPath: vault, write: true })).files.sort(), files);
+  for (const name of names) {
+    const pack = JSON.parse(await readFile(path.join(vault, 'packs', `${name}.json`), 'utf8'));
+    assert.equal(pack.name, name);
+    assert.deepEqual(pack.skills, ['paper-mcp']);
+    assert.match(await readFile(path.join(vault, 'groups', `${name}.md`), 'utf8'), /paper-mcp/);
+  }
+  const readOutputs = () => Promise.all(files.map((file) => readFile(path.join(vault, file))));
+  const previous = await readOutputs();
+  const invalidPacks = { '': skills, '.': skills, 'reading/week one': skills, '../escape': { skills } };
+  const absentOutputs = [
+    path.join(vault, 'packs', 'changed.json'),
+    path.join(vault, 'groups', 'changed.md'),
+    path.join(vault, 'escape.json'),
+    path.join(vault, 'escape.md'),
+    path.join(root, 'escape.json'),
+  ];
+  for (const [name, pack] of Object.entries(invalidPacks)) {
+    await writeFile(config, JSON.stringify({ packs: { changed: skills, [name]: pack } }));
+    for (const write of [false, true]) {
+      const scenario = `${write ? 'Generate' : 'Preview'} pack ${JSON.stringify(name)}`;
+      await assert.rejects(generateGroups({ vaultPath: vault, write }), /Pack name must be one non-empty path segment/, scenario);
+      assert.deepEqual(await readOutputs(), previous, scenario);
+      for (const file of absentOutputs) await assert.rejects(lstat(file), { code: 'ENOENT' }, file);
+    }
+  }
 });
 
-test('device manifest payload cannot override its filename identity', async () => {
+test('listing and loading devices keep filename identity for swapped and unsafe declared IDs', async (t) => {
   const root = await tempDir();
-  const vault = path.join(root, 'vault');
-  await mkdir(path.join(vault, 'devices'), { recursive: true });
-  await writeFile(path.join(vault, 'devices', 'safe-device.json'), JSON.stringify({
-    version: 1,
-    device_id: '../../escape',
-    display_name: 'Untrusted payload',
-    targets: {},
-    installed: {},
-    global_installed: [],
-    detected: {},
-  }));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const ids = ['desktop', 'field-laptop', 'studio.v2'];
+  const manifestIds = ids.map((_, offset) => (
+    ids.map((fileId, index) => [fileId, ids[(index + offset) % ids.length]])
+  ));
+  manifestIds.push([['safe-device', '../../escape']]);
 
-  const [device] = await listDevices(vault);
-
-  assert.equal(device.device_id, 'safe-device');
-  assert.equal(device.display_name, 'Untrusted payload');
-});
-
-test('sync applies the latest desired generation on the target device', async () => {
-  const root = await tempDir();
-  const { vaultPath: vault, targetPath: target } = await seedAssignedTarget(root, {
-    deviceId: 'remote', targetDirectory: 'remote-codex', skills: { 'paper-mcp': '# Paper\n' },
-  });
-
-  const pending = await loadDevice(vault, 'remote');
-  assert.ok(pending.desired_generation > pending.applied_generation);
-
-  await syncVault({
-    vaultPath: vault,
-    deviceId: 'remote',
-    pull: false,
-    pushChanges: false,
-  });
-
-  const applied = await loadDevice(vault, 'remote');
-  assert.equal(applied.applied_generation, applied.desired_generation);
-  assert.equal((await lstat(path.join(target, 'paper-mcp'))).isSymbolicLink(), true);
+  for (const [scenario, pairs] of manifestIds.entries()) {
+    const vault = path.join(root, String(scenario));
+    const directory = path.join(vault, 'devices');
+    await mkdir(directory, { recursive: true });
+    for (const [index, [fileId, declaredId]] of pairs.entries()) {
+      await writeFile(path.join(directory, `${fileId}.json`), JSON.stringify({
+        version: 1,
+        device_id: declaredId,
+        display_name: `Station ${index + 1}`,
+        installed: { [`local-${fileId}`]: ['codex'] },
+        global_installed: [`skill-${fileId}`],
+      }));
+    }
+    const devices = await listDevices(vault);
+    assert.deepEqual(devices.map((device) => device.device_id), pairs.map(([fileId]) => fileId));
+    for (const [index, [fileId]] of pairs.entries()) {
+      const device = await loadDevice(vault, fileId);
+      assert.equal(device.device_id, fileId);
+      assert.equal(device.display_name, `Station ${index + 1}`);
+      assert.deepEqual(device.installed, { [`local-${fileId}`]: ['codex'] });
+      assert.deepEqual(device.global_installed, [`skill-${fileId}`]);
+      assert.deepEqual(devices[index], device);
+    }
+  }
 });
 
 test('sync restores projection changes when a later step fails', async () => {

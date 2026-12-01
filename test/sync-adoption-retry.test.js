@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
+import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { writeSkill } from '../test-support/skill.js';
 import { addTarget, installSkills, loadLocalDevice, managedProjections, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
@@ -24,10 +24,9 @@ for (const mode of ['copy', 'symlink']) {
     await writeSkill(destination, content);
 
     const statePath = path.join(options.vaultPath, 'state', 'local.json');
-    const originalRename = fs.rename;
     const failure = Object.assign(new Error('Simulated full report filesystem'), { code: 'ENOSPC' });
     let injected = false;
-    const mock = t.mock.method(fs, 'rename', async (source, target, ...args) => {
+    await scopedMock(t, 'rename', async (originalRename, source, target, ...args) => {
       if (!injected && target === statePath) {
         const report = JSON.parse(await readFile(source, 'utf8'));
         if (report.applied_generation === 1 && report.detected.codex.some((skill) => skill.name === 'demo')) {
@@ -36,14 +35,7 @@ for (const mode of ['copy', 'symlink']) {
         }
       }
       return originalRename(source, target, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(() => syncVault(options), (error) => error === failure);
-    } finally {
-      mock.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(() => syncVault(options), (error) => error === failure));
 
     assert.equal(injected, true);
     const after = await loadLocalDevice(options.vaultPath, 'local');

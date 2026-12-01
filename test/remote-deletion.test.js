@@ -288,20 +288,14 @@ for (const retry of [false, true]) {
   });
 }
 
-const uncertainCases = ['ctime', 'zero'].flatMap((birthtime) => [
-  { birthtime, title: `unavailable birthtime reported as ${birthtime} preserves remote deletion remnants` },
-  { birthtime, stage: 'backup', replace: true, title: `unavailable birthtime reported as ${birthtime} protects replacement folders` },
-]);
-for (const stage of ['backup', 'after pull']) uncertainCases.push({
-  birthtime: 'ctime',
-  stage,
-  title: `interrupted recovery with unavailable creation time keeps evidence after ${stage === 'backup' ? 'backup' : 'checkpoint'} failure`,
-});
-
-for (const { birthtime, stage, replace, title } of uncertainCases) {
-  test(title, async (t) => {
-    const fixture = await deletionFixture(t);
-    const { local, other, options, root, skill, target } = fixture;
+for (const birthtime of ['ctime', 'zero']) for (const [failure, replace] of [
+  [null, false],
+  ['backup', false], ['checkpoint', false],
+  ['backup', true], ['checkpoint', true],
+]) {
+  test(`unavailable creation time (${birthtime}) during ${failure ? `${failure} recovery with ${replace ? 'a reused inode' : 'the original remnant'}` : 'a fresh pull'}`, async (t) => {
+    const fixture = await deletionFixture(t, { extraSkills: ['keeper'] });
+    const { local, other, options, root, skill, target, remote } = fixture;
     await deleteRemotely(fixture);
     let reusedInode;
     await scopedMock(t, 'lstat', async (original, file, ...args) => {
@@ -312,14 +306,13 @@ for (const { birthtime, stage, replace, title } of uncertainCases) {
       }
       return info;
     }, async () => {
-      if (!stage) {
+      if (!failure) {
         await syncVault(options);
         await assertDeletionApplied(fixture, 'root');
         return;
       }
-      const checkpoint = await interruptRemnantRecovery(t, fixture, stage);
-      const recovery = await readFile(checkpoint, 'utf8');
-      const previousHead = replace ? null : (await git(['rev-parse', 'HEAD'], local)).stdout;
+
+      const checkpoint = await interruptRemnantRecovery(t, fixture, failure === 'backup' ? 'backup' : 'after pull');
       const saved = path.join(root, 'saved-remnant');
       if (replace) {
         reusedInode = (await lstat(skill, { bigint: true })).ino;
@@ -332,17 +325,26 @@ for (const { birthtime, stage, replace, title } of uncertainCases) {
         await git(['push'], other);
       }
 
-      const error = replace ? /Cannot safely resume remote deletion recovery/ : /Move this folder outside the vault/;
-      for (let attempt = 0; attempt < (replace ? 2 : 1); attempt++) {
-        await assert.rejects(syncVault(options), error);
-        assert.equal(await readFile(checkpoint, 'utf8'), recovery);
+      const state = async () => ({
+        checkpoint: await readFile(checkpoint),
+        head: (await git(['rev-parse', 'HEAD'], local)).stdout,
+        index: (await git(['ls-files', '--stage'], local)).stdout,
+        remoteHead: (await git(['rev-parse', 'main'], remote)).stdout,
+      });
+      const interrupted = await state();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await assert.rejects(syncVault(options), /Cannot safely resume remote deletion recovery.*Move this folder outside the vault/);
+        assert.deepEqual(await state(), interrupted);
         assert.deepEqual(await readFile(path.join(replace ? saved : skill, 'cache.bin')), cache);
+        assert.equal(await readFile(path.join(local, 'skills/keeper/SKILL.md'), 'utf8'), '# keeper\n');
         if (replace) assert.equal(await readFile(path.join(skill, 'notes.txt'), 'utf8'), 'replacement local notes\n');
-        else assert.equal((await git(['rev-parse', 'HEAD'], local)).stdout, previousHead);
       }
       if (replace) {
         const backups = await gitPrivatePath(local, 'deleted-skills');
-        for (const backup of await readdir(backups)) assert.deepEqual(await readdir(path.join(backups, backup)), []);
+        for (const backup of await readdir(backups).catch((error) => {
+          if (failure === 'checkpoint' && error.code === 'ENOENT') return [];
+          throw error;
+        })) assert.deepEqual(await readdir(path.join(backups, backup)), []);
         return;
       }
 
@@ -350,6 +352,7 @@ for (const { birthtime, stage, replace, title } of uncertainCases) {
       await syncVault(options);
       await syncVault(options);
       assert.deepEqual(await readFile(path.join(saved, 'cache.bin')), cache);
+      assert.equal(await readFile(path.join(local, 'notes.txt'), 'utf8'), 'later remote change\n');
       await assert.rejects(lstat(checkpoint), { code: 'ENOENT' });
       await assert.rejects(lstat(path.join(target, 'demo')), { code: 'ENOENT' });
     });

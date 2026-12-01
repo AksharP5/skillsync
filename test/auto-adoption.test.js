@@ -221,17 +221,27 @@ test('a new skill that fails the content check is skipped without blocking the s
   const target = path.join(root, 'skills');
   await addTarget({ ...options, name: 'codex', targetPath: target });
   await scanTargets(options);
-  await writeNamedSkill(path.join(target, 'linked'), 'linked');
-  await symlink('SKILL.md', path.join(target, 'linked', 'alias.md'));
+  const invalid = [];
+  for (const nested of [false, true]) {
+    for (const linkTarget of ['SKILL.md', 'missing']) {
+      const name = `linked-${invalid.length}`;
+      invalid.push(name);
+      const folder = path.join(target, name);
+      await writeNamedSkill(folder, name);
+      const parent = nested ? path.join(folder, 'assets') : folder;
+      await mkdir(parent, { recursive: true });
+      await symlink(nested ? '../' + linkTarget : linkTarget, path.join(parent, 'alias.md'));
+    }
+  }
   await writeNamedSkill(path.join(target, 'clean'), 'clean');
-
   const syncOptions = { ...options, pull: false, pushChanges: false };
   const result = await syncVault(syncOptions);
 
   assert.deepEqual(result.autoImported, [{ name: 'clean', target: 'codex', status: 'added' }]);
-  assert.equal(result.autoImportConflicts.length, 1);
-  assert.equal(result.autoImportConflicts[0].name, 'linked');
-  assert.match(result.autoImportConflicts[0].reason, /Skill check failed/);
-  assert.equal((await lstat(path.join(target, 'linked'))).isDirectory(), true);
+  assert.deepEqual(result.autoImportConflicts.map((entry) => entry.name).sort(), invalid);
+  for (const { name, reason } of result.autoImportConflicts) {
+    assert.match(reason, /Skill check failed/);
+    assert.equal((await lstat(path.join(target, name))).isDirectory(), true);
+  }
   assert.deepEqual((await syncVault(syncOptions)).autoImportConflicts, []);
 });
