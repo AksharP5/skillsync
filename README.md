@@ -115,7 +115,9 @@ skillsync matrix --edit
 
 Choose a skill, check or uncheck the devices that should have it, and select destinations for newly enabled devices. You can stage multiple rows before applying them all in one sync commit. The same editor is available under **Skill matrix → Edit by skill** in the interactive UI.
 
-Before applying, the editor syncs and checks that each staged cell still has its original assignments. If a staged cell changed while the editor was open, no staged changes are written. Reopen the editor to review the current assignments and stage your changes again. Changes to other cells do not block the batch.
+Before applying, the editor syncs, then checks the staged cells and saves them under one references lease. If a staged cell differs from its original assignment, SkillSync writes none of the batch. Reopen the editor to review the current assignments and stage your changes again. Changes to other cells do not block the batch.
+
+If a write fails during that save, SkillSync restores the earlier assignments before a later sync can publish them. If storage also prevents restoration, repair it and run sync to recover, then reopen the editor to retry the batch. Recovery leaves independently changed files untouched for manual review.
 
 Remote changes apply automatically when those devices next sync. If a skill is removed from every device and `delete-unassigned-skills` is enabled, SkillSync waits until every device reports the local copy gone and then removes it from the vault.
 
@@ -169,7 +171,7 @@ SkillSync generates this rule from the selected `AGENTS.md` profile. Destination
 
 If refreshing a generated Cursor rule fails, SkillSync keeps the previous complete rule until a later successful sync.
 
-Unlinking or disabling leaves a standalone Cursor rule with the latest profile content, even if the generated file is missing. To recover a replaced Cursor link, use the `--use-vault` command above with `~/.cursor/rules/skillsync.mdc` as the path.
+When unlinking or disabling detaches a managed Cursor rule, SkillSync leaves a standalone copy with the latest profile content, even if the generated file is missing. To recover a replaced Cursor link, use the `--use-vault` command above with `~/.cursor/rules/skillsync.mdc` as the path.
 
 Cursor CLI discovers rules in parent directories, so this home-directory rule applies to projects beneath your home. For projects outside your home directory, use a project-level Cursor rule or `AGENTS.md`. `~/.cursor/AGENTS.md` is not a global instruction location.
 
@@ -220,7 +222,7 @@ After a profile switch, the old profile remains available while any device still
 
 Disabling leaves standalone local copies, including links left by an interrupted profile switch. Replacing managed paths with an explicit `--path` or `--from` also leaves the old linked files as standalone copies, except `~/.claude/CLAUDE.md` while Claude Code is installed, which follows the newly selected profile. Project-specific `AGENTS.md` and `CLAUDE.md` files are not affected.
 
-Unlinking a path leaves a standalone local copy unless another configured path reaches the same file through a directory symlink. In that case, the remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
+Unlinking a managed file leaves a standalone local copy unless another configured path reaches the same directory entry. A directory symlink or alternate casing on a case-insensitive filesystem can make two paths reach one entry. The remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
 
 ## Sync Codex and Claude Code plugins
 
@@ -293,6 +295,8 @@ A plugin installed on a device from a marketplace that was added there from a lo
 Claude Code auto-updates its official marketplaces, but third-party marketplaces stay off unless you turn auto-update on in `/plugin`. SkillSync never edits Claude Code's settings. Instead, at most once a day, each device with a Claude profile runs `claude plugin marketplace update` for the profile's third-party marketplaces and `claude plugin update` for the profile's installed plugins. The service and `skillsync sync` run this after skill sync finishes, so it never holds up the sync that started it or blocks another sync, and a run stops after 10 minutes. A sync whose push fails skips the daily update until a sync succeeds. If an update fails, `skillsync plugins status` shows the error until the next daily attempt. If you prefer Claude Code's own auto-update, turn it on for a marketplace from the Marketplaces tab in `/plugin`; the daily update does no harm either way. Restart Claude Code to load updated plugins.
 
 ### Failures and removals
+
+If a local plugin inspection fails, `skillsync plugins status` identifies the last reported inventory or says that no report exists. It only lists missing or disabled plugins for the assigned profile revision.
 
 When an install fails, `skillsync sync`, the service log, and `skillsync plugins use` show why, and `skillsync plugins status` lists it as failed with the reason, for example a plugin that needs approval in `/plugin`. The service does not retry that install until the profile changes. Run `skillsync sync` or `skillsync plugins use` to retry it now. A sync that cannot reach Codex or Claude Code reports it and keeps syncing skills.
 
@@ -472,7 +476,8 @@ The vault keeps cross-device assignments separate from device-reported local sta
 skills/          canonical skill folders
 devices/         desired assignments, editable from any connected device
 state/           local targets and inventory reported by each device
-globals/agents/  named global instruction profiles
+globals/AGENTS.md  the shared global instruction profile
+globals/agents/  other named global instruction profiles
 globals/assignments/  each device's selected instruction profile
 plugins/profiles/  named Codex plugin selections
 plugins/assignments/  each device's selected plugin profile
@@ -491,7 +496,11 @@ Malformed device assignments or inventories stop sync with an error naming the s
 
 Run `skillsync groups` to regenerate pack manifests and group pages from `groups.json`. Packs removed from the configuration, or left without available skills, disappear from the generated outputs. Cleanup preserves unmanaged files and edited group pages.
 
-`groups.json` must be an object. Its optional `packs` field maps pack names to arrays of skill names or objects with a required `skills` array. Missing `skills` is an error; use `"skills": []` for an intentionally empty pack. Invalid configuration stops generation before commits or generated-file changes; use `"packs": {}` to remove every generated pack explicitly.
+Each generated pack needs its own manifest and group page. `skillsync groups` checks for existing output aliases before syncing. Generation checks the full plan before replacing the README, group index, manifests, or pages. If a check reports overlapping names, rename one pack or give the existing file the configured spelling before regenerating.
+
+When multiple outputs are new, generation checks their names in a temporary subdirectory of each output directory. This check assumes the subdirectory inherits its parent's filename rules. Read-only previews show the planned names.
+
+`groups.json` must be an object. Its optional `packs` field maps pack names to arrays of skill names or objects with a required `skills` array. Optional pack titles and descriptions must be strings. The optional `sources` and `categories` maps each associate a label with an array of skill names. Missing `skills` is an error; use `"skills": []` for an intentionally empty pack. Invalid configuration stops generation before commits or generated-file changes; use `"packs": {}` to remove every generated pack explicitly.
 
 `skillsync pack list` reads existing pack manifests without initializing or changing the vault. Run `skillsync groups` to apply changes from `groups.json` before listing or installing updated packs. For a pack name that starts with a dash, put options first and the name after `--`, as in `skillsync pack install --target codex -- --demo`.
 
@@ -530,7 +539,7 @@ skillsync delete --yes -- --demo
 
 After confirmation, deletion pulls the vault before removing the skill and its assignments, including assignments pushed by other devices since this checkout last synced. If the pull fails, deletion stops before removing the skill or changing assignments. If the vault has no folder, registry entry, or device assignment for the name, deletion fails with `Skill not found in vault` and commits and pushes nothing. A skill whose folder is already gone still deletes, clearing its assignments on every device. Deleting one skill preserves other skills' target and global assignments, including assignments in legacy device manifests.
 
-Vault deletion validates every desired device document before rewriting assignments. If a document is malformed, repair the reported file and retry.
+Vault deletion validates every desired device document before rewriting assignments. If a document is malformed, repair the reported file and retry. Assignment edits and deletions stop if an affected device cannot advance to a safe integer generation.
 
 Explicit deletion and automatic cleanup support imported read-only directories, including the skill root. They retain the complete skill with its original permissions under Git's private `skillsync/deleted-skills/` directory, or `.skillsync-local/deleted-skills/` in a plain vault. These backups stay on this device, are not indexed as skills, and are not automatically pruned. With Git metadata on another filesystem, deletion stages beside the skill and copies the backup into Git metadata before updating assignments and the registry.
 
@@ -631,6 +640,8 @@ skillsync status
 skillsync installed
 skillsync installed --device workstation
 ```
+
+On the current device, `skillsync installed` shows when sync will switch a managed skill between copy and symlink mode. If a managed copy contains local edits, it reports them before suggesting a mode change.
 
 The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. It uses a macOS LaunchAgent or a Linux systemd user service.
 

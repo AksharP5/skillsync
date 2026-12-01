@@ -1,18 +1,18 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, loadLocalDevice } from '../src/core/device.js';
 import { git, gitPrivatePath, withGitPrivatePathCache } from '../src/core/git.js';
 import { syncVault } from '../src/core/sync.js';
 
 test('sync reuses private paths while reading fresh state and resolving Git metadata on each tick', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-git-paths-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-git-paths-');
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   const options = { vaultPath, deviceId: 'local', pull: false, pushChanges: false };
@@ -52,13 +52,11 @@ test('sync reuses private paths while reading fresh state and resolving Git meta
 });
 
 test('private path reuse keeps linked worktree metadata separate', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-worktree-paths-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-worktree-paths-');
   const repo = path.join(root, 'repo');
   const worktree = path.join(root, 'worktree');
   await git(['init', '--quiet', repo]);
-  await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-    'commit', '--quiet', '--allow-empty', '-m', 'initial'], repo);
+  await git(['commit', '--quiet', '--allow-empty', '-m', 'initial'], repo);
   await git(['worktree', 'add', '-b', 'linked', worktree], repo);
   const expected = await Promise.all([repo, worktree].map((cwd) => gitPrivatePath(cwd, 'transactions')));
   assert.notEqual(expected[0], expected[1]);
@@ -70,8 +68,7 @@ test('private path reuse keeps linked worktree metadata separate', async (t) => 
 });
 
 test('private Git paths preserve every character of the requested filename', async (t) => {
-  const vault = await mkdtemp(path.join(tmpdir(), 'skillsync-private-names-'));
-  t.after(() => rm(vault, { recursive: true, force: true }));
+  const vault = await tempDir(t, 'skillsync-private-names-');
   await git(['init', '--quiet', vault]);
   const parent = path.join(vault, '.git', 'skillsync');
   await withGitPrivatePathCache(async () => {

@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { loadLocalDevice } from '../src/core/device.js';
 import {
   addGlobalInstructionsPath,
@@ -20,8 +20,7 @@ import {
 const rulePrefix = '---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n';
 
 async function cursorFixture(t) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-cursor-alias-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-cursor-alias-');
   const physicalCursor = path.join(root, 'dotfiles', 'cursor');
   await mkdir(path.join(physicalCursor, 'rules'), { recursive: true });
   await symlink(physicalCursor, path.join(root, '.cursor'), 'dir');
@@ -36,6 +35,31 @@ async function cursorFixture(t) {
     alias: path.join(physicalCursor, 'rules', 'skillsync.mdc'),
     codex: path.join(root, '.codex', 'AGENTS.md'),
   };
+}
+
+for (const aliasedParent of [false, true]) for (const aliasedVault of [false, true]) {
+  test(`Cursor repairs a missing rule with parent alias ${aliasedParent} and vault alias ${aliasedVault}`, async (t) => {
+    const root = await tempDir(t, 'skillsync-cursor-repair-');
+    const physicalHome = path.join(root, 'home');
+    await mkdir(path.join(physicalHome, 'vault'), { recursive: true });
+    const home = aliasedParent ? path.join(root, 'home-link') : physicalHome;
+    if (aliasedParent) await symlink(physicalHome, home, 'dir');
+    const vaultPath = path.join(home, aliasedVault ? 'vault-link' : 'vault');
+    if (aliasedVault) await symlink('vault', vaultPath, 'dir');
+    const sourcePath = path.join(home, 'AGENTS.md');
+    const cursor = path.join(home, '.cursor', 'rules', 'skillsync.mdc');
+    const options = { vaultPath, deviceId: 'workstation' };
+    await writeFile(sourcePath, '# Original\n');
+    await importGlobalInstructionsProfile({ ...options, sourcePath, profile: 'shared', targetPaths: [cursor] });
+    const generated = await realpath(cursor);
+    await unlink(generated);
+    await writeFile(globalInstructionsVaultPath(vaultPath), '# Current\n');
+
+    await applyGlobalInstructions(options);
+
+    assert.equal(await realpath(cursor), generated);
+    assert.equal(await readFile(cursor, 'utf8'), `${rulePrefix}# Current\n`);
+  });
 }
 
 test('replacing a Cursor path with its physical directory alias preserves the selected rule', async (t) => {

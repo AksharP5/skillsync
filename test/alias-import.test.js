@@ -1,34 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { lstat, mkdir, mkdtemp, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, readlink, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, applyLinks, installSkill, loadDevice, scanTargets } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, ensureVault, loadRegistry } from '../src/core/registry.js';
 
-const execFileAsync = promisify(execFile);
-
 async function fixture(t, { alias = true, mode = 'symlink' } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-alias-import-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-alias-import-');
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const agentRoot = path.join(root, '.codex', 'skills');
   const targetPath = alias ? path.join(root, 'actual-skills') : agentRoot;
   const options = { vaultPath, deviceId: 'local' };
-  const env = {
-    ...process.env, HOME: root, XDG_CONFIG_HOME: path.join(root, '.config'),
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'SkillSync Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'SkillSync Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
-  };
-  await git(['init', '--bare', '-b', 'main', remote], undefined, { env });
-  await git(['init', '-b', 'main', vaultPath], undefined, { env });
+  const env = cliEnv(root);
+  const fixtureGit = (args, cwd) => git(args, cwd, { env });
+  await initGitVault(vaultPath, remote, fixtureGit);
   await ensureVault(vaultPath);
   await mkdir(targetPath, { recursive: true });
   if (alias) {
@@ -36,13 +28,9 @@ async function fixture(t, { alias = true, mode = 'symlink' } = {}) {
     await symlink(targetPath, agentRoot, 'dir');
   }
   await addTarget({ ...options, name: 'codex', targetPath, mode, autoImport: false });
-  await git(['add', '-A'], vaultPath, { env });
-  await git(['commit', '-m', 'configured target'], vaultPath, { env });
-  await git(['remote', 'add', 'origin', remote], vaultPath, { env });
-  await git(['push', '-u', 'origin', 'main'], vaultPath, { env });
+  await publishGitVault(vaultPath, remote, 'configured target', fixtureGit);
   await saveConfig({ version: 1, repoPath: vaultPath, deviceId: 'local' }, path.join(root, '.config', 'skillsync', 'config.json'));
-  const cliPath = path.resolve('src/cli.js');
-  const cli = (args) => execFileAsync(process.execPath, [cliPath, ...args], { cwd: root, env, timeout: 20000 });
+  const cli = (args) => runCli(root, args, { cwd: root, env, timeout: 20000 });
   return { root, vaultPath, agentRoot, targetPath, options, cli };
 }
 
