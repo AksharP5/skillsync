@@ -543,7 +543,7 @@ Vault deletion validates every desired device document before rewriting assignme
 
 Explicit deletion and automatic cleanup support imported read-only directories, including the skill root. They retain the complete skill with its original permissions under Git's private `skillsync/deleted-skills/` directory, or `.skillsync-local/deleted-skills/` in a plain vault. These backups stay on this device, are not indexed as skills, and are not automatically pruned. With Git metadata on another filesystem, deletion stages beside the skill and copies the backup into Git metadata before updating assignments and the registry.
 
-If a metadata write fails, deletion rolls back the skill, registry entry, and any assignment changes. If rollback also fails, SkillSync reports both errors. Repair the reported error and retry deletion.
+If a metadata write fails, deletion restores the skill and the original bytes and permissions of changed registry and assignment files. If rollback also fails, SkillSync reports both errors. Repair the reported error and retry deletion.
 
 By default, unused skills remain in the vault. To clean them up automatically during full syncs:
 
