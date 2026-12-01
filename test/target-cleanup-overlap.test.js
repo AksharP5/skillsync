@@ -5,26 +5,19 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { addTarget, applyLinks, installSkill, loadLocalDevice, removeTarget } from '../src/core/device.js';
-import { rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-target-cleanup-overlap-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const vaultPath = path.join(root, 'vault');
-  const targetPath = path.join(root, 'target');
+  const { vaultPath, targetPath, options: device } = await seedAssignedTarget(root, {
+    mode: 'copy', autoImport: false, skills: { first: '# first v1\n', second: '# second v1\n' }, assigned: ['first'],
+  });
   const nextTarget = path.join(root, 'next-target');
   const localState = path.join(vaultPath, '.skillsync-local', 'devices', 'local.json');
-  const options = { vaultPath, deviceId: 'local', pull: false, pushChanges: false };
-  for (const name of ['first', 'second']) {
-    const directory = path.join(vaultPath, 'skills', name);
-    await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, 'SKILL.md'), `# ${name} v1\n`);
-  }
-  await rebuildRegistry(vaultPath);
-  await addTarget({ ...options, name: 'codex', targetPath, mode: 'copy', autoImport: false });
-  await installSkill({ ...options, skillName: 'first', targets: ['codex'] });
+  const options = { ...device, pull: false, pushChanges: false };
   await syncVault(options);
   await fs.writeFile(path.join(targetPath, 'local-only.txt'), 'Keep local\n');
   return { vaultPath, targetPath, nextTarget, localState, options };

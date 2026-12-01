@@ -418,6 +418,24 @@ test('empty and populated labels, skill lists and pack text keep their generated
   assert.match(groups, /Empty \(0\)/);
 });
 
+test('a broken groups config link preserves generated files until the target is restored', async (t) => {
+  const vault = await createVault(t, { kept: ['example'] });
+  const config = path.join(vault, 'groups.json');
+  const target = path.join(vault, 'shared-config.json');
+  const files = ['README.md', 'GROUPS.md', 'packs/kept.json', 'groups/kept.md'];
+  const snapshot = () => Promise.all(files.map((file) => readFile(path.join(vault, file), 'utf8')));
+  const before = await snapshot();
+  await unlink(config);
+  await symlink(target, config);
+  for (const write of [false, true]) {
+    await assert.rejects(generateGroups({ vaultPath: vault, write }), /Cannot read group configuration.*groups\.json/);
+    assert.deepEqual(await snapshot(), before);
+  }
+  await writeJson(target, { packs: { restored: ['example'] } });
+  await generateGroups({ vaultPath: vault });
+  assert.deepEqual(await readdir(path.join(vault, 'packs')), ['restored.json']);
+});
+
 test('obsolete pack cleanup preserves unmanaged files and edited group pages', async (t) => {
   const vaultPath = await createVault(t, { edited: ['example'] });
   const editedPage = '# My own pack notes\n';
@@ -438,6 +456,42 @@ test('obsolete pack cleanup preserves unmanaged files and edited group pages', a
   assert.equal(await readFile(path.join(vaultPath, 'packs', 'invalid.json'), 'utf8'), 'unfinished JSON');
   assert.equal(await readFile(path.join(vaultPath, 'groups', 'edited.md'), 'utf8'), editedPage);
   assert.equal(await readFile(path.join(vaultPath, 'groups', 'manual.md'), 'utf8'), '# Manual pack\n');
+});
+
+test('obsolete pack cleanup compares original page bytes across repeated generation', async (t) => {
+  const cases = [
+    ['edited-single-byte', 'Edited \ufffd title', Buffer.from([0xff])],
+    ['edited-truncated-sequence', 'Edited \ufffd title', Buffer.from([0xe2, 0x82])],
+    ['generated-unicode', 'Generated \ufffd title'],
+    ['generated-surrogate', 'Generated \ud800 title'],
+  ];
+  const packs = Object.fromEntries(cases.map(([name, title]) => [name, { title, skills: ['example'] }]));
+  const vaultPath = await createVault(t, packs);
+  const groups = path.join(vaultPath, 'groups');
+  const replacement = Buffer.from('\ufffd');
+  const edited = new Map();
+  for (const [name, , invalidBytes] of cases) {
+    if (!invalidBytes) continue;
+    const file = `${name}.md`;
+    const before = await readFile(path.join(groups, file));
+    const offset = before.indexOf(replacement);
+    assert.ok(offset >= 0, name);
+    const after = Buffer.concat([before.subarray(0, offset), invalidBytes, before.subarray(offset + replacement.length)]);
+    assert.notDeepEqual(after, before);
+    assert.equal(after.toString('utf8'), before.toString('utf8'));
+    await writeFile(path.join(groups, file), after);
+    edited.set(file, after);
+  }
+
+  for (const nextPacks of [{ renamed: ['example'] }, {}]) {
+    await writeJson(path.join(vaultPath, 'groups.json'), { packs: nextPacks });
+    await generateGroups({ vaultPath });
+
+    const names = Object.keys(nextPacks);
+    assert.deepEqual(await readdir(path.join(vaultPath, 'packs')), names.map((name) => `${name}.json`));
+    assert.deepEqual((await readdir(groups)).sort(), [...edited.keys(), ...names.map((name) => `${name}.md`)].sort());
+    for (const [file, bytes] of edited) assert.deepEqual(await readFile(path.join(groups, file)), bytes);
+  }
 });
 
 test('obsolete pack cleanup handles missing pages and preserves symbolic links', async (t) => {
