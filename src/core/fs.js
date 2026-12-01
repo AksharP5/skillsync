@@ -49,6 +49,7 @@ export async function writeAtomic(filePath, content, { private: privateFile = fa
   const temporary = path.join(directory, `.${path.basename(filePath)}.${process.pid}.${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, content, { flag: 'wx', mode: privateFile ? 0o600 : mode ?? 0o666 });
+    // Creation honors the process umask. Set the original permissions before publication.
     if (!privateFile && mode !== undefined) await chmod(temporary, mode);
     if (exclusive) {
       await link(temporary, filePath);
