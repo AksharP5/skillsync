@@ -36,15 +36,16 @@ test('listing packs preserves vault documents and manifests until explicit regen
   await generateGroups({ vaultPath: vault });
   await writeFile(path.join(vault, 'README.md'), '# My vault notes\n');
   await writeFile(path.join(vault, 'groups', 'starter.md'), '# My pack notes\n');
-  await writeJson(path.join(vault, 'groups.json'), { packs: { replacement: ['example'] } });
   const files = ['README.md', 'GROUPS.md', 'groups.json', 'groups/starter.md', 'packs/starter.json'];
-  const before = await Promise.all(files.map((file) => readFile(path.join(vault, file), 'utf8')));
+  const documents = () => Promise.all(files.map((file) => readFile(path.join(vault, file))));
+  for (const packs of [{ starter: [] }, {}, { replacement: ['example'] }]) {
+    await writeJson(path.join(vault, 'groups.json'), { packs });
+    const before = await documents();
 
-  const { stdout } = await cli('list');
-
-  assert.deepEqual(await Promise.all(files.map((file) => readFile(path.join(vault, file), 'utf8'))), before);
-  assert.deepEqual(await readdir(path.join(vault, 'packs')), ['starter.json']);
-  assert.equal(stdout, 'starter\t1 skills\tStarter\n');
+    assert.equal((await cli('list')).stdout, 'starter\t1 skills\tStarter\n');
+    assert.deepEqual(await documents(), before);
+    assert.deepEqual(await readdir(path.join(vault, 'packs')), ['starter.json']);
+  }
 
   await generateGroups({ vaultPath: vault });
   assert.deepEqual(await readdir(path.join(vault, 'packs')), ['replacement.json']);
