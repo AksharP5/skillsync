@@ -177,6 +177,70 @@ async function canonicalDestination(targetPath) {
   return parent ? path.join(parent, path.basename(destination)) : destination;
 }
 
+function isAscii(name) {
+  return !/[^\x00-\x7F]/.test(name);
+}
+
+function possiblySameInstructionName(left, right) {
+  return !isAscii(left) || !isAscii(right) || left.toLowerCase() === right.toLowerCase();
+}
+
+async function hasUniqueEntryIdentity(directory, entries, identity) {
+  if (identity.ino <= 0n) return false;
+  let found = false;
+  for (const entry of entries) {
+    const info = await pathInfo(path.join(directory, entry), { bigint: true });
+    if (!info || info.dev !== identity.dev || info.ino !== identity.ino) continue;
+    if (found) return false;
+    found = true;
+  }
+  return found;
+}
+
+// Compare canonical parents without following the instruction links themselves.
+async function sameInstructionEntry(left, right) {
+  if (left === right) return true;
+  const directory = path.dirname(left);
+  if (directory !== path.dirname(right)) return false;
+  const leftName = path.basename(left);
+  const rightName = path.basename(right);
+  const ascii = isAscii(leftName) && isAscii(rightName);
+  const lowercaseName = ascii ? leftName.toLowerCase() : null;
+  if (ascii && lowercaseName !== rightName.toLowerCase()) return false;
+
+  const [first, second] = await Promise.all([left, right].map((file) => pathInfo(file, { bigint: true })));
+  if (!first || !second || first.dev !== second.dev || first.ino !== second.ino) return false;
+
+  // The filesystem decides which non-ASCII names reach an entry.
+  if (!ascii && first.ino > 0n && first.nlink === 1n && second.nlink === 1n) return true;
+
+  const entries = await readdir(directory);
+  // Distinct directory entries can share an inode through hard links.
+  if (entries.includes(leftName) && entries.includes(rightName)) return false;
+  const candidates = ascii
+    ? entries.filter((entry) => isAscii(entry) && entry.toLowerCase() === lowercaseName)
+    : entries;
+  if ((!ascii || candidates.length === 1) && await hasUniqueEntryIdentity(directory, candidates, first)) {
+    return true;
+  }
+  throw new Error(`Cannot verify that these instruction paths reach the same entry: ${left} and ${right}`);
+}
+
+async function instructionPathsAt(paths, targetPath) {
+  const destination = resolvedDestination(targetPath);
+  const name = path.basename(destination);
+  const matching = [];
+  let canonical;
+  for (const resolved of new Set(paths.map(resolvedDestination))) {
+    if (resolved === destination) matching.push(resolved);
+    else if (possiblySameInstructionName(path.basename(resolved), name)) {
+      canonical ??= await canonicalDestination(destination);
+      if (await sameInstructionEntry(await canonicalDestination(resolved), canonical)) matching.push(resolved);
+    }
+  }
+  return matching;
+}
+
 function profileFromVaultPath(vaultPath, source) {
   const resolved = path.resolve(source);
   if (resolved === path.resolve(globalInstructionsVaultPath(vaultPath))) {
@@ -242,10 +306,11 @@ export async function deviceHasClaude({
 }
 
 export async function unlinkableGlobalInstructionsPaths(paths) {
-  const claude = resolvedDestination(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
-  if (!paths.some((targetPath) => resolvedDestination(targetPath) === claude)
+  const name = path.basename(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
+  if (!paths.some((targetPath) => possiblySameInstructionName(path.basename(resolvedDestination(targetPath)), name))
     || !await deviceHasClaude()) return paths;
-  return paths.filter((targetPath) => resolvedDestination(targetPath) !== claude);
+  const managed = new Set(await instructionPathsAt(paths, DEFAULT_CLAUDE_INSTRUCTIONS_PATH));
+  return managed.size ? paths.filter((targetPath) => !managed.has(resolvedDestination(targetPath))) : paths;
 }
 
 export async function discoverGlobalInstructions({
@@ -779,28 +844,43 @@ async function unlinkPath({
   vaultPath,
   deviceId = defaultDeviceId(),
   targetPath,
+  includeDetachStatus = false,
 }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const agents = device.instructions.agents;
-  const destination = resolvedDestination(targetPath);
-  if (!agents?.paths?.some((candidate) => resolvedDestination(candidate) === destination)) {
-    throw new Error(`Global instructions path is not linked: ${targetPath}`);
+  const configured = agents?.paths || [];
+  let destination = resolvedDestination(targetPath);
+  if (!configured.some((candidate) => resolvedDestination(candidate) === destination)) {
+    const matching = await instructionPathsAt(configured, destination);
+    if (!matching.length) throw new Error(`Global instructions path is not linked: ${targetPath}`);
+    if (matching.length > 1) {
+      throw new Error(`Several configured global instructions paths reach ${targetPath}. Use one of the configured paths.`);
+    }
+    destination = matching[0];
   }
-  if (agents.profile && !(await unlinkableGlobalInstructionsPaths(agents.paths))
-    .some((candidate) => resolvedDestination(candidate) === destination)) {
+  if (agents.profile && !(await unlinkableGlobalInstructionsPaths([destination])).length) {
     throw new Error('Claude instructions are automatically managed while Claude Code is installed. Use skillsync instructions disable to leave standalone local copies.');
   }
-  const paths = agents.paths.filter((candidate) => resolvedDestination(candidate) !== destination);
+  const paths = configured.filter((candidate) => resolvedDestination(candidate) !== destination);
   if (!paths.length) {
     throw new Error('Cannot unlink the only global instructions path; disable the profile instead');
   }
   const remainingDestinations = new Set(await Promise.all(paths.map(canonicalDestination)));
-  const stillLinked = remainingDestinations.has(await canonicalDestination(targetPath));
+  const canonical = await canonicalDestination(destination);
+  let stillLinked = remainingDestinations.has(canonical);
+  if (!stillLinked) {
+    for (const remaining of remainingDestinations) {
+      if (!await sameInstructionEntry(remaining, canonical)) continue;
+      stillLinked = true;
+      break;
+    }
+  }
   const applied = agents?.applied_profile;
   const owned = await ownedProfileAt(destination, vaultPath);
-  if (!stillLinked && applied && owned === applied) {
+  const detached = !stillLinked && Boolean(applied) && owned === applied;
+  if (detached) {
     await requireProfile(vaultPath, applied);
-    const content = await projectedInstructionsContent(vaultPath, applied, targetPath);
+    const content = await projectedInstructionsContent(vaultPath, applied, destination);
     await writeAtomic(destination, content);
   } else if (!stillLinked && owned) {
     throw new Error(`Refusing to unlink a different global instructions profile: ${destination}`);
@@ -811,6 +891,7 @@ async function unlinkPath({
     targetPaths: paths,
     appliedProfile: applied,
   });
+  if (includeDetachStatus) return { destination, paths, detached };
   return { destination, paths };
 }
 

@@ -30,13 +30,13 @@ test('copy updates finish pending removal before publishing the replacement', {
     import { syncBuiltinESMExports } from 'node:module';
     import path from 'node:path';
 
-    const root = ${JSON.stringify(root)};
+    const [root, assetDirectory] = process.argv.slice(2);
     const vaultPath = path.join(root, 'vault');
     const targetPath = path.join(root, 'target');
     const source = path.join(vaultPath, 'skills', 'demo');
     const destination = path.join(targetPath, 'demo');
     const notes = path.join(destination, 'notes.md');
-    const assets = path.join(destination, 'assets');
+    const assets = path.join(destination, assetDirectory);
     const asset = path.join(assets, 'data.txt');
     const originalUnlink = fs.unlink;
     const originalRename = fsp.rename;
@@ -87,11 +87,11 @@ test('copy updates finish pending removal before publishing the replacement', {
     const { addTarget, installSkill, managedProjections } = await import(${JSON.stringify(new URL('../src/core/device.js', import.meta.url).href)});
     const { rebuildRegistry } = await import(${JSON.stringify(new URL('../src/core/registry.js', import.meta.url).href)});
     const { syncVault } = await import(${JSON.stringify(new URL('../src/core/sync.js', import.meta.url).href)});
-    await fsp.mkdir(path.join(source, 'assets'), { recursive: true });
+    await fsp.mkdir(path.join(source, assetDirectory), { recursive: true });
     await fsp.writeFile(path.join(source, 'SKILL.md'), '# Original\\n');
     await fsp.writeFile(path.join(source, 'notes.md'), 'Complete notes\\n');
-    await fsp.writeFile(path.join(source, 'assets', 'data.txt'), 'Asset\\n');
-    await fsp.chmod(path.join(source, 'assets'), 0o555);
+    await fsp.writeFile(path.join(source, assetDirectory, 'data.txt'), 'Asset\\n');
+    await fsp.chmod(path.join(source, assetDirectory), 0o555);
     const options = { vaultPath, deviceId: 'local', pull: false, pushChanges: false };
     await rebuildRegistry(vaultPath);
     await addTarget({ ...options, name: 'codex', targetPath, mode: 'copy', autoImport: false });
@@ -117,31 +117,33 @@ test('copy updates finish pending removal before publishing the replacement', {
       sourceNote: await fsp.readFile(path.join(source, 'notes.md'), 'utf8'),
       backupNote: await fsp.readFile(path.join(stored, 'notes.md'), 'utf8'),
       deployedMode: (await fsp.stat(assets)).mode & 0o777,
-      backupMode: (await fsp.stat(path.join(stored, 'assets'))).mode & 0o777,
+      backupMode: (await fsp.stat(path.join(stored, assetDirectory))).mode & 0o777,
     }));
   `);
-  const { stdout } = await execute(process.execPath, [worker], {
-    env: {
-      ...process.env,
-      HOME: path.join(root, 'home'), CODEX_HOME: path.join(root, 'home', '.codex'),
-      XDG_CONFIG_HOME: path.join(root, 'home', '.config'),
-      XDG_CACHE_HOME: path.join(root, 'home', '.cache'),
-      XDG_STATE_HOME: path.join(root, 'home', '.state'),
-      PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    },
-    timeout: 25000,
-  });
-  const result = JSON.parse(stdout);
-  assert.equal(result.note, 'Complete notes\n', JSON.stringify(result));
-  assert.equal(result.instructions, '# Updated\n');
-  assert.equal(result.status, 'ok');
-  assert.deepEqual(result.retry, { operations: 0 });
-  assert.equal(result.sourceNote, 'Complete notes\n');
-  assert.equal(result.backupNote, 'Complete notes\n');
-  assert.equal(result.deployedMode, 0o555);
-  assert.equal(result.backupMode, 0o555);
-  const finished = result.events.findIndex(entry => entry.event === 'notes-finished');
-  if (finished !== -1) {
-    assert.ok(finished < result.events.findIndex(entry => entry.event === 'published'));
+  for (const assetDirectory of ['assets', 'nested/assets']) {
+    const fixture = path.join(root, assetDirectory);
+    const { stdout } = await execute(process.execPath, [worker, fixture, assetDirectory], {
+      env: {
+        ...process.env,
+        HOME: path.join(fixture, 'home'), CODEX_HOME: path.join(fixture, 'home', '.codex'),
+        XDG_CONFIG_HOME: path.join(fixture, 'home', '.config'),
+        XDG_CACHE_HOME: path.join(fixture, 'home', '.cache'),
+        XDG_STATE_HOME: path.join(fixture, 'home', '.state'),
+        PATH: '/usr/bin:/bin', GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
+      },
+      timeout: 25000,
+    });
+    const result = JSON.parse(stdout);
+    assert.equal(result.note, 'Complete notes\n', JSON.stringify(result));
+    assert.equal(result.instructions, '# Updated\n');
+    assert.equal(result.status, 'ok');
+    assert.deepEqual(result.retry, { operations: 0 });
+    assert.equal(result.sourceNote, 'Complete notes\n');
+    assert.equal(result.backupNote, 'Complete notes\n');
+    assert.equal(result.deployedMode, 0o555);
+    assert.equal(result.backupMode, 0o555);
+    const finished = result.events.findIndex(entry => entry.event === 'notes-finished');
+    // Some Node versions remove the tree in native code without invoking fs.unlink.
+    if (finished !== -1) assert.ok(finished < result.events.findIndex(entry => entry.event === 'published'));
   }
 });
