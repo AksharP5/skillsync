@@ -82,6 +82,12 @@ For a discovered skill `s`, define `aliases(s)` as its declared name and folder 
 
 The same argument bounds work to one discovery pass and one request pass, assuming constant-time set operations. Previously each requested folder alias could trigger another scan through all selected records. [Selection by folder and declared name](../test/source.test.js)
 
+## Group category summaries
+
+Take the category label after `titleCase`. The round trip covers well-formed Unicode labels without NUL, CR or LF, stored as UTF-8, when the renderer passes the raw fragment to an HTML parser as body content. Replacing `&`, `<` and `>` in that order produces `&amp;`, `&lt;` and `&gt;` without escaping the ampersands introduced by the last two replacements.
+
+The resulting label consists of ordinary text and complete character references. In HTML body text, each reference emits its decoded character directly into the text node. For example, `&amp;#60;` yields the literal text `&#60;`. Concatenating the decoded characters yields the normalized label and the appended count in `summary.textContent`. The old output let Chromium read `<Draft>` as a tag in `Video <Draft> & QA`. Outside the stated domain, Chromium drops the NUL in `A\0B`. [Category summary output](../test/groups.test.js)
+
 ## Plugin profiles
 
 For one selector under a valid profile, membership requires that the selector has not been removed and either it was stored in the profile or auto-adoption found an enabled, portable installation on an assigned device. An available inspection on the local device supersedes its saved report. An empty live inventory therefore differs from an unavailable inspection.

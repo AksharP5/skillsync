@@ -322,7 +322,11 @@ function buildDocs({ skillNames, packs, sourceMap, categories }) {
   groups.push('');
   for (const category of Object.keys(categories).sort()) {
     const names = categories[category];
-    groups.push(`<details><summary>${titleCase(category)} (${names.length})</summary>`);
+    const title = titleCase(category)
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;');
+    groups.push(`<details><summary>${title} (${names.length})</summary>`);
     groups.push('');
     groups.push(skillList(names));
     groups.push('');
@@ -535,5 +539,6 @@ function skillList(names, skillsPrefix = 'skills', legacyLinks = false) {
 function titleCase(value) {
   return String(value)
     .replace(/[-_]+/g, ' ')
-    .replace(/\b\w/g, (char) => char.toUpperCase());
+    .replace(/([\p{Letter}\p{Number}])[\p{Letter}\p{Mark}\p{Number}]*/gu,
+      (word, initial) => initial.toUpperCase() + word.slice(initial.length));
 }
