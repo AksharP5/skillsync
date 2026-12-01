@@ -6,9 +6,12 @@ import path from 'node:path';
 import {
   assignedTargets,
   isGlobalInstallTarget,
+  nextDesiredGeneration,
+  nonNegativeInteger,
   normalizeGlobalInstalled,
   normalizeInstalled,
   readDeviceState,
+  skillAssignmentTargets,
   writeDeviceState,
 } from './device-assignments.js';
 import {
@@ -24,7 +27,7 @@ import {
   writePrivateJson,
 } from './fs.js';
 import {
-  gitPrivatePath, readInventoryRevision, withVaultReferences,
+  gitPrivatePath, readInventoryRevision, withMatrixPublication, withVaultReferences, writeMatrixAssignmentBatch,
 } from './git.js';
 import {
   addSkillToVault,
@@ -322,18 +325,22 @@ export async function saveDevice(vaultPath, device) {
   return saveLocalReportedDevice(vaultPath, device, { saveDesired: true });
 }
 
+async function missingDeviceReport(vaultPath, device) {
+  if (await exists(deviceStatePath(vaultPath, device.device_id))) return null;
+  await readInventoryRevision(vaultPath);
+  return reportedStateFromDevice(device);
+}
+
 async function persistDesiredDevice(vaultPath, device) {
   await ensureVault(vaultPath);
   const normalized = normalizeDevice(device, device.device_id);
-  if (!await exists(deviceStatePath(vaultPath, normalized.device_id))) {
-    await readInventoryRevision(vaultPath);
-    await writeDeviceState(vaultPath, [
-      {
-        filePath: deviceStatePath(vaultPath, normalized.device_id),
-        value: reportedStateFromDevice(normalized),
-        write: writeJson,
-      },
-    ]);
+  const reported = await missingDeviceReport(vaultPath, normalized);
+  if (reported) {
+    await writeDeviceState(vaultPath, [{
+      filePath: deviceStatePath(vaultPath, normalized.device_id),
+      value: reported,
+      write: writeJson,
+    }]);
   }
   await writeJson(devicePath(vaultPath, normalized.device_id), normalizeDesiredState(normalized, normalized.device_id));
   return normalized;
@@ -442,13 +449,8 @@ function normalizeDevice(device, deviceId) {
   };
 }
 
-function nonNegativeInteger(value) {
-  const number = Number(value);
-  return Number.isInteger(number) && number >= 0 ? number : 0;
-}
-
 function bumpDesiredGeneration(device) {
-  device.desired_generation = nonNegativeInteger(device.desired_generation) + 1;
+  device.desired_generation = nextDesiredGeneration(device.desired_generation, device.device_id);
 }
 
 function normalizeTargets(targets, { defaultAutoImport = true } = {}) {
@@ -794,6 +796,58 @@ export function validateRequestedTargets(device, requestedTargets) {
   return { selectedTargets, wantsGlobalInstall };
 }
 
+function updateSkillAssignment(device, global, name, targets, wantsGlobal) {
+  const changed = JSON.stringify(assignedTargets(device, name)) !== JSON.stringify(targets)
+    || wantsGlobal !== global.has(name);
+  if (targets.length) device.installed[name] = targets;
+  else delete device.installed[name];
+  if (wantsGlobal) global.add(name);
+  else global.delete(name);
+  return changed;
+}
+
+export async function applyMatrixAssignments({ vaultPath, changes }) {
+  return withMatrixPublication(vaultPath, () => withVaultReferences(vaultPath, async (referencesRoot) => {
+    const registry = await loadRegistry(vaultPath);
+    const devices = new Map((await listDevices(vaultPath)).map((device) => [device.device_id, device]));
+    const changed = new Map();
+    for (const { skillName, deviceId, displayName, before, after } of changes) {
+      assertSafePathSegment(skillName, 'Skill name');
+      if (!Object.hasOwn(registry.skills, skillName)
+        || (after.length && !await exists(path.join(vaultPath, 'skills', skillName, 'SKILL.md')))) {
+        throw new Error(`${skillName} was removed from the vault while the matrix editor was open. Reopen the editor and try again.`);
+      }
+      const device = devices.get(deviceId);
+      if (!device) {
+        throw new Error(`${displayName} was removed while the matrix editor was open. Reopen the editor and try again.`);
+      }
+      if (JSON.stringify(skillAssignmentTargets(device, skillName)) !== JSON.stringify(before)) {
+        throw new Error(`${skillName} on ${displayName} changed while the matrix editor was open. Reopen the editor to review its current assignments and try again.`);
+      }
+      const unavailable = after.find((target) => !isGlobalInstallTarget(target) && !Object.hasOwn(device.targets, target));
+      if (unavailable) {
+        throw new Error(`${unavailable} is no longer configured on ${displayName}. Reopen the editor and choose its current destinations.`);
+      }
+      const { selectedTargets, wantsGlobalInstall } = after.length
+        ? validateRequestedTargets(device, after) : { selectedTargets: [], wantsGlobalInstall: false };
+      const global = new Set(device.global_installed);
+      if (updateSkillAssignment(device, global, skillName, selectedTargets, wantsGlobalInstall)) {
+        device.global_installed = [...global].sort();
+        bumpDesiredGeneration(device);
+        changed.set(deviceId, device);
+      }
+    }
+
+    const updates = [];
+    for (const [deviceId, device] of changed) {
+      const reported = await missingDeviceReport(vaultPath, device);
+      if (reported) updates.push({ directory: 'state', deviceId, value: reported });
+      updates.push({ directory: 'devices', deviceId, value: normalizeDesiredState(device, deviceId) });
+    }
+    await writeMatrixAssignmentBatch(vaultPath, referencesRoot, updates);
+  }));
+}
+
 export async function setSkillTargets({ skillName, ...options }) {
   return assignSkills({ ...options, skillNames: [skillName] }, true);
 }
@@ -828,11 +882,7 @@ async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillName
         ? requested.selectedTargets
         : [...new Set([...previousTargets, ...requested.selectedTargets])].sort();
       const nextGlobal = requested.wantsGlobalInstall || (!replace && global.has(name));
-      changed ||= JSON.stringify(previousTargets) !== JSON.stringify(selectedTargets) || nextGlobal !== global.has(name);
-      if (selectedTargets.length) device.installed[name] = selectedTargets;
-      else delete device.installed[name];
-      if (nextGlobal) global.add(name);
-      else global.delete(name);
+      if (updateSkillAssignment(device, global, name, selectedTargets, nextGlobal)) changed = true;
     }
     device.global_installed = [...global].sort();
     if (changed) bumpDesiredGeneration(device);
@@ -1136,7 +1186,10 @@ export async function applyLinks(options) {
     deviceId: options.deviceId || defaultDeviceId(),
     roots,
     plan: async () => {
-      preparedPlan = await planLinks(options);
+      const device = options.device || await withVaultReferences(options.vaultPath, () => (
+        loadLocalDevice(options.vaultPath, options.deviceId)
+      ));
+      preparedPlan = await planLinks({ ...options, device });
       return preparedPlan.operations;
     },
     fault: options.fault,

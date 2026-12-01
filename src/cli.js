@@ -7,6 +7,7 @@ import path from 'node:path';
 import { loadConfig, saveConfig, defaultRepoPath } from './core/config.js';
 import {
   addTarget,
+  applyMatrixAssignments,
   defaultDeviceId,
   inspectTargets,
   hasSymlinkBelowRoot,
@@ -2723,43 +2724,7 @@ async function applyMatrixDraft({ config, changes }) {
     deviceId: config.deviceId,
     pull: true,
   });
-  const registry = await loadRegistry(config.repoPath);
-  const devices = new Map((await listDevices(config.repoPath))
-    .map((device) => [device.device_id, device]));
-  for (const change of changes) {
-    if (!Object.hasOwn(registry.skills, change.skillName)) {
-      throw new Error(`${change.skillName} was removed from the vault while the matrix editor was open. Reopen the editor and try again.`);
-    }
-    const device = devices.get(change.deviceId);
-    if (!device) {
-      throw new Error(`${change.displayName} was removed while the matrix editor was open. Reopen the editor and try again.`);
-    }
-    const currentTargets = skillAssignmentTargets(device, change.skillName);
-    if (JSON.stringify(currentTargets) !== JSON.stringify(change.before)) {
-      throw new Error(`${change.skillName} on ${change.displayName} changed while the matrix editor was open. Reopen the editor to review its current assignments and try again.`);
-    }
-    for (const target of change.after) {
-      if (!isGlobalInstallTarget(target) && !Object.hasOwn(device.targets, target)) {
-        throw new Error(`${target} is no longer configured on ${change.displayName}. Reopen the editor and choose its current destinations.`);
-      }
-    }
-  }
-  for (const change of changes) {
-    if (change.after.length) {
-      await setSkillTargets({
-        vaultPath: config.repoPath,
-        deviceId: change.deviceId,
-        skillName: change.skillName,
-        targets: change.after,
-      });
-    } else {
-      await uninstallSkillAndPrune({
-        vaultPath: config.repoPath,
-        deviceId: change.deviceId,
-        skillName: change.skillName,
-      });
-    }
-  }
+  await applyMatrixAssignments({ vaultPath: config.repoPath, changes });
   return publishLocalChanges(config);
 }
 
