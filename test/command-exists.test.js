@@ -36,21 +36,23 @@ async function fixture(t) {
   };
 }
 
-test('command availability matches the inherited PATH instead of login profile changes', async (t) => {
-  const { bin, loginBin, evaluate } = await fixture(t);
-  for (const inherited of [false, true]) for (const login of [false, true]) {
-    const name = `skillsync-path-${Number(inherited)}-${Number(login)}`;
-    if (inherited) await writeFile(path.join(bin, name), '#!/bin/sh\nprintf inherited\n', { mode: 0o755 });
-    if (login) await writeFile(path.join(loginBin, name), '#!/bin/sh\nprintf login\n', { mode: 0o755 });
-    const result = await evaluate(`
-      const { commandExists, run } = await import(${JSON.stringify(gitModule)});
-      const name = ${JSON.stringify(name)};
-      const output = await run(name, []).then(({ stdout }) => stdout, error => error.code);
-      console.log(JSON.stringify([await commandExists(name), output]));
-    `);
-    assert.deepEqual(result, [inherited, inherited ? 'inherited' : 'ENOENT']);
-  }
-});
+for (const prefix of ['skillsync-path', 'skill sync', 'skill sync café']) {
+  test(`command availability follows the inherited PATH for ${prefix}`, async (t) => {
+    const { bin, loginBin, evaluate } = await fixture(t);
+    for (const inherited of [false, true]) for (const login of [false, true]) {
+      const name = `${prefix}-${Number(inherited)}-${Number(login)}`;
+      if (inherited) await writeFile(path.join(bin, name), '#!/bin/sh\nprintf inherited\n', { mode: 0o755 });
+      if (login) await writeFile(path.join(loginBin, name), '#!/bin/sh\nprintf login\n', { mode: 0o755 });
+      const result = await evaluate(`
+        const { commandExists, run } = await import(${JSON.stringify(gitModule)});
+        const name = ${JSON.stringify(name)};
+        const output = await run(name, []).then(({ stdout }) => stdout, error => error.code);
+        console.log(JSON.stringify([await commandExists(name), output]));
+      `);
+      assert.deepEqual(result, [inherited, inherited ? 'inherited' : 'ENOENT']);
+    }
+  });
+}
 
 test('plugin inspection reads Codex available on the inherited PATH', async (t) => {
   const { bin, evaluate } = await fixture(t);

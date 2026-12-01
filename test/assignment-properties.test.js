@@ -6,7 +6,7 @@ import path from 'node:path';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, devicePath, installSkill, listUnusedSkills, loadDevice, setSkillTargets, sweepUnusedSkills, uninstallSkill } from '../src/core/device.js';
 import { matrixAssignmentChanges, skillAssignmentTargets } from '../src/core/matrix.js';
-import { rebuildRegistry } from '../src/core/registry.js';
+import { loadRegistry, loadVaultConfig, rebuildRegistry } from '../src/core/registry.js';
 
 const destinations = ['a', 'b', 'global'];
 const targetsOf = (mask) => destinations.filter((_, index) => mask & (1 << index));
@@ -16,10 +16,39 @@ test('all assignment transitions preserve unrelated skills and advance generatio
   const vaultPath = path.join(root, 'vault');
   const options = { vaultPath, deviceId: 'local', skillName: 'toString' };
   const manifest = devicePath(vaultPath, 'local');
-  await mkdir(path.join(vaultPath, 'skills/toString'), { recursive: true });
-  await writeFile(path.join(vaultPath, 'skills/toString/SKILL.md'), '# Skill\n');
+  const sequenceSkill = 'shared-skill';
+  for (const skillName of [sequenceSkill, options.skillName]) {
+    const directory = path.join(vaultPath, 'skills', skillName);
+    await mkdir(directory, { recursive: true });
+    await writeFile(path.join(directory, 'SKILL.md'), '# Skill\n');
+  }
   await rebuildRegistry(vaultPath);
   for (const name of ['a', 'b']) await addTarget({ ...options, name, targetPath: path.join(root, name) });
+
+  // Reuse the current-format manifest from target setup for both assignment sequences.
+  const emptyManifest = await readFile(manifest, 'utf8');
+  for (const steps of [
+    [
+      [installSkill, ['a'], ['a'], []],
+      [installSkill, ['b'], ['a', 'b'], []],
+      [installSkill, ['global'], ['a', 'b'], [sequenceSkill]],
+    ],
+    [
+      [installSkill, ['a', 'b', 'global'], ['a', 'b'], [sequenceSkill]],
+      [setSkillTargets, ['b'], ['b'], []],
+    ],
+  ]) {
+    await writeFile(manifest, emptyManifest);
+    let generation = (await loadDevice(vaultPath, 'local')).desired_generation;
+    for (const [operation, targets, installed, globalInstalled] of steps) {
+      await operation({ ...options, skillName: sequenceSkill, targets });
+      const saved = await loadDevice(vaultPath, 'local');
+      generation += 1;
+      assert.equal(saved.desired_generation, generation);
+      assert.deepEqual(saved.installed, { [sequenceSkill]: installed });
+      assert.deepEqual(saved.global_installed, globalInstalled);
+    }
+  }
 
   // Bits represent presence on a, b, and the device itself. Empty input selects
   // both configured targets for install/set and every destination for uninstall.
@@ -67,6 +96,11 @@ test('every target, global or detected reference on either device protects its s
     await writeFile(path.join(folder, 'SKILL.md'), name);
   }
   await rebuildRegistry(vaultPath);
+  assert.equal((await loadVaultConfig(vaultPath)).policies.delete_unassigned_skills, false);
+  assert.deepEqual(await listUnusedSkills(vaultPath), names);
+  assert.deepEqual(await sweepUnusedSkills({ vaultPath }), []);
+  assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills).sort(), names);
+
   for (const [index, deviceId] of ['legacy', 'current'].entries()) {
     const referenced = (bit) => names.filter((_, mask) => mask & (1 << (index * 3 + bit)));
     const installed = Object.fromEntries(referenced(0).map((name) => [name, ['agent']]));

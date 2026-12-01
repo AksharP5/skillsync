@@ -5,26 +5,33 @@ import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
 import { listDevices } from '../src/core/device.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
-for (const populated of [false, true]) {
-  test(`listing ${populated ? 'reported-only devices initializes an incomplete vault' : 'an empty vault preserves its minimal layout'}`, async (t) => {
+for (const names of [[], ['first'], ['second', 'first', 'third', 'fourth']]) {
+  test(`listing ${names.length} reported-only devices initializes an incomplete vault at most once`, async (t) => {
     const vault = await tempDir(t, 'skillsync-list-init-');
-    if (populated) {
+    if (names.length) {
       await mkdir(path.join(vault, 'state'));
-      for (const deviceId of ['second', 'first']) {
+      for (const deviceId of names) {
         await writeFile(path.join(vault, 'state', `${deviceId}.json`), JSON.stringify({
           version: 1, device_id: deviceId, display_name: deviceId, detected: {},
         }));
       }
     }
 
-    const devices = await listDevices(vault);
+    let initializations = 0;
+    const devices = await scopedMock(t, 'mkdir', (mkdir, directory, ...args) => {
+      if (directory === path.join(vault, 'skills')) initializations++;
+      return mkdir(directory, ...args);
+    }, () => listDevices(vault));
 
-    assert.deepEqual(devices.map((device) => device.device_id), populated ? ['first', 'second'] : []);
-    assert.deepEqual((await readdir(vault)).sort(), populated
+    assert.deepEqual(devices.map((device) => device.device_id), [...names].sort());
+    const initializationLimit = names.length ? 1 : 0;
+    assert.ok(initializations <= initializationLimit, `Attempted to create the skills directory ${initializations} times`);
+    assert.deepEqual((await readdir(vault)).sort(), names.length
       ? ['devices', 'globals', 'registry.json', 'skills', 'state', 'vault.json']
       : ['devices', 'globals', 'state']);
-    if (populated) {
+    if (names.length) {
       assert.deepEqual(JSON.parse(await readFile(path.join(vault, 'registry.json'), 'utf8')), { version: 1, skills: {} });
     }
   });

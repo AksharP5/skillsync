@@ -8,6 +8,7 @@ import { checkVault } from '../src/core/check.js';
 import { addTarget, installSkill } from '../src/core/device.js';
 import { loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 for (const deviceId of [undefined, 'test-device']) {
   test(`sync refreshes changed skills ${deviceId ? 'and applies their copies' : 'without a device'}`, async (t) => {
@@ -15,9 +16,11 @@ for (const deviceId of [undefined, 'test-device']) {
     const vaultPath = path.join(root, 'vault');
     const targetPath = path.join(root, 'target');
     const skillPath = path.join(vaultPath, 'skills', 'example');
+    const notes = path.join(vaultPath, 'notes.json');
     const options = { vaultPath, deviceId, pull: false, pushChanges: false };
     await mkdir(skillPath, { recursive: true });
     await writeFile(path.join(skillPath, 'SKILL.md'), '# Original\n');
+    await writeFile(notes, '{}');
     const before = await rebuildRegistry(vaultPath);
     if (deviceId) {
       await addTarget({ vaultPath, deviceId, name: 'codex', targetPath, mode: 'copy' });
@@ -37,7 +40,12 @@ for (const deviceId of [undefined, 'test-device']) {
     const registryPath = path.join(vaultPath, 'registry.json');
     await utimes(registryPath, 1, 1);
     const unchangedMtime = (await stat(registryPath)).mtimeMs;
-    await syncVault(options);
+    let reads = 0;
+    await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+      if (file === notes) reads++;
+      return readFile(file, ...args);
+    }, () => syncVault(options));
+    assert.ok(reads <= 2, `Read notes.json ${reads} times during local sync`);
     assert.deepEqual(await loadRegistry(vaultPath), after);
     assert.equal((await stat(registryPath)).mtimeMs, unchangedMtime);
   });

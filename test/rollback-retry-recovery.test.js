@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 for (const deferRecovery of [false, true]) {
   const recovery = deferRecovery ? 'during the next apply' : 'immediately';
@@ -30,21 +31,13 @@ for (const deferRecovery of [false, true]) {
     const notes = path.join(destinations[0], 'notes.md');
     await fs.writeFile(notes, 'First local edit\n');
 
-    const cp = fs.cp;
-    const copy = t.mock.method(fs, 'cp', async (source, ...args) => {
+    await scopedMock(t, 'cp', async (cp, source, ...args) => {
       if (source === path.join(backupPath, 'entries', '1')) throw new Error('Restore interrupted');
       if (deferRecovery && source.startsWith(path.join(backupPath, 'replaced-'))) {
         throw new Error('Recovery interrupted');
       }
       return cp(source, ...args);
-    });
-    syncBuiltinESMExports();
-    try {
-      await assert.rejects(rollbackLatestFilesystemBackup(options), /Restore interrupted/);
-    } finally {
-      copy.mock.restore();
-      syncBuiltinESMExports();
-    }
+    }, () => assert.rejects(rollbackLatestFilesystemBackup(options), /Restore interrupted/));
 
     if (deferRecovery) {
       await assert.rejects(fs.lstat(notes), { code: 'ENOENT' });
@@ -65,25 +58,93 @@ for (const deferRecovery of [false, true]) {
   });
 }
 
-test('rollback reports a corrupt latest backup before changing the live projection', async (t) => {
-  const root = await tempDir(t, 'skillsync-latest-backup-');
-  const vaultPath = path.join(root, 'vault');
-  const target = path.join(root, 'target');
-  const destination = path.join(target, 'demo');
-  const source = path.join(root, 'source');
-  await fs.mkdir(source);
-  await fs.mkdir(destination, { recursive: true });
-  await fs.writeFile(path.join(destination, 'SKILL.md'), 'Original\n');
-  const sourceFile = path.join(source, 'SKILL.md');
-  const options = { vaultPath, deviceId: 'local', roots: [target] };
-  const operations = [{ type: 'copy', destination, source }];
-  await fs.writeFile(sourceFile, 'First update\n');
-  await applyFilesystemPlan({ ...options, operations });
-  await fs.writeFile(sourceFile, 'Second update\n');
-  const { backupId } = await applyFilesystemPlan({ ...options, operations });
-  const manifest = path.join(vaultPath, '.skillsync-local', 'transactions', 'backups', 'local', backupId, 'manifest.json');
-  await fs.writeFile(manifest, '{');
+for (const damage of ['invalid JSON', 'unknown state', 'unreadable link']) {
+  test(`rollback stops at a backup with ${damage} and skips unfinished backups after repair`, async (t) => {
+    const root = await tempDir(t, 'skillsync-latest-backup-');
+    const vaultPath = path.join(root, 'vault');
+    const target = path.join(root, 'target');
+    const destination = path.join(target, 'demo');
+    const source = path.join(root, 'source');
+    await fs.mkdir(source);
+    await fs.mkdir(destination, { recursive: true });
+    await fs.writeFile(path.join(destination, 'SKILL.md'), 'Original\n');
+    const sourceFile = path.join(source, 'SKILL.md');
+    const options = { vaultPath, deviceId: 'local', roots: [target] };
+    const operations = [{ type: 'copy', destination, source }];
+    await fs.writeFile(sourceFile, 'First update\n');
+    const first = await applyFilesystemPlan({ ...options, operations });
+    await fs.writeFile(sourceFile, 'Second update\n');
+    const { backupId } = await applyFilesystemPlan({ ...options, operations });
+    const backups = path.join(vaultPath, '.skillsync-local', 'transactions', 'backups', 'local');
+    const manifest = path.join(backups, backupId, 'manifest.json');
+    const saved = await fs.readFile(manifest);
+    await fs.unlink(manifest);
+    if (damage === 'unreadable link') await fs.symlink('manifest.json', manifest);
+    else await fs.writeFile(manifest, damage === 'invalid JSON' ? '{' : JSON.stringify({ ...JSON.parse(saved), state: 'unknown' }));
+    await assert.rejects(rollbackLatestFilesystemBackup(options), (error) => {
+      const message = damage === 'unknown state' ? 'Invalid projection backup manifest' : 'Could not read projection backup';
+      assert.ok(error.message.includes(message) && error.message.includes(backupId));
+      if (damage === 'unreadable link') assert.equal(error.cause.code, 'ELOOP');
+      return true;
+    });
+    assert.equal(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8'), 'Second update\n');
+    await fs.unlink(manifest);
+    await fs.writeFile(manifest, saved);
+    for (const state of ['missing', 'in-progress']) {
+      const interrupted = path.join(backups, `29990101000000000-${state}`);
+      await fs.mkdir(interrupted);
+      if (state !== 'missing') await fs.writeFile(path.join(interrupted, 'manifest.json'), JSON.stringify({ state }));
+    }
+    for (const [id, bytes] of [[backupId, 'First update\n'], [first.backupId, 'Original\n']]) {
+      assert.equal((await rollbackLatestFilesystemBackup(options)).backupId, id);
+      assert.equal(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8'), bytes);
+    }
+  });
+}
 
-  await assert.rejects(rollbackLatestFilesystemBackup(options), new RegExp(`Could not read projection backup ${backupId}`));
-  assert.equal(await fs.readFile(path.join(destination, 'SKILL.md'), 'utf8'), 'Second update\n');
+test('a failed capture preserves live files and earlier rollback even when its cleanup fails', async (t) => {
+  const root = await tempDir(t, 'skillsync-capture-cleanup-');
+  const target = path.join(root, 'target');
+  await fs.mkdir(target);
+  const files = ['a', 'b'].map((name) => path.join(target, name));
+  const options = {
+    vaultPath: path.join(root, 'vault'), deviceId: 'local', roots: [target],
+    operations: files.map((destination) => ({ type: 'remove', destination })),
+  };
+  for (const failedFile of files) {
+    for (const file of files) await fs.writeFile(file, 'before');
+    const previous = await applyFilesystemPlan(options);
+    for (const file of files) await fs.writeFile(file, 'edited');
+
+    const capture = new Error('Backup volume full');
+    const cleanup = new Error('Backup directory became read-only');
+    const backups = path.join(options.vaultPath, '.skillsync-local', 'transactions', 'backups', 'local');
+    const copyFile = fs.copyFile;
+    const remove = fs.rm;
+    const copyMock = t.mock.method(fs, 'copyFile', (source, ...args) => {
+      if (source === failedFile) throw capture;
+      return copyFile(source, ...args);
+    });
+    const removeMock = t.mock.method(fs, 'rm', (directory, ...args) => {
+      if (path.dirname(directory) === backups) throw cleanup;
+      return remove(directory, ...args);
+    });
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(applyFilesystemPlan(options), (error) => {
+        assert.ok(error.message.includes(capture.message));
+        assert.ok(error.message.includes(cleanup.message));
+        assert.deepEqual(error.errors, [capture, cleanup]);
+        assert.equal(error.cause, capture);
+        return true;
+      });
+    } finally {
+      copyMock.mock.restore();
+      removeMock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    for (const file of files) assert.equal(await fs.readFile(file, 'utf8'), 'edited');
+    assert.equal((await rollbackLatestFilesystemBackup(options)).backupId, previous.backupId);
+    for (const file of files) assert.equal(await fs.readFile(file, 'utf8'), 'before');
+  }
 });
