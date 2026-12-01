@@ -53,7 +53,7 @@ import {
   readSkillName,
   removePath,
 } from './core/fs.js';
-import { cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
+import { assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
   DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
@@ -487,6 +487,7 @@ async function configured({ initialize = true, config } = {}) {
   if (!await isGitRepo(config.repoPath)) {
     throw new Error(`SkillSync vault checkout is missing Git metadata: ${config.repoPath}`);
   }
+  await assertGitWorktreeRoot(config.repoPath);
   if (initialize) {
     await ensureVault(config.repoPath);
     await migrateLegacyLocalPathState({
@@ -543,11 +544,13 @@ async function ensureOwnedVaultRepo(owner, name) {
 }
 
 async function ensureVaultCheckout(repo, repoPath) {
-  if (!await isGitRepo(repoPath)) {
+  const existing = await isGitRepo(repoPath);
+  if (!existing) {
     console.log(`Cloning ${repo} to ${repoPath}...`);
     await cloneRepo(repo, repoPath);
-    return;
   }
+  await assertGitWorktreeRoot(repoPath);
+  if (!existing) return;
   const { stdout } = await git(['remote', 'get-url', 'origin'], repoPath);
   const expected = githubRepoName(repo);
   const actual = githubRepoName(stdout.trim());
@@ -1121,15 +1124,12 @@ async function pluginsCommand(rest = []) {
       if (error.message === `Plugin profile not found: ${name}`) return null;
       throw error;
     });
-    let autoAdopt = existing?.auto_adopt ?? false;
-    if (rest.includes('--auto-adopt')) autoAdopt = true;
-    if (rest.includes('--no-auto-adopt')) autoAdopt = false;
     const profile = await savePluginProfile({
       vaultPath: config.repoPath,
       name,
       plugins: selected,
       marketplaces: inspection.marketplaces,
-      autoAdopt,
+      autoAdopt: !rest.includes('--no-auto-adopt') && (rest.includes('--auto-adopt') || existing?.auto_adopt),
       agent,
     });
     const removed = await loadRemovedPlugins(config.repoPath, profile.name, agent);
@@ -1161,7 +1161,7 @@ async function pluginsCommand(rest = []) {
     if (deviceId === config.deviceId) {
       if (plugins?.available && plugins.applied_profile === profile) {
         console.log(`Applied ${label} plugin profile ${profile} on ${deviceId}. Start a new ${label} session to load its plugins.`);
-        for (const error of plugins.errors) console.log(`  error: ${error}`);
+        printPluginIssues({ errors: plugins.errors });
         return;
       }
       console.log(`${label} plugin profile ${profile} is pending on ${deviceId}.`);
@@ -2158,6 +2158,7 @@ async function doctor() {
     const config = await loadConfig();
     console.log(`✓ config: ${config.repoPath}`);
     const repoOk = await isGitRepo(config.repoPath);
+    if (repoOk) await assertGitWorktreeRoot(config.repoPath);
     healthy &&= repoOk;
     console.log(`${repoOk ? '✓' : '✗'} vault git repo`);
     const result = await checkVault(config.repoPath);
