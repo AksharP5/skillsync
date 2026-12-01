@@ -16,6 +16,16 @@ export function assignedTargets(device, skillName) {
   return installed && Object.hasOwn(installed, skillName) ? installed[skillName] : [];
 }
 
+export function skillAssignmentTargets(device, skillName, globalSkills) {
+  const assignedGlobally = globalSkills
+    ? globalSkills.has(skillName)
+    : device?.global_installed?.includes(skillName);
+  return [
+    ...(assignedGlobally ? ['global'] : []),
+    ...assignedTargets(device, skillName),
+  ].sort();
+}
+
 export function normalizeInstalled(installed) {
   if (!installed || typeof installed !== 'object') return {};
   return Object.fromEntries(Object.entries(installed)
@@ -35,6 +45,69 @@ export function normalizeGlobalInstalled(device) {
     if (Array.isArray(targets) && targets.some(isGlobalInstallTarget)) names.add(skillName);
   }
   return [...names].sort();
+}
+
+export function nonNegativeInteger(value) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 0 ? number : 0;
+}
+
+export function normalizeDesiredState(value, deviceId) {
+  return {
+    version: 1,
+    device_id: deviceId,
+    generation: nonNegativeInteger(value?.generation ?? value?.desired_generation),
+    installed: normalizeInstalled(value?.installed),
+    global_installed: normalizeGlobalInstalled(value),
+  };
+}
+
+export function normalizeTargets(targets, { defaultAutoImport = true } = {}) {
+  if (!targets || typeof targets !== 'object') return {};
+  return Object.fromEntries(Object.entries(targets).map(([name, target]) => [
+    name,
+    {
+      path: target.path,
+      mode: target.mode || 'symlink',
+      ...(target.scan_path ? { scan_path: target.scan_path } : {}),
+      auto_import: typeof target.auto_adopt === 'boolean'
+        ? target.auto_adopt
+        : typeof target.auto_import === 'boolean'
+          ? target.auto_import
+          : defaultAutoImport,
+    },
+  ]));
+}
+
+export function hasLegacyDeviceReport(value) {
+  return Boolean(value && [
+    'display_name', 'last_seen', 'applied_generation', 'targets', 'detected', 'instructions',
+  ].some((key) => Object.hasOwn(value, key)));
+}
+
+export function legacyReportedStateFromManifest(value, deviceId) {
+  if (!hasLegacyDeviceReport(value)) return null;
+  const targets = normalizeTargets(value.targets, { defaultAutoImport: false });
+  return {
+    version: 1,
+    device_id: deviceId,
+    display_name: value.display_name || value.device_id || deviceId,
+    applied_generation: nonNegativeInteger(value.applied_generation),
+    // The owning device still needs these paths to initialize its private state.
+    targets: Object.fromEntries(Object.entries(targets).map(([name, { auto_import, ...target }]) => [
+      name, { ...target, auto_adopt: auto_import },
+    ])),
+    detected: value.detected || {},
+    instructions: value.instructions || {},
+  };
+}
+
+export function nextDesiredGeneration(generation, deviceId) {
+  const next = nonNegativeInteger(generation) + 1;
+  if (!Number.isSafeInteger(next)) {
+    throw new Error(`Cannot change skill assignments for device ${deviceId}: desired generation ${generation} has no safe successor.`);
+  }
+  return next;
 }
 
 function assertDeviceObject(value, label) {
