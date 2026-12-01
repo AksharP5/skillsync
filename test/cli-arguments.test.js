@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, devicePath, installSkill, loadDevice, loadLocalDevice, setTargetAutoImport } from '../src/core/device.js';
 import { exists } from '../src/core/fs.js';
 import { git } from '../src/core/git.js';
@@ -16,8 +16,7 @@ import { rebuildRegistry } from '../src/core/registry.js';
 // A vault with a pending edit, a local and a remote device, a plugin profile,
 // a pack, an instructions profile, and stubs that record service manager calls.
 async function fixture(t) {
-  const home = await mkdtemp(path.join(tmpdir(), 'skillsync-cli-arguments-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await tempDir(t, 'skillsync-cli-arguments-');
   const vault = path.join(home, 'vault');
   const remote = path.join(home, 'remote.git');
   const bin = path.join(home, 'bin');
@@ -153,8 +152,7 @@ test('invalid arguments exit 1 before changing the vault, the remote, or service
 });
 
 test('plugin import validates its two required choices before initializing a vault', async (t) => {
-  const home = await mkdtemp(path.join(tmpdir(), 'skillsync-plugin-arguments-'));
-  t.after(() => rm(home, { recursive: true, force: true }));
+  const home = await tempDir(t, 'skillsync-plugin-arguments-');
   const vault = path.join(home, 'vault');
   await git(['init', '-q', vault]);
   await mkdir(path.join(home, '.config', 'skillsync'), { recursive: true });

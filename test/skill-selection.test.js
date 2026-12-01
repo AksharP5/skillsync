@@ -1,17 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, loadLocalDevice, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
 async function fixture(t, confirmed, toInstall = ['new-skill']) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-selection-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-selection-');
   const home = path.join(root, 'home');
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');

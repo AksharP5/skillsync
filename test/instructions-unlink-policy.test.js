@@ -2,20 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { link, lstat, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm, symlink, unlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { link, lstat, mkdir, readFile, readdir, readlink, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { cliEnv, runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { configureGlobalInstructions, loadLocalDevice } from '../src/core/device.js';
 
 const execFileAsync = promisify(execFile);
 const content = '# Shared instructions\n';
 
 async function fixture(t, { installed = true, manual = false, claudeOnly = false, chained = null } = {}) {
-  const home = await mkdtemp(path.join(tmpdir(), 'skillsync-unlink-policy-'));
-  t.after(() => rm(home, { recursive: true, force: true, maxRetries: 3 }));
+  const home = await tempDir(t, 'skillsync-unlink-policy-');
   const vault = path.join(home, 'vault');
   const remote = path.join(home, 'remote.git');
   const codex = path.join(home, '.codex', 'AGENTS.md');

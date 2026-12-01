@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { newDevice, saveDevice, setGlobalInstructionsProfile } from '../src/core/device.js';
 import { commitAllIfChanged, git, gitPrivatePath } from '../src/core/git.js';
 import {
@@ -17,8 +17,7 @@ import { syncVault } from '../src/core/sync.js';
 
 for (const [selected, applied] of [['shared', 'team'], ['team', 'shared']]) {
   test(`a rejected sync push preserves selected ${selected} and applied ${applied} profiles`, async (t) => {
-    const root = await mkdtemp(path.join(tmpdir(), 'skillsync-profile-rebase-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
+    const root = await tempDir(t, 'skillsync-profile-rebase-');
     const remote = path.join(root, 'remote.git');
     const vaultPath = path.join(root, 'sweeper');
     const other = path.join(root, 'other');
@@ -76,8 +75,7 @@ for (const [selected, applied] of [['shared', 'team'], ['team', 'shared']]) {
 }
 
 test('sync cannot publish a new assignment whose instructions profile was already removed upstream', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-profile-deleted-upstream-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-profile-deleted-upstream-');
   const remote = path.join(root, 'remote.git');
   const cleaner = path.join(root, 'cleaner');
   const controller = path.join(root, 'controller');

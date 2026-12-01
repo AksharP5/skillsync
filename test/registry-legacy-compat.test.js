@@ -2,11 +2,11 @@ import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { checkVault } from '../src/core/check.js';
 import { hashDirectory, readJson, writeJson } from '../src/core/fs.js';
 import {
@@ -59,8 +59,7 @@ async function writeLegacyRegistry(registryPath, hash, updatedAt = '2026-01-01T0
 }
 
 async function legacyVault(t, files, hash) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-legacy-registry-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-legacy-registry-');
   const vaultPath = path.join(root, 'vault');
   const folder = path.join(vaultPath, 'skills', 'example');
   await writeFiles(folder, files);

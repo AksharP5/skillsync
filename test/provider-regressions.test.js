@@ -1,10 +1,10 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { checkPendingGitHistory, checkVault } from '../src/core/check.js';
 import { commitAllIfChanged, git, gitPrivatePath, pullRebase } from '../src/core/git.js';
 import { assignPluginProfile, loadLocalPluginState, savePluginProfile } from '../src/core/plugins.js';
@@ -12,14 +12,8 @@ import { daemonInvocation, renderSystemdUserService } from '../src/core/service.
 import { discoverSkillFolders, importSourceForAgent } from '../src/core/source.js';
 import { syncVault } from '../src/core/sync.js';
 
-async function fixture(t) {
-  const directory = await mkdtemp(path.join(tmpdir(), 'skillsync-provider-test-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
-  return directory;
-}
-
 test('pending history starts at the first commit on each branch, including an orphan', async (t) => {
-  const vault = await fixture(t);
+  const vault = await tempDir(t);
   await git(['init', '-b', 'main'], vault);
   for (const branch of ['main', 'orphan']) {
     if (branch === 'orphan') await git(['switch', '--orphan', branch], vault);
@@ -36,7 +30,7 @@ test('pending history starts at the first commit on each branch, including an or
 });
 
 test('vault validation reports metadata with the wrong file type', async (t) => {
-  const vault = await fixture(t);
+  const vault = await tempDir(t);
   await mkdir(path.join(vault, 'registry.json'));
   await writeFile(path.join(vault, 'skills'), 'Expected to be a directory\n');
   await writeFile(path.join(vault, 'state'), '{}\n');
@@ -53,7 +47,7 @@ test('vault validation reports metadata with the wrong file type', async (t) => 
 
 for (const linked of [false, true]) {
   test(`sync leaves a user rebase intact before and after staging a resolution in a ${linked ? 'linked' : 'main'} worktree`, async (t) => {
-    const root = await fixture(t);
+    const root = await tempDir(t);
     const main = path.join(root, 'main');
     const topic = linked ? path.join(root, 'linked') : main;
     await git(['init', '-b', 'main', main]);
@@ -95,7 +89,7 @@ for (const linked of [false, true]) {
 
 for (const outcome of ['successful', 'failed']) {
   test(`a ${outcome} daily update lets another sync run and preserves its install failure`, async (t) => {
-    const vaultPath = await fixture(t);
+    const vaultPath = await tempDir(t);
     const agent = 'claude';
     const deviceId = 'device';
     const installed = 'other@anthropic-plugin-directory';
@@ -159,7 +153,7 @@ test('import rejects names inherited from Object.prototype', () => {
 });
 
 test('source discovery skips marker directories and links while finding neighboring skills', async (t) => {
-  const source = await fixture(t);
+  const source = await tempDir(t);
   for (const folder of ['invalid/SKILL.md/decoy', 'invalid/child', 'valid', 'valid/nested']) {
     await mkdir(path.join(source, folder), { recursive: true });
     await writeFile(path.join(source, folder, 'SKILL.md'), '# Real skill\n');
@@ -175,7 +169,7 @@ test('source discovery skips marker directories and links while finding neighbor
 });
 
 test('daemon invocation keeps PATH directory whitespace and resolves relative installations', async (t) => {
-  const directory = await fixture(t);
+  const directory = await tempDir(t);
   const plain = path.join(directory, 'bin');
   const spaced = path.join(directory, 'bin ');
   for (const bin of [plain, spaced]) {

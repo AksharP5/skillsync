@@ -1,18 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { lstat, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { initializeLocalPathState, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { applyGlobalInstructions, globalInstructionsVaultPath, importGlobalInstructionsProfile } from '../src/core/instructions.js';
 
 async function fixture(t, deviceId = 'controller') {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-disable-status-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-disable-status-');
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const destination = path.join(root, 'laptop', 'AGENTS.md');

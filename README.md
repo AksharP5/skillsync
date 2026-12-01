@@ -640,6 +640,8 @@ skillsync installed
 skillsync installed --device workstation
 ```
 
+On the current device, `skillsync installed` shows when sync will switch a managed skill between copy and symlink mode. If a managed copy contains local edits, it reports them before suggesting a mode change.
+
 The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. It uses a macOS LaunchAgent or a Linux systemd user service.
 
 For a custom interval, run `skillsync daemon --interval <seconds>`. The value must be positive and no greater than 2147483.647 seconds, Node's maximum timer delay. Larger values are rejected instead of overflowing into a rapid sync loop.

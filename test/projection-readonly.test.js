@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import fs, { chmod, lstat, mkdir, readFile, readdir, readlink, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { permissionsRequired, tempDir } from '../test-support/temp-dir.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { addTarget, applyLinks, installSkill, removeTarget, rollbackLinks } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
@@ -11,24 +11,8 @@ import { rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 import { applyFilesystemPlan, rollbackFilesystemBackup } from '../src/core/transaction.js';
 
-const permissionsRequired = { skip: !process.getuid || process.getuid() === 0 };
-
-async function cleanup(directory) {
-  const info = await lstat(directory).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-  if (!info) return;
-  if (info.isDirectory()) {
-    await chmod(directory, 0o700);
-    for (const entry of await readdir(directory)) await cleanup(path.join(directory, entry));
-  }
-  await rm(directory, { recursive: true, force: true });
-}
-
 async function fixture(t, { rootMode = 0o755, gitBacked = false } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-projection-readonly-'));
-  t.after(() => cleanup(root));
+  const root = await tempDir(t, 'skillsync-projection-readonly-', { restoreWritePermissions: true });
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'target');
   const source = path.join(vaultPath, 'skills', 'demo');

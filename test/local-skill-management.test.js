@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, lstat, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { chmod, lstat, mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { runCli, writeCliConfig } from '../test-support/cli.js';
 import { publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
   applyLinks,
@@ -27,8 +27,7 @@ async function makeSkill(directory, body = '# Standalone demo\n') {
 async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = false, targetAlias = false, pendingConflict = false,
   action = 'uninstall', confirmed = true, allowConfirmation = true, replacementOnConfirm,
   selected = ['demo'], changed = 'demo' } = {}) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-local-management-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-local-management-');
   const home = path.join(root, 'home');
   const vaultPath = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
