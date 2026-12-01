@@ -108,15 +108,36 @@ export async function input() { throw Error('Unexpected input'); }
 register('./loader.mjs', import.meta.url); process.stdin.isTTY = true;
 ${hooks}`);
 
+  const run = (...args) => execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), ...args], { env, timeout: 15000 });
   const cli = (...args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], { env, timeout: 15000 });
-  const edit = () => execFileAsync(process.execPath, ['--import', preload, path.resolve('src/cli.js'), 'matrix', '--edit'], { env, timeout: 15000 });
   const manifests = async () => ({
     local: JSON.parse(await readFile(path.join(vaultPath, 'devices', 'worker.json'), 'utf8')),
     upstream: JSON.parse(await readFile(path.join(other, 'devices', 'worker.json'), 'utf8')),
     published: JSON.parse((await git(['show', 'main:devices/worker.json'], remote)).stdout),
   });
-  return { edit, cli, git, manifests, remote, root, vaultPath };
+  return { edit: () => run('matrix', '--edit'), cli, git, manifests, remote, root, run, vaultPath };
 }
+
+test('the Devices menu opens each selected device, including one named back, and Back returns to the main menu', async (t) => {
+  const prompts = `import assert from 'node:assert/strict';
+const steps = [
+  ['SkillSync', /^Devices$/], ['Devices', /[(]back[)]/], ['back —', /^Back$/],
+  ['SkillSync', /^Devices$/], ['Devices', /^Back$/],
+  ['SkillSync', /^Devices$/], ['Devices', /[(]worker[)]/], ['worker —', /^Back$/],
+  ['SkillSync', /^Quit$/],
+];
+export async function select({ message, choices }) {
+  const [screen, label] = steps.shift();
+  assert.ok(message.startsWith(screen), 'Expected ' + screen + ', saw ' + message);
+  return choices.find((choice) => label.test(choice.name)).value;
+}
+process.on('beforeExit', () => assert.equal(steps.length, 0));
+`;
+  const { run, vaultPath } = await fixture(t, { prompts });
+  await saveDevice(vaultPath, newDevice('back'));
+
+  await run('ui');
+});
 
 for (const { name, initialTargets, staged, upstreamTargets } of [
   { name: 'install', initialTargets: [], staged: { demo: ['codex'] }, upstreamTargets: ['claude'] },
