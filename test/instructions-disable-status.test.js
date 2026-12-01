@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 
 import { initializeLocalPathState, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
-import { applyGlobalInstructions, importGlobalInstructionsProfile } from '../src/core/instructions.js';
+import { applyGlobalInstructions, globalInstructionsVaultPath, importGlobalInstructionsProfile } from '../src/core/instructions.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -48,28 +48,37 @@ async function fixture(t, deviceId = 'controller') {
   return { vaultPath, destination, cli };
 }
 
-test('remote instruction disable stays pending until the device reports it applied', async (t) => {
-  const { vaultPath, destination, cli } = await fixture(t);
-  const initial = await cli(['status']);
-  assert.match(initial.stdout, /- laptop: laptop \(applied\)/);
-  assert.match(initial.stdout, /- controller: off\n/);
+for (const appliedBeforeDisable of [false, true]) {
+  test(`remote disable stays pending when the preceding assignment was ${appliedBeforeDisable ? 'applied' : 'pending'}`, async (t) => {
+    const { vaultPath, destination, cli } = await fixture(t);
+    const initial = await cli(['status']);
+    assert.match(initial.stdout, /- laptop: laptop \(applied\)/);
+    assert.match(initial.stdout, /- controller: off\n/);
 
-  const disabled = await cli(['disable', '--device', 'laptop']);
-  const pending = await cli(['status']);
+    const updated = '# Updated instructions\n';
+    await writeFile(globalInstructionsVaultPath(vaultPath, 'updated'), updated);
+    await cli(['use', 'updated', '--device', 'laptop']);
+    if (appliedBeforeDisable) await applyGlobalInstructions({ vaultPath, deviceId: 'laptop' });
+    const lastApplied = appliedBeforeDisable ? 'updated' : 'laptop';
+    const expectedContent = appliedBeforeDisable ? updated : '# Laptop instructions\n';
 
-  assert.match(pending.stdout, /- laptop: off \(pending disable; applied: laptop\)/);
-  assert.match(disabled.stdout, /Queued global AGENTS\.md disable for laptop; it will apply on that device's next sync\./);
-  assert.equal((await loadDevice(vaultPath, 'laptop')).instructions.agents.applied_profile, 'laptop');
-  assert.equal((await lstat(destination)).isSymbolicLink(), true);
-  await applyGlobalInstructions({ vaultPath, deviceId: 'laptop' });
+    const disabled = await cli(['disable', '--device', 'laptop']);
+    const pending = await cli(['status']);
 
-  const applied = await cli(['status']);
+    assert.ok(pending.stdout.includes(`- laptop: off (pending disable; applied: ${lastApplied})`));
+    assert.match(disabled.stdout, /Queued global AGENTS\.md disable for laptop; it will apply on that device's next sync\./);
+    assert.equal((await loadDevice(vaultPath, 'laptop')).instructions.agents.applied_profile, lastApplied);
+    assert.equal((await lstat(destination)).isSymbolicLink(), true);
+    await applyGlobalInstructions({ vaultPath, deviceId: 'laptop' });
 
-  assert.match(applied.stdout, /- laptop: off\n/);
-  assert.doesNotMatch(applied.stdout, /pending disable/);
-  assert.equal((await lstat(destination)).isFile(), true);
-  assert.equal(await readFile(destination, 'utf8'), '# Laptop instructions\n');
-});
+    const applied = await cli(['status']);
+
+    assert.match(applied.stdout, /- laptop: off\n/);
+    assert.doesNotMatch(applied.stdout, /pending disable/);
+    assert.equal((await lstat(destination)).isFile(), true);
+    assert.equal(await readFile(destination, 'utf8'), expectedContent);
+  });
+}
 
 test('local instruction disable reports completion and leaves a standalone copy', async (t) => {
   const { destination, cli } = await fixture(t, 'laptop');
