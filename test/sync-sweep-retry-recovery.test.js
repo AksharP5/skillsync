@@ -5,6 +5,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { newDevice, saveDevice } from '../src/core/device.js';
 import { commitAllIfChanged, git } from '../src/core/git.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
@@ -18,17 +19,7 @@ async function fixture(t) {
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const remote = path.join(root, 'remote');
   const vaultPath = path.join(root, 'vault');
-  const observer = path.join(root, 'observer');
-  await git(['init', '--bare', '-b', 'main', remote]);
-  const configure = async (repo) => {
-    await git(['clone', '--quiet', remote, repo]);
-    await git(['config', 'user.name', 'SkillSync Test'], repo);
-    await git(['config', 'user.email', 'test@example.invalid'], repo);
-    await git(['config', 'commit.gpgsign', 'false'], repo);
-    await git(['config', 'core.hooksPath', '/dev/null'], repo);
-    await git(['config', 'core.autocrlf', 'false'], repo);
-  };
-  await configure(vaultPath);
+  await initGitVault(vaultPath, remote);
   for (const name of skills) {
     const skill = path.join(vaultPath, 'skills', name);
     await fs.mkdir(skill, { recursive: true });
@@ -37,10 +28,8 @@ async function fixture(t) {
   await rebuildRegistry(vaultPath);
   await setVaultPolicy({ vaultPath, name: 'delete_unassigned_skills', enabled: true });
   await saveDevice(vaultPath, newDevice('local'));
-  await commitAllIfChanged(vaultPath, 'seed vault');
-  await git(['push', '-u', 'origin', 'main'], vaultPath);
-  await configure(observer);
-  return { root, vaultPath, observer };
+  await publishGitVault(vaultPath, remote, 'seed vault');
+  return { root, vaultPath, remote };
 }
 
 for (const [blocked, recreated] of [
@@ -48,7 +37,9 @@ for (const [blocked, recreated] of [
 ]) {
   const scenario = blocked ? `deletion of ${blocked} fails` : `${recreated} is recreated locally`;
   test(`retry preserves newly assigned and detected skills when ${scenario}`, async (t) => {
-    const { vaultPath, observer } = await fixture(t);
+    const { root, vaultPath, remote } = await fixture(t);
+    const observer = path.join(root, 'observer');
+    await git(['clone', '--quiet', remote, observer]);
     const swept = blocked ? skills.slice(0, skills.indexOf(blocked)) : skills;
     const options = { vaultPath, deviceId: 'local' };
     if (blocked) {
@@ -143,7 +134,7 @@ for (const phase of ['before pull', 'after pull']) {
 }
 
 test('a failed pull cannot create a recovery checkpoint that blocks a repaired vault', async (t) => {
-  const { root, vaultPath } = await fixture(t);
+  const { root, vaultPath, remote } = await fixture(t);
   const options = { vaultPath, pushChanges: false };
   const unsupported = ['constructor', 'prototype', '__proto__'];
   for (const name of unsupported) {
@@ -158,7 +149,7 @@ test('a failed pull cannot create a recovery checkpoint that blocks a repaired v
     assert.equal(await fs.readFile(path.join(directory, 'notes.md'), 'utf8'), name);
     await fs.rename(directory, path.join(root, name));
   }
-  await git(['remote', 'set-url', 'origin', path.join(root, 'remote')], vaultPath);
+  await git(['remote', 'set-url', 'origin', remote], vaultPath);
   await syncVault(options);
   for (const name of unsupported) assert.equal(await fs.readFile(path.join(root, name, 'notes.md'), 'utf8'), name);
 });

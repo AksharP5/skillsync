@@ -1,3 +1,4 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lstat, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
@@ -8,12 +9,6 @@ import { addTarget, initializeLocalPathState, installSkill, loadDevice } from '.
 import { git } from '../src/core/git.js';
 import { ensureVault, loadRegistry, rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
-
-async function clone(remote, vaultPath) {
-  await git(['clone', '--quiet', remote, vaultPath]);
-  await git(['config', 'user.name', 'SkillSync Test'], vaultPath);
-  await git(['config', 'user.email', 'test@example.invalid'], vaultPath);
-}
 
 test('cleanup restores exactly the swept skills another device assigns or detects before the push', async (t) => {
   const root = await tempDir(t, 'skillsync-cleanup-race-');
@@ -30,7 +25,7 @@ test('cleanup restores exactly the swept skills another device assigns or detect
   }
   const referenced = cases.filter(({ targets, detected }) => targets.length || detected).map(({ name }) => name).sort();
   await git(['init', '--bare', '--quiet', '--initial-branch=main', remote]);
-  await clone(remote, cleaner);
+  await git(['clone', '--quiet', remote, cleaner]);
   await git(['checkout', '-q', '-b', 'main'], cleaner);
   await ensureVault(cleaner);
   for (const { name } of cases) {
@@ -43,7 +38,7 @@ test('cleanup restores exactly the swept skills another device assigns or detect
   await git(['add', '-A'], cleaner);
   await git(['commit', '-qm', 'initial vault'], cleaner);
   await git(['push', '-qu', 'origin', 'main'], cleaner);
-  await clone(remote, assigner);
+  await git(['clone', '--quiet', remote, assigner]);
   await initializeLocalPathState({ vaultPath: assigner, deviceId: 'assigner' });
   await addTarget({ vaultPath: assigner, deviceId: 'assigner', name: 'codex', targetPath: target, scanPath, autoImport: false });
   await syncVault({ vaultPath: assigner, deviceId: 'assigner' });

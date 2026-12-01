@@ -1,20 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { makeSkill } from '../test-support/skill.js';
-import { promisify } from 'node:util';
-
 import { saveConfig } from '../src/core/config.js';
 import { listUnusedSkills, loadDevice, sweepUnusedSkills } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { deleteSkillFromVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
-
-const execFileAsync = promisify(execFile);
 
 async function fixture(t, invalidField = 'installed') {
   const root = await mkdtemp(path.join(tmpdir(), 'skillsync-delete-validation-'));
@@ -84,24 +81,14 @@ for (const field of ['installed', 'global_installed', 'globalInstalled']) {
 test('CLI deletion preserves malformed remote assignments and succeeds after repair', async (t) => {
   const { root, vaultPath, invalidPath, repaired, assertPreserved, assertDeleted } = await fixture(t);
   const remote = path.join(root, 'remote.git');
-  const env = {
-    ...process.env, HOME: root, XDG_CONFIG_HOME: path.join(root, '.config'),
-    GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'SkillSync Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'SkillSync Test', GIT_COMMITTER_EMAIL: 'test@example.invalid',
-  };
+  const env = cliEnv(root);
   const runGit = (args, cwd) => git(args, cwd, { env });
   const head = async (cwd) => (await runGit(['rev-parse', 'HEAD'], cwd)).stdout.trim();
-  await runGit(['init', '--bare', '-b', 'main', remote]);
-  await runGit(['init', '-b', 'main', vaultPath]);
-  await runGit(['add', '-A'], vaultPath);
-  await runGit(['commit', '-m', 'manually edited remote assignments'], vaultPath);
-  await runGit(['remote', 'add', 'origin', remote], vaultPath);
-  await runGit(['push', '-u', 'origin', 'main'], vaultPath);
+  await initGitVault(vaultPath, remote, runGit);
+  await publishGitVault(vaultPath, remote, 'manually edited remote assignments', runGit);
   await saveConfig({ version: 1, repoPath: vaultPath, deviceId: 'local' }, path.join(root, '.config', 'skillsync', 'config.json'));
   const initialHead = await head(vaultPath);
-  const cliPath = path.resolve('src/cli.js');
-  const cli = () => execFileAsync(process.execPath, [cliPath, 'delete', 'deleted', '--yes'], { cwd: root, env, timeout: 20000 });
+  const cli = () => runCli(root, ['delete', 'deleted', '--yes'], { cwd: root, env, timeout: 20000 });
 
   await assert.rejects(cli(), (error) => {
     assert.equal(error.code, 1);

@@ -3,14 +3,13 @@ import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { runCli } from '../test-support/cli.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { git } from '../src/core/git.js';
 
 const execFileAsync = promisify(execFile);
-const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
 
 test('the package advertises the Node release lines supported by its interactive prompts', async () => {
   const [manifest, lock] = await Promise.all(['package.json', 'package-lock.json'].map(async (file) =>
@@ -52,10 +51,9 @@ async function fixture(t, loader) {
   await writeFile(preload, `import { register } from 'node:module';
 register('./loader.mjs', import.meta.url);
 `);
-  const env = { ...process.env, HOME: root };
   return {
-    root, preload, env,
-    run: (args) => execFileAsync(process.execPath, ['--import', preload, cli, ...args], { env, timeout: 10000 }),
+    root, preload,
+    run: (args) => runCli(root, args, { nodeArgs: ['--import', preload], timeout: 10000 }),
   };
 }
 
