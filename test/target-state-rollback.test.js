@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readlink, rm, writeFile } from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import {
   addTarget,
   initializeLocalPathState,
@@ -75,23 +75,15 @@ async function assertAbsent(targetPath) {
 
 async function failPrivateWrite(t, file, phase, operation) {
   const method = phase === 'after-rename' ? 'chmod' : 'rename';
-  const original = fs[method];
   let injected = false;
-  const mock = t.mock.method(fs, method, async (...args) => {
+  await scopedMock(t, method, async (original, ...args) => {
     const destination = method === 'rename' ? args[1] : args[0];
     if (!injected && destination === file) {
       injected = true;
       throw Object.assign(new Error(`Injected private write failure ${phase}`), { code: 'EIO' });
     }
     return original(...args);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(operation, /Injected private write failure/);
-  } finally {
-    mock.mock.restore();
-    syncBuiltinESMExports();
-  }
+  }, () => assert.rejects(operation, /Injected private write failure/));
   assert.equal(injected, true);
 }
 
