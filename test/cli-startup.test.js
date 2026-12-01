@@ -1,29 +1,59 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
+import { runCli } from '../test-support/cli.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { git } from '../src/core/git.js';
 
 const execFileAsync = promisify(execFile);
-const cli = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+
+test('the package advertises the Node release lines supported by its interactive prompts', async () => {
+  const [manifest, lock] = await Promise.all(['package.json', 'package-lock.json'].map(async (file) =>
+    JSON.parse(await readFile(new URL(`../${file}`, import.meta.url), 'utf8'))));
+  const releaseLines = (entry) => entry.engines.node.split('||').map((line) => line.trim()).sort();
+  const supported = releaseLines(lock.packages['node_modules/@inquirer/prompts']);
+  assert.deepEqual(releaseLines(manifest), supported);
+  assert.deepEqual(releaseLines(lock.packages['']), supported);
+});
+
+test('npm query matches the declared Node ranges across release boundaries and prereleases', async (t) => {
+  const accepted = ['20.17.0', '20.17.1', '22.13.0', '22.13.1', '23.5.0', '23.5.1', '24.0.0'];
+  const rejected = [
+    '19.9.0', '20.16.0', '21.0.0', '22.12.0', '23.4.0',
+    '20.17.0-rc.1', '22.13.0-rc.1', '23.5.0-rc.1',
+  ];
+  const matchesVersion = (version) => `:semver(${version}, :attr(engines, [node]))`;
+  const engineFilters = accepted.map(matchesVersion).join('')
+    + rejected.map((version) => `:not(${matchesVersion(version)})`).join('');
+  const query = `:root${engineFilters}, :root > [name="@inquirer/prompts"]${engineFilters}`;
+  const npmCli = process.env.npm_config_user_agent?.startsWith('npm/') && process.env.npm_execpath;
+  const [command, ...launcherArgs] = npmCli ? [process.execPath, npmCli] : ['npm'];
+  const result = await execFileAsync(command, [
+    ...launcherArgs, 'query', '--offline', '--package-lock-only', '--logs-max=0', '--no-update-notifier', query,
+  ], { cwd: new URL('..', import.meta.url) }).catch((error) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  if (!result) return t.skip('npm is unavailable');
+
+  const locations = JSON.parse(result.stdout).map(({ location }) => location).sort();
+  assert.deepEqual(locations, ['', 'node_modules/@inquirer/prompts']);
+});
 
 async function fixture(t, loader) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-startup-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-startup-');
   await writeFile(path.join(root, 'loader.mjs'), loader);
   const preload = path.join(root, 'preload.mjs');
   await writeFile(preload, `import { register } from 'node:module';
 register('./loader.mjs', import.meta.url);
 `);
-  const env = { ...process.env, HOME: root };
   return {
-    root, preload, env,
-    run: (args) => execFileAsync(process.execPath, ['--import', preload, cli, ...args], { env, timeout: 10000 }),
+    root, preload,
+    run: (args) => runCli(root, args, { nodeArgs: ['--import', preload], timeout: 10000 }),
   };
 }
 

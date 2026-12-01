@@ -1,11 +1,12 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { cp, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { cp, mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { tempDir } from '../test-support/temp-dir.js';
 import { checkVault } from '../src/core/check.js';
 import { hashDirectory, readJson, writeJson } from '../src/core/fs.js';
 import {
@@ -58,8 +59,7 @@ async function writeLegacyRegistry(registryPath, hash, updatedAt = '2026-01-01T0
 }
 
 async function legacyVault(t, files, hash) {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-legacy-registry-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-legacy-registry-');
   const vaultPath = path.join(root, 'vault');
   const folder = path.join(vaultPath, 'skills', 'example');
   await writeFiles(folder, files);
@@ -98,7 +98,7 @@ test('repeated identical adds and rebuilds leave a committed 0.14.0 registry cle
   const { root, vaultPath, folder } = await legacyVault(t, EXAMPLE, EXAMPLE_HASH);
   const source = path.join(root, 'example');
   await cp(folder, source, { recursive: true });
-  const git = (...args) => execFileAsync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd: vaultPath });
+  const git = (...args) => execFileAsync('git', args, { cwd: vaultPath });
   await git('init', '-q');
   await git('add', '-A');
   await git('commit', '-qm', 'vault');
@@ -124,31 +124,26 @@ test('a NUL-framing collision keeps the legacy entry, as on 0.14.0', async (t) =
   await assertUntouched(registryPath, saved);
 });
 
-test('changed skills move to v2, stay v2, and settle after one 0.14.0 rewrite', async (t) => {
-  const { root, vaultPath, folder, registryPath } = await legacyVault(t, EXAMPLE, EXAMPLE_HASH);
-  await writeFile(path.join(folder, 'SKILL.md'), '# Changed\n');
-  const source = path.join(root, 'example');
-  await cp(folder, source, { recursive: true });
+for (const firstWriter of ['0.14.0', 'current']) {
+  test(`unchanged registry entries settle after an edit first published by ${firstWriter}`, async (t) => {
+    const { root, vaultPath, folder, registryPath } = await legacyVault(t, EXAMPLE, EXAMPLE_HASH);
+    await sync(vaultPath);
+    await writeFile(path.join(folder, 'SKILL.md'), '# Changed\n');
 
-  const upgraded = await refreshChangedRegistryEntries(vaultPath);
-  assert.match(upgraded.skills.example.hash, /^sha256-v2:/);
-  await ensureSkillInRegistry(vaultPath, 'example');
-  await addSkillToVault({ vaultPath, sourcePath: source, name: 'example' });
-  await rebuildRegistry(vaultPath);
-  await sync(vaultPath);
-  assert.deepEqual(await readJson(registryPath), upgraded);
+    if (firstWriter === 'current') {
+      const upgraded = await refreshChangedRegistryEntries(vaultPath);
+      assert.match(upgraded.skills.example.hash, /^sha256-v2:/);
+      const source = path.join(root, 'example');
+      await cp(folder, source, { recursive: true });
+      await ensureSkillInRegistry(vaultPath, 'example');
+      await addSkillToVault({ vaultPath, sourcePath: source, name: 'example' });
+      await rebuildRegistry(vaultPath);
+      await sync(vaultPath);
+      assert.deepEqual(await readJson(registryPath), upgraded);
+    }
 
-  const rewritten = await writeLegacyRegistry(registryPath, CHANGED_HASH, '2026-02-01T00:00:00.000Z');
-  for (let round = 0; round < 3; round += 1) await sync(vaultPath);
-  await assertUntouched(registryPath, rewritten);
-});
-
-test('an entry a 0.14.0 device rewrote after editing the skill is kept', async (t) => {
-  const { vaultPath, folder, registryPath } = await legacyVault(t, EXAMPLE, EXAMPLE_HASH);
-  await sync(vaultPath);
-
-  await writeFile(path.join(folder, 'SKILL.md'), '# Changed\n');
-  const edited = await writeLegacyRegistry(registryPath, CHANGED_HASH, '2026-02-01T00:00:00.000Z');
-  await sync(vaultPath);
-  await assertUntouched(registryPath, edited);
-});
+    const saved = await writeLegacyRegistry(registryPath, CHANGED_HASH, '2026-02-01T00:00:00.000Z');
+    for (let round = 0; round < 3; round += 1) await sync(vaultPath);
+    await assertUntouched(registryPath, saved);
+  });
+}

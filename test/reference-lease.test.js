@@ -1,12 +1,13 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs/promises';
-import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { git, gitPrivatePath, inventoryRevisionPath, readInventoryRevision, recordInventoryPublication, pullRebase, pushWithPullRebaseRetry, withVaultReferences } from '../src/core/git.js';
 import { rebuildRegistry, saveVaultConfig } from '../src/core/registry.js';
 import { loadDevice, markDeviceApplied, newDevice, saveDevice, sweepUnusedSkills } from '../src/core/device.js';
@@ -82,7 +83,7 @@ for (const kind of ['git', 'worktree', 'separate']) {
     }
     let vault = f.vault;
     if (kind === 'worktree') {
-      await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--quiet', '--allow-empty', '-m', 'initial'], vault);
+      await git(['commit', '--quiet', '--allow-empty', '-m', 'initial'], vault);
       vault = path.join(f.root, 'linked');
       await git(['worktree', 'add', '-b', 'linked', vault], f.vault);
       assert.notEqual(await gitPrivatePath(vault, 'references'), await gitPrivatePath(f.vault, 'references'));
@@ -125,8 +126,6 @@ test('managed pull holds references through Git working-tree updates, releases o
   const other = path.join(f.root, 'other');
   await git(['init', '--bare', '--quiet', remote]);
   await git(['clone', '--quiet', remote, f.vault]);
-  await git(['config', 'user.name', 'Test'], f.vault);
-  await git(['config', 'user.email', 'test@example.invalid'], f.vault);
   await fs.writeFile(path.join(f.vault, 'initial'), 'initial\n');
   await git(['add', '-A'], f.vault);
   await git(['commit', '-qm', 'initial'], f.vault);
@@ -134,7 +133,7 @@ test('managed pull holds references through Git working-tree updates, releases o
   await git(['clone', '--quiet', remote, other]);
   await fs.writeFile(path.join(other, 'remote'), 'remote\n');
   await git(['add', '-A'], other);
-  await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'remote'], other);
+  await git(['commit', '-qm', 'remote'], other);
   await git(['push'], other);
   await fs.writeFile(path.join(f.vault, 'local'), 'local\n');
   await git(['add', '-A'], f.vault);
@@ -188,8 +187,6 @@ test('failed post-pull revision publication blocks old scans until a successful 
   const other = path.join(f.root, 'other');
   await git(['init', '--bare', '--quiet', remote]);
   await git(['clone', '--quiet', remote, f.vault]);
-  await git(['config', 'user.name', 'Test'], f.vault);
-  await git(['config', 'user.email', 'test@example.invalid'], f.vault);
   const skill = path.join(f.vault, 'skills', 'victim');
   await fs.mkdir(skill, { recursive: true });
   await fs.writeFile(path.join(skill, 'SKILL.md'), '# Victim\n');
@@ -207,22 +204,17 @@ test('failed post-pull revision publication blocks old scans until a successful 
   updated.detected = { codex: [{ name: 'victim', in_vault: true }] };
   await fs.writeFile(otherReport, JSON.stringify(updated));
   await git(['add', '-A'], other);
-  await git(['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'new detection'], other);
+  await git(['commit', '-qm', 'new detection'], other);
   await git(['push'], other);
   const revision = await inventoryRevisionPath(f.vault);
-  const rename = fs.rename;
   let failed = false;
-  const mock = t.mock.method(fs, 'rename', async (from, to) => {
+  await scopedMock(t, 'rename', async (rename, from, to) => {
     if (to === revision && (JSON.parse(await fs.readFile(report, 'utf8'))).detected.codex?.length) {
       failed = true;
       throw new Error('Injected post-pull revision rename failure');
     }
     return rename(from, to);
-  });
-  syncBuiltinESMExports();
-  try {
-    await assert.rejects(() => pullRebase(f.vault), /Injected post-pull revision rename failure/);
-  } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  }, () => assert.rejects(() => pullRebase(f.vault), /Injected post-pull revision rename failure/));
   assert.equal(failed, true);
   const stale = { vaultPath: f.vault, deviceId: 'local', detected: {}, inventoryRevision: oldRevision };
   await assert.rejects(() => markDeviceApplied(stale), /Inventory update is incomplete/);

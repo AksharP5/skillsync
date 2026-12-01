@@ -1,44 +1,30 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 
+import { cliEnv, runCli } from '../test-support/cli.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { tempDir } from '../test-support/temp-dir.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, ensureSkillInRegistry, ensureVault, loadRegistry, saveRegistry } from '../src/core/registry.js';
 
-const execFileAsync = promisify(execFile);
-
 test('repeated targeted adds preserve the registry and Git heads while real changes still sync', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-repeated-add-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-repeated-add-');
   const vault = path.join(root, 'vault');
   const remote = path.join(root, 'remote.git');
   const source = path.join(root, 'demo');
-  const env = {
-    ...process.env,
-    HOME: root,
-    XDG_CONFIG_HOME: path.join(root, '.config'),
-    GIT_CONFIG_GLOBAL: '/dev/null',
-    GIT_CONFIG_NOSYSTEM: '1',
-    GIT_AUTHOR_NAME: 'SkillSync Test',
-    GIT_AUTHOR_EMAIL: 'test@example.invalid',
-    GIT_COMMITTER_NAME: 'SkillSync Test',
-    GIT_COMMITTER_EMAIL: 'test@example.invalid',
-  };
+  const env = cliEnv(root);
   const runGit = (args, cwd) => git(args, cwd, { env });
   const head = async (cwd) => (await runGit(['rev-parse', 'HEAD'], cwd)).stdout.trim();
-  const cli = (args) => execFileAsync(process.execPath, [path.resolve('src/cli.js'), ...args], {
+  const cli = (args) => runCli(root, args, {
     cwd: root, env, timeout: 20000,
   });
   await mkdir(source);
   await writeFile(path.join(source, 'SKILL.md'), '# Original\n');
-  await runGit(['init', '--bare', '-b', 'main', remote]);
-  await runGit(['init', '-b', 'main', vault]);
+  await initGitVault(vault, remote, runGit);
   await ensureVault(vault);
   for (const name of ['codex', 'claude']) {
     await addTarget({
@@ -46,10 +32,7 @@ test('repeated targeted adds preserve the registry and Git heads while real chan
       targetPath: path.join(root, name), autoImport: false,
     });
   }
-  await runGit(['add', '-A'], vault);
-  await runGit(['commit', '-m', 'configured targets'], vault);
-  await runGit(['remote', 'add', 'origin', remote], vault);
-  await runGit(['push', '-u', 'origin', 'main'], vault);
+  await publishGitVault(vault, remote, 'configured targets', runGit);
   await saveConfig({ version: 1, repoPath: vault, deviceId: 'local' }, path.join(root, '.config', 'skillsync', 'config.json'));
   const args = ['add', source, '--target', 'codex'];
   await cli(args);
@@ -89,8 +72,7 @@ test('repeated targeted adds preserve the registry and Git heads while real chan
 });
 
 test('ensuring an unchanged skill still repairs incorrect paths and missing timestamps', async (t) => {
-  const root = await mkdtemp(path.join(tmpdir(), 'skillsync-registry-entry-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await tempDir(t, 'skillsync-registry-entry-');
   const vaultPath = path.join(root, 'vault');
   const sourcePath = path.join(root, 'demo');
   await mkdir(sourcePath);
