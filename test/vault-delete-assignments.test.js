@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { loadDevice, loadLocalDevice, migrateLegacyLocalPathState, uninstallSkill } from '../src/core/device.js';
 import { deleteSkillFromVault, ensureVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
@@ -12,8 +13,7 @@ for (const targetAssigned of [false, true]) {
     const vaultPath = await tempDir(t, 'skillsync-vault-delete-');
     await ensureVault(vaultPath);
     for (const name of ['deleted', 'retained']) {
-      await mkdir(path.join(vaultPath, 'skills', name));
-      await writeFile(path.join(vaultPath, 'skills', name, 'SKILL.md'), `# ${name}\n`);
+      await makeSkill(path.join(vaultPath, 'skills'), name, `# ${name}\n`);
     }
     await rebuildRegistry(vaultPath);
     const desiredPath = path.join(vaultPath, 'devices', 'legacy.json');
@@ -98,9 +98,7 @@ for (const method of ['uninstall', 'delete']) {
     await ensureVault(vaultPath);
     const deviceId = 'Workstation + spare';
     const skillName = 'example';
-    const skill = path.join(vaultPath, 'skills', skillName);
-    await mkdir(skill);
-    await writeFile(path.join(skill, 'SKILL.md'), '# Example\n');
+    await makeSkill(path.join(vaultPath, 'skills'), skillName, '# Example\n');
     await rebuildRegistry(vaultPath);
     const desiredPath = path.join(vaultPath, 'devices', `${deviceId}.json`);
     const targetPath = path.join(vaultPath, 'install');

@@ -6,16 +6,14 @@ import path from 'node:path';
 import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { seedReadmeVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
+import { writeNamedSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
 
-async function makeSkill(root, name, body) {
-  const dir = path.join(root, name);
-  await mkdir(dir, { recursive: true });
-  await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${name}\n---\n${body}\n`);
-  return dir;
+function makeSkill(root, name, body) {
+  return writeNamedSkill(path.join(root, name), name, `${body}\n`);
 }
 
 async function commitFixture(repo) {
