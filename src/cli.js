@@ -2281,8 +2281,7 @@ async function skillsScreen(config) {
 
 async function installedScreen(config) {
   const { confirm } = await import('@inquirer/prompts');
-  // The menu loop refreshed the registry just before this screen opened.
-  const registry = await loadRegistry(config.repoPath);
+  const registry = await refreshChangedRegistryEntries(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const localByName = await localSkillsByName(device, registry, config.repoPath);
   if (!localByName.size) {
