@@ -250,14 +250,15 @@ async function readLocalPathState(vaultPath, deviceId) {
 export async function withoutLocalVendorSkills(vaultPath, device) {
   const local = await readLocalPathState(vaultPath, device.device_id);
   if (!local) return device;
-  const vendorOnly = (targetName, name) => {
-    const recorded = (local.detected[targetName] || []).filter((skill) => skill.name === name);
-    return recorded.length > 0 && recorded.every((skill) => skill.vendor);
-  };
+  // A standalone copy in the same target keeps its shared entry.
+  const vendorOnly = new Map(Object.entries(local.detected).map(([targetName, skills]) => {
+    const standalone = new Set(skills.filter((skill) => !skill.vendor).map((skill) => skill.name));
+    return [targetName, new Set(skills.filter((skill) => skill.vendor && !standalone.has(skill.name)).map((skill) => skill.name))];
+  }));
   return {
     ...device,
     detected: Object.fromEntries(Object.entries(device.detected).map(([targetName, skills]) => [
-      targetName, skills.filter((skill) => !vendorOnly(targetName, skill.name)),
+      targetName, skills.filter((skill) => !vendorOnly.get(targetName)?.has(skill.name)),
     ])),
   };
 }
