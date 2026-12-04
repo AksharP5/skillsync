@@ -322,7 +322,7 @@ export async function discoverGlobalInstructions({
       destination,
       exists: Boolean(info),
       profile,
-      hash: info ? await globalInstructionsHash(destination).catch(nullIfMissing) : null,
+      hash: info && !profile ? await globalInstructionsHash(destination).catch(nullIfMissing) : null,
     });
   }
   return discovered;
@@ -818,8 +818,7 @@ async function forkProfile({
     const recovery = `Profile ${next} is retained at ${destination}. After repairing the error, select this profile with skillsync instructions use.`;
     let unused;
     try {
-      unused = (await listUnusedGlobalInstructionProfiles(vaultPath))
-        .some((profile) => profile.id === next);
+      unused = !(await referencedInstructionProfiles(vaultPath)).has(next);
       if (unused) await removePath(destination);
     } catch (cleanupError) {
       throw new AggregateError([error, cleanupError],
@@ -847,7 +846,6 @@ async function unlinkPath({
   vaultPath,
   deviceId = defaultDeviceId(),
   targetPath,
-  includeDetachStatus = false,
 }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const agents = device.instructions.agents;
@@ -894,8 +892,7 @@ async function unlinkPath({
     targetPaths: paths,
     appliedProfile: applied,
   });
-  if (includeDetachStatus) return { destination, paths, detached };
-  return { destination, paths };
+  return { destination, paths, detached };
 }
 
 async function applyInstructions({
@@ -938,7 +935,7 @@ async function applyInstructions({
     };
   }
 
-  const source = (await requireProfile(vaultPath, selected)).source;
+  await requireProfile(vaultPath, selected);
   const updates = new Map();
   for (const targetPath of paths) {
     const destination = resolvedDestination(targetPath);
@@ -964,18 +961,18 @@ async function applyInstructions({
       { replace },
     );
   }
-  await configureGlobalInstructions({
-    vaultPath,
-    deviceId,
-    targetPaths: paths,
-    appliedProfile: selected,
-  });
+  if (agents.applied_profile !== selected || device.instructions.version !== 1) {
+    await configureGlobalInstructions({
+      vaultPath,
+      deviceId,
+      targetPaths: paths,
+      appliedProfile: selected,
+    });
+  }
   return {
     enabled: true,
     profile: selected,
-    source,
     paths,
-    hash: await globalInstructionsHash(source),
     prunedProfiles: await sweepUnusedProfiles(vaultPath),
   };
 }

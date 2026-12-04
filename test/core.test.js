@@ -59,7 +59,6 @@ import {
   discoverGlobalInstructions,
   enableGlobalInstructions,
   forkGlobalInstructionsProfile,
-  globalInstructionsHash,
   globalInstructionsVaultPath,
   importGlobalInstructionsProfile,
   inspectGlobalInstructions,
@@ -596,8 +595,7 @@ test('global instructions adopt a local AGENTS.md, stay linked to the vault, and
   assert.equal(device.instructions.agents.path, destination);
 
   await writeFile(destination, '# Updated everywhere\n');
-  const applied = await applyGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
-  assert.equal(applied.hash, await globalInstructionsHash(canonical));
+  await applyGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
   assert.equal(await readFile(canonical, 'utf8'), '# Updated everywhere\n');
 
   await disableGlobalInstructions({ vaultPath: vault, deviceId: 'macbook' });
