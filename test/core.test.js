@@ -40,7 +40,7 @@ import {
   managedProjections,
   markDeviceApplied,
   migrateLegacyLocalPathState,
-  removeTargetAndPrune,
+  removeTarget,
   rollbackLinks,
   scanTargets,
   setDeviceAutoImport,
@@ -48,7 +48,6 @@ import {
   setTargetAutoImport,
   sweepUnusedSkills,
   uninstallSkill,
-  uninstallSkillAndPrune,
 } from '../src/core/device.js';
 import { generateGroups } from '../src/core/groups.js';
 import {
@@ -371,9 +370,9 @@ test('removing a configured target cleans only its projections and unknown targe
   const projection = path.join(target, 'shared-skill');
 
   for (const [name, configured] of [['codx', true], ['toString', true], ['codex', false]]) {
-    if (!configured) await removeTargetAndPrune({ ...options, name: 'codex' });
+    if (!configured) await removeTarget({ ...options, name: 'codex' });
     const before = await loadLocalDevice(vaultPath, options.deviceId);
-    await assert.rejects(removeTargetAndPrune({ ...options, name }), { message: `Unknown target on this device: ${name}` });
+    await assert.rejects(removeTarget({ ...options, name }), { message: `Unknown target on this device: ${name}` });
     assert.deepEqual(await loadLocalDevice(vaultPath, options.deviceId), before);
     if (configured) assert.equal(await readFile(path.join(projection, 'SKILL.md'), 'utf8'), '# Shared\n');
     else await assert.rejects(lstat(projection), { code: 'ENOENT' });
@@ -1777,7 +1776,7 @@ test('rollback restores the captured projection after its target is removed', as
     if (keepOther) await addTarget({ ...options, name: 'other', targetPath: path.join(root, 'other') });
     await installSkill({ ...options, skillName: 'shared-skill', targets: ['codex'] });
     await applyLinks(options);
-    await removeTargetAndPrune({ ...options, name: 'codex' });
+    await removeTarget({ ...options, name: 'codex' });
     await assert.rejects(lstat(destination), { code: 'ENOENT' });
     await writeFile(path.join(skill, 'SKILL.md'), '# New canonical content\n');
 
@@ -1880,12 +1879,11 @@ test('remote uninstall defers cleanup until that device applies and reports the 
   await scanTargets({ vaultPath: vault, deviceId: 'remote' });
   await setVaultPolicy({ vaultPath: vault, name: 'delete_unassigned_skills', enabled: true });
 
-  const result = await uninstallSkillAndPrune({
+  await uninstallSkill({
     vaultPath: vault,
     deviceId: 'remote',
     skillName: 'temporary-skill',
   });
-  assert.equal(result.pruned, false);
   assert.deepEqual(await sweepUnusedSkills({ vaultPath: vault }), []);
   assert.ok((await loadRegistry(vault)).skills['temporary-skill']);
 

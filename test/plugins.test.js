@@ -174,7 +174,6 @@ test('Codex plugin inventory excludes disabled and product-managed plugins from 
     selector: 'github@openai-curated',
     name: 'github',
     marketplace: 'openai-curated',
-    version: '1.0.0',
     enabled: true,
     auth_policy: 'ON_USE',
   });
