@@ -1365,11 +1365,12 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
       targetPaths: targetPaths.length ? targetPaths : [sourcePath],
       separate: flags['--separate'],
     });
+    // Report backups before sync so a failed push does not hide them.
+    printInstructionBackups(result.backups);
     await syncInstructionChanges(config);
     console.log(result.deduplicated
       ? `Matched existing profile: ${result.profile}`
       : `Imported global instructions profile: ${result.profile}`);
-    printInstructionBackups(result.backups);
     return;
   }
   if (subcommand === 'use' || subcommand === 'use-device') {
@@ -1405,8 +1406,8 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
   if (subcommand === 'link') {
     const targetPath = operand;
     const result = await addGlobalInstructionsPath({ ...local, targetPath });
-    await syncInstructionChanges(config);
     printInstructionBackups(result.backups);
+    await syncInstructionChanges(config);
     console.log(`Linked ${targetPath} to profile ${result.profile}.`);
     return;
   }
@@ -1459,11 +1460,11 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
       }
     }
     const result = await enableGlobalInstructions({ ...local, targetPath, strategy, profile });
+    printInstructionBackups(result.backups);
     await syncInstructionChanges(config);
     console.log(`Global AGENTS.md profile enabled: ${result.profile}`);
     console.log(`Local path: ${result.destination}`);
     console.log(`Profile file: ${result.source}`);
-    if (result.backup) console.log(`Preserved previous local path: ${result.backup}`);
     return;
   }
   if (subcommand === 'disable') {

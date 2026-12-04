@@ -117,8 +117,7 @@ test('a failed import names the backup of a file it already linked',
       .filter((name) => name.startsWith('AGENTS.md.skillsync-backup-'))
       .map((name) => path.join(path.dirname(replaced), name));
     assert.equal(await readFile(backup, 'utf8'), '# The only copy of these notes\n');
-    assert.ok(error.message.includes(error.cause.message));
-    assert.ok(error.message.includes(backup));
+    assert.equal(error.message, `${error.cause.message}\nPreserved previous local path: ${backup}`);
   });
 
 test('failed instruction restoration keeps its backup and still restores other active files', async (t) => {

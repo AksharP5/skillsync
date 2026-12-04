@@ -658,7 +658,8 @@ async function restoreInstructionBackups(backups, error, { onlyMissing = false }
   const message = [error.message, ...retained].join('\n');
   if (rollbackErrors.length) {
     throw new AggregateError([error, ...rollbackErrors],
-      `${message}\nInstruction backup rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`);
+      `${message}\nInstruction backup rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`,
+      retained.length ? { cause: error } : undefined);
   }
   if (retained.length) throw new Error(message, { cause: error });
   throw error;
