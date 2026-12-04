@@ -145,6 +145,13 @@ export async function compareSkillToVault({ vaultPath, sourcePath, name }) {
     name || await readSkillName(sourcePath),
     'Skill name',
   );
+  // Git on macOS commits a decomposed folder name composed, so the vault folder and every stored reference to it would diverge.
+  if (skillName !== skillName.normalize('NFC')) {
+    throw Object.assign(
+      new Error(`Skill name ${skillName} is in decomposed Unicode, which Git can store under a different spelling on other devices. Rename ${sourcePath} or give its SKILL.md an ASCII name.`),
+      { code: 'SKILLSYNC_DECOMPOSED_NAME' },
+    );
+  }
   const destination = path.join(vaultPath, 'skills', skillName);
   const sourceHash = await hashDirectory(sourcePath, { includeExecutableBits: true });
   if (!await exists(destination)) {

@@ -1621,6 +1621,12 @@ async function addSkillWithConflictResolution({ config, sourcePath, name, flags,
   return { name: comparison.name, status: 'skipped-conflict' };
 }
 
+// One folder whose name the vault refuses does not stop the rest of a multi-skill add or import.
+function refusedNameResult(error, name) {
+  if (error.code !== 'SKILLSYNC_DECOMPOSED_NAME') throw error;
+  return { name, status: 'refused-name' };
+}
+
 function resultSummary(result) {
   const labels = {
     added: 'added to vault',
@@ -1633,6 +1639,7 @@ function resultSummary(result) {
     overwritten: 'overwrote vault with source version',
     'overwritten-and-linked': 'overwrote vault and linked locally',
     renamed: 'saved under a different vault name',
+    'refused-name': 'skipped because its name is in decomposed Unicode; rename the folder or give its SKILL.md an ASCII name',
   };
   return `${result.name}: ${labels[result.status] || result.status}`;
 }
@@ -1703,7 +1710,7 @@ async function addRemoteSkills(source, flags) {
         name: name || skill.name,
         flags,
         targets,
-      });
+      }).catch((error) => refusedNameResult(error, skill.name));
       results.push(result);
     }
     await publishLocalChanges(config, { replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []) });
@@ -1756,7 +1763,7 @@ async function importSkills({ args: [agent], flags }) {
       name: skill.name,
       flags,
       targets,
-    });
+    }).catch((error) => refusedNameResult(error, skill.name));
     results.push(result);
     console.log(resultSummary(result));
   }
@@ -1999,7 +2006,6 @@ async function syncCommand({ flags }) {
   for (const conflict of result.autoImportConflicts || []) {
     console.log(`Skipped auto-adoption conflict for ${conflict.name} at ${conflict.path}.${conflict.reason ? `\n${conflict.reason}` : ''}`);
   }
-  for (const skipped of result.skippedSkills) console.log(`Skipped: ${skipped.reason}`);
   printInstructionSyncMessages(result);
   printPluginSyncMessages(result);
   if (result.prunedSkills?.length) {
@@ -2028,7 +2034,6 @@ async function scanCommand({ flags }) {
     const discovered = skill.new ? ', new' : '';
     console.log(`- ${skill.name} [${skill.target}, ${state}${discovered}]`);
   }
-  for (const skipped of report.skipped) console.log(`Skipped: ${skipped.reason}`);
 }
 
 async function checkCommand() {
@@ -2131,7 +2136,6 @@ async function daemon({ flags }) {
       for (const conflict of result.autoImportConflicts || []) {
         console.warn(`[${new Date().toISOString()}] auto-adoption conflict for ${conflict.name} at ${conflict.path}${conflict.reason ? `: ${conflict.reason}` : ''}`);
       }
-      for (const skipped of result.skippedSkills) console.warn(`[${new Date().toISOString()}] skipped: ${skipped.reason}`);
       printInstructionSyncMessages(result, `[${new Date().toISOString()}] `);
       printPluginSyncMessages(result, `[${new Date().toISOString()}] `, { onlyChanged: true });
       if (result.prunedSkills?.length) {

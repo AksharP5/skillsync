@@ -436,7 +436,7 @@ test('scan preserves each local path and publishes one path-free record per skil
   }
 });
 
-test('skill folders named without ASCII letters sync under their folder names unless the name is decomposed', async () => {
+test('skill folders named without ASCII letters sync under their folder names, and decomposed names stay local', async () => {
   const root = await tempDir();
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'claude-skills');
@@ -449,7 +449,8 @@ test('skill folders named without ASCII letters sync under their folder names un
   await makeSkill(targetPath, '翻译', '---\nname: 翻译\n---\n# Translate\n');
   await makeSkill(targetPath, '校对', '# Proofread\n');
   // Git on macOS would commit this decomposed spelling as the composed 한글.
-  const decomposed = await makeSkill(targetPath, '한글'.normalize('NFD'), '# Hangul\n');
+  const hangul = '한글'.normalize('NFD');
+  const decomposed = await makeSkill(targetPath, hangul, '# Hangul\n');
 
   const result = await syncVault({ ...options, pull: false, pushChanges: false });
 
@@ -457,8 +458,26 @@ test('skill folders named without ASCII letters sync under their folder names un
   assert.deepEqual(result.autoImported.map(({ name }) => name).sort(), ['校对', '翻译']);
   assert.equal(await readlink(path.join(targetPath, '翻译')), path.join('..', 'vault', 'skills', '翻译'));
   assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills).sort(), ['demo', '校对', '翻译']);
-  assert.deepEqual(result.skippedSkills.map((skipped) => skipped.path), [decomposed]);
-  await assert.rejects(addSkillToVault({ vaultPath, sourcePath: decomposed }), /decomposed Unicode name/);
+  assert.deepEqual(result.autoImportConflicts.map(({ name, path: conflictPath }) => [name, conflictPath]), [[hangul, decomposed]]);
+  assert.deepEqual((await loadDevice(vaultPath, options.deviceId)).detected.claude.map(({ name }) => name).sort(),
+    ['demo', '校对', '翻译', hangul].sort());
+  await assert.rejects(addSkillToVault({ vaultPath, sourcePath: decomposed }), /decomposed Unicode/);
+});
+
+test('a decomposed vault skill from an older version stays protected by a same-named local folder', async () => {
+  const root = await tempDir();
+  const vault = path.join(root, 'vault');
+  const target = path.join(root, 'codex');
+  const hangul = '한글'.normalize('NFD');
+  await makeSkill(path.join(vault, 'skills'), hangul, '# Vault\n');
+  await makeSkill(target, hangul, '# Local\n');
+  await rebuildRegistry(vault);
+  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target, autoImport: false });
+  await scanTargets({ vaultPath: vault, deviceId: 'macbook' });
+  await setVaultPolicy({ vaultPath: vault, name: 'delete_unassigned_skills', enabled: true });
+
+  assert.deepEqual(await sweepUnusedSkills({ vaultPath: vault }), []);
+  assert.ok((await loadRegistry(vault)).skills[hangul]);
 });
 
 test('new targets auto-adopt by default and can be disabled for an entire device', async () => {
