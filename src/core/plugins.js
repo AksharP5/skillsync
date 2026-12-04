@@ -909,7 +909,7 @@ export async function syncPlugins({
   }
   profile = effectiveProfile(inspection);
   let profileHash = profile ? pluginProfileHash(profile) : null;
-  const failed = new Map(Object.entries(local.failed)
+  let failed = new Map(Object.entries(local.failed)
     .filter(([selector, failure]) => failure?.profile_hash === profileHash && profile?.plugins.includes(selector)));
   const installErrors = [];
   if (profile && inspection.available) {
@@ -927,7 +927,12 @@ export async function syncPlugins({
       // A new install can bring the first plugin from a marketplace, which adds its source.
       if (inspection.available) {
         profile = effectiveProfile(inspection);
-        profileHash = pluginProfileHash(profile);
+        const hash = pluginProfileHash(profile);
+        // Failures from earlier syncs belong to the profile before that change.
+        if (hash !== profileHash) {
+          failed = new Map([...failures].map(([selector, reason]) => [selector, { profile_hash: hash, reason }]));
+          profileHash = hash;
+        }
       }
     }
   }
@@ -937,7 +942,7 @@ export async function syncPlugins({
   const inspectionErrors = inspection.error ? [inspection.error] : [];
   const nextLocal = {
     ...local,
-    failed: Object.fromEntries([...failed].map(([selector, { reason }]) => [selector, { profile_hash: profileHash, reason }])),
+    failed: Object.fromEntries(failed),
     warnings: [...new Set([...inspectionErrors, ...warnings])],
   };
   // Lets the daemon log a problem once instead of every cycle.
