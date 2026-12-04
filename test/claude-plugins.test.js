@@ -265,6 +265,92 @@ test('installed plugins from local marketplaces are never reinstalled, and sourc
   ]);
 });
 
+test("an unused local marketplace never decides where another device's plugin comes from", async (t) => {
+  const vaultPath = await tempDir(t);
+  const claudeConfigDir = await tempDir(t);
+  // `alpha` sorts first, so its sources would win if it reported an unused marketplace.
+  await seedSharedPluginProfile(vaultPath, ['alpha', 'beta'], { plugins: [], autoAdopt: true, agent: 'claude' });
+  const beta = fakeClaude({ plugins: ['foo@mk'], marketplaces: [{ name: 'mk', source: 'github', repo: 'org/mk' }] });
+  const betaState = await syncPlugins({ vaultPath, deviceId: 'beta', agent: 'claude', ...beta, claudeConfigDir });
+  const alpha = fakeClaude({ plugins: [], marketplaces: [{ name: 'mk', source: 'github', repo: 'someone-else/mk' }] });
+
+  const alphaState = await syncPlugins({ vaultPath, deviceId: 'alpha', agent: 'claude', ...alpha, claudeConfigDir });
+  const { updateTargets } = await syncPlugins({ vaultPath, deviceId: 'beta', agent: 'claude', ...beta, claudeConfigDir });
+
+  assert.deepEqual(changes(alpha.calls), []);
+  assert.deepEqual(alphaState.errors, [
+    'Could not install foo@mk; the mk marketplace on this device comes from someone-else/mk, not org/mk',
+  ]);
+  assert.equal(alphaState.profile_hash, betaState.profile_hash);
+  assert.deepEqual(updateTargets, { marketplaces: ['mk'], plugins: ['foo@mk'] });
+});
+
+test('a marketplace in a damaged report never outranks one this device can install from', async (t) => {
+  const vaultPath = await tempDir(t);
+  const claudeConfigDir = await tempDir(t);
+  await seedSharedPluginProfile(vaultPath, ['alpha', 'beta'], { plugins: ['foo@mk'], autoAdopt: true, agent: 'claude' });
+  const file = pluginStatePath(vaultPath, 'beta', 'claude');
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ device_id: 'beta', profile: 'shared', installed: {}, marketplaces: { mk: 'unrelated/mk' } }));
+  const alpha = fakeClaude({ plugins: [], marketplaces: [{ name: 'mk', source: 'github', repo: 'org/mk' }] });
+
+  const state = await syncPlugins({ vaultPath, deviceId: 'alpha', agent: 'claude', ...alpha, claudeConfigDir });
+
+  assert.deepEqual(changes(alpha.calls), ['plugin install foo@mk --scope user --json']);
+  assert.deepEqual(state.errors, ['Ignored invalid installed in the Claude Code plugin report for beta']);
+});
+
+test('a first install publishes the marketplace source it used and updates that marketplace', async (t) => {
+  const vaultPath = await tempDir(t);
+  const claudeConfigDir = await tempDir(t);
+  await seedSharedPluginProfile(vaultPath, ['alpha', 'beta'], {
+    plugins: ['bar@mk', 'foo@mk'], autoAdopt: true, agent: 'claude',
+  });
+  const mk = { name: 'mk', source: 'github', repo: 'org/mk' };
+  const alpha = fakeClaude({
+    plugins: [],
+    marketplaces: [mk],
+    fail: (call) => call.startsWith('plugin install bar@mk') && new Error('install failed'),
+  });
+  const beta = fakeClaude({ plugins: ['bar@mk', 'foo@mk'], marketplaces: [mk] });
+  const sync = (deviceId, claude) => syncPlugins({ vaultPath, deviceId, agent: 'claude', ...claude, claudeConfigDir });
+
+  const alphaState = await sync('alpha', alpha);
+  const installs = changes(alpha.calls);
+  alpha.calls.length = 0;
+  await sync('alpha', alpha);
+  const betaState = await sync('beta', beta);
+
+  assert.deepEqual(installs, [
+    'plugin install bar@mk --scope user --json',
+    'plugin install foo@mk --scope user --json',
+  ]);
+  assert.equal(alphaState.profile_hash, betaState.profile_hash);
+  assert.deepEqual(alphaState.updateTargets, { marketplaces: ['mk'], plugins: ['foo@mk'] });
+  // The failed install waits for a manual sync even though the first install added a source.
+  assert.deepEqual(changes(alpha.calls), []);
+});
+
+for (const fromFolder of [[], ['foo@mk']]) {
+  test(`the daemon retries an install once its marketplace is repaired (${fromFolder.length} other plugins from it)`, async (t) => {
+    const vaultPath = await tempDir(t);
+    const claudeConfigDir = await tempDir(t);
+    const plugins = ['bar@mk', ...fromFolder];
+    await seedSharedPluginProfile(vaultPath, ['mac'], { plugins, autoAdopt: true, agent: 'claude' });
+    const sync = (claude) => syncPlugins({ vaultPath, deviceId: 'mac', agent: 'claude', ...claude, claudeConfigDir });
+    const folder = fakeClaude({ plugins: fromFolder, marketplaces: [{ name: 'mk', source: 'directory', path: '/home/user/mk' }] });
+    const { failed } = await sync(folder);
+    // The user replaces the folder marketplace with org/mk and uninstalls its plugins.
+    const github = fakeClaude({ plugins: [], marketplaces: [{ name: 'mk', source: 'github', repo: 'org/mk' }] });
+
+    const state = await sync(github);
+
+    assert.deepEqual(Object.keys(failed), ['bar@mk']);
+    assert.deepEqual(changes(github.calls), plugins.map((selector) => `plugin install ${selector} --scope user --json`));
+    assert.deepEqual(state.missing, []);
+  });
+}
+
 test('Claude profile display and installs use only recorded portable marketplace sources', async (t) => {
   const home = await tempDir(t);
   const vaultPath = path.join(home, 'vault');

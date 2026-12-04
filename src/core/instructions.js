@@ -223,6 +223,14 @@ async function sameInstructionEntry(left, right) {
   throw new Error(`Cannot verify that these instruction paths reach the same entry: ${left} and ${right}`);
 }
 
+async function reachesInstructionEntry(destinations, canonical) {
+  if (destinations.has(canonical)) return true;
+  for (const destination of destinations) {
+    if (await sameInstructionEntry(destination, canonical)) return true;
+  }
+  return false;
+}
+
 async function instructionPathsAt(paths, targetPath) {
   const destination = resolvedDestination(targetPath);
   const name = path.basename(destination);
@@ -631,11 +639,9 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
   }
   const backups = [];
   try {
-    for (const destination of unmanaged.values()) {
-      backups.push({
-        destination,
-        backup: await backupPath(destination),
-      });
+    for (const [canonical, destination] of unmanaged) {
+      const backup = await backupPath(destination);
+      backups.push({ destination, backup, physical: path.join(path.dirname(canonical), path.basename(backup)) });
     }
   } catch (error) {
     await restoreInstructionBackups(backups, error);
@@ -645,21 +651,35 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
 
 async function restoreInstructionBackups(backups, error, { onlyMissing = false } = {}) {
   const rollbackErrors = [];
-  for (const { destination, backup } of [...backups].reverse()) {
+  const retained = [];
+  // A moved or replaced directory alias can hide the backup's spelling; its physical directory still holds it.
+  // This only chooses a path to report, so a failed lookup must not stop the rollback.
+  const reachable = async ({ backup, physical }) => (
+    !physical || await pathInfo(backup).catch(() => null) ? backup : physical
+  );
+  for (const entry of [...backups].reverse()) {
+    const { destination, backup } = entry;
     try {
-      if (onlyMissing && await pathInfo(destination)) continue;
+      // The profile link created here stays configured, and a retry finds nothing to back up.
+      if (onlyMissing && await pathInfo(destination)) {
+        retained.unshift(`Preserved previous local path: ${await reachable(entry)}`);
+        continue;
+      }
       await rename(backup, destination);
     } catch (rollbackError) {
       rollbackErrors.push(new Error(
-        `Could not restore ${destination}; backup retained at ${backup}: ${rollbackError.message}`,
+        `Could not restore ${destination}; backup retained at ${await reachable(entry)}: ${rollbackError.message}`,
         { cause: rollbackError },
       ));
     }
   }
+  const message = [error.message, ...retained].join('\n');
   if (rollbackErrors.length) {
     throw new AggregateError([error, ...rollbackErrors],
-      `${error.message}\nInstruction backup rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`);
+      `${message}\nInstruction backup rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`,
+      retained.length ? { cause: error } : undefined);
   }
+  if (retained.length) throw new Error(message, { cause: error });
   throw error;
 }
 
@@ -704,7 +724,20 @@ async function selectProfile({
   // While Claude Code is installed, CLAUDE.md follows the selected profile even when other paths are given.
   const claude = resolvedDestination(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
   const requested = targetPaths?.length ? targetPaths : configured;
-  const paths = [...new Set((requested.length ? requested : [DEFAULT_GLOBAL_INSTRUCTIONS_PATH]).map(resolvedDestination))];
+  const resolved = [...new Set((requested.length ? requested : [DEFAULT_GLOBAL_INSTRUCTIONS_PATH]).map(resolvedDestination))];
+  const omitted = configured.filter((targetPath) => !resolved.includes(resolvedDestination(targetPath)));
+  // A directory that cannot be listed cannot prove an alias, so its paths stay distinct as before.
+  const unlessUnlistable = (fallback) => (error) => {
+    if (error.code === 'EACCES' || error.code === 'EPERM') return fallback;
+    throw error;
+  };
+  // Replacing a configured file with another casing of its name keeps the saved name, which decides its projection.
+  const configuredSpelling = async (destination) => {
+    if (!omitted.length || configured.some((targetPath) => resolvedDestination(targetPath) === destination)) return destination;
+    const matching = await instructionPathsAt(omitted, destination).catch(unlessUnlistable([]));
+    return matching.find((match) => path.basename(match) !== path.basename(destination)) ?? destination;
+  };
+  const paths = [...new Set(await Promise.all(resolved.map(configuredSpelling)))];
   if (targetPaths?.length && !paths.includes(claude)
     && configured.some((targetPath) => resolvedDestination(targetPath) === claude)
     && await deviceHasClaude()) paths.push(claude);
@@ -713,8 +746,9 @@ async function selectProfile({
     await assertOutsideVaultProfiles(vaultPath, destination);
   }
   const removed = [];
-  for (const targetPath of configured) {
-    if (destinations.has(await canonicalDestination(targetPath))) continue;
+  for (const targetPath of omitted) {
+    const canonical = await canonicalDestination(targetPath);
+    if (await reachesInstructionEntry(destinations, canonical).catch(unlessUnlistable(false))) continue;
     const destination = resolvedDestination(targetPath);
     const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
     if (!owned) continue;
@@ -874,15 +908,7 @@ async function unlinkPath({
     throw new Error('Cannot unlink the only global instructions path; disable the profile instead');
   }
   const remainingDestinations = new Set(await Promise.all(paths.map(canonicalDestination)));
-  const canonical = await canonicalDestination(destination);
-  let stillLinked = remainingDestinations.has(canonical);
-  if (!stillLinked) {
-    for (const remaining of remainingDestinations) {
-      if (!await sameInstructionEntry(remaining, canonical)) continue;
-      stillLinked = true;
-      break;
-    }
-  }
+  const stillLinked = await reachesInstructionEntry(remainingDestinations, await canonicalDestination(destination));
   const applied = agents?.applied_profile;
   const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
   const detached = !stillLinked && Boolean(applied) && owned === applied;
