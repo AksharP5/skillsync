@@ -442,13 +442,32 @@ test('the TUI treats paths, target names and profile names as literal values', a
 
 test('a rejected TUI answer reports its error and returns to the menu', async (t) => {
   const fixtureState = await fixture(t);
-  const failure = await runMenu(fixtureState, ['add', 'targets', 'add', 'add', 'quit'], ['', '', 'extra-target', '', 'new-source'])
-    .then(() => assert.fail('The session should exit 1 after a failed action'), (error) => error);
+  const { stderr } = await runMenu(fixtureState, ['add', 'add', 'targets', 'add', 'add', 'quit'],
+    ['', 'missing-folder', '', 'extra-target', '', 'new-source']);
 
-  assert.equal(failure.code, 1);
-  assert.match(failure.stderr, /skillsync: Usage: skillsync add /);
-  assert.match(failure.stderr, /skillsync: Target name must be one non-empty path segment/);
+  assert.match(stderr, /skillsync: Usage: skillsync add /);
+  assert.match(stderr, /Skill path must be a regular directory: .*missing-folder/);
+  assert.match(stderr, /skillsync: Target name must be one non-empty path segment/);
   assert.equal(await readFile(path.join(fixtureState.vault, 'skills', 'new-source', 'SKILL.md'), 'utf8'), '# New\n');
+});
+
+test('Ctrl+C in a nested TUI prompt exits without reopening the menu', async (t) => {
+  const { home, run } = await fixture(t);
+  const preload = await writePromptPreload(home, `const choices = ['add', 'quit'];
+export async function select({ message }) {
+  console.log('menu: ' + message);
+  return choices.shift();
+}
+export async function input() {
+  throw Object.assign(new Error('User force closed the prompt with SIGINT'), { name: 'ExitPromptError' });
+}
+`);
+  await assert.rejects(run([], ['--import', preload]), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /skillsync: User force closed the prompt with SIGINT/);
+    assert.deepEqual(error.stdout.match(/menu: .*/g), ['menu: SkillSync']);
+    return true;
+  });
 });
 
 test('documented aliases, option order and dashed paths keep working', async (t) => {

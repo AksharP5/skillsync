@@ -1616,12 +1616,10 @@ if [ "$2" = 'command -v agent' ]; then [ "$SKILLSYNC_TEST_CURSOR" = true ]; exit
 exec /bin/sh "$@"
 `);
     await chmod(path.join(bin, 'sh'), 0o755);
-    const preload = await writePromptPreload(home, `const actions = {'SkillSync':'settings','Settings':'toggle-instructions','Global AGENTS.md profiles':'link'};
-export async function select({message}) {
+    const preload = await writePromptPreload(home, `export async function select({message}) {
+  const actions = {'SkillSync':'settings','Settings':'toggle-instructions','Global AGENTS.md profiles':'link'};
   if (!actions[message]) throw Error('Unexpected prompt: ' + message);
-  const action = actions[message];
-  if (message === 'SkillSync') actions.SkillSync = 'quit';
-  return action;
+  return actions[message];
 }
 export async function input(options) { console.log(JSON.stringify({default:options.default})); throw Error('SKILLSYNC_CAPTURED_DEFAULT'); }
 export async function confirm() { throw Error('Unexpected confirmation'); }
