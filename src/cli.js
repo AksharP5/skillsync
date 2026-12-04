@@ -1560,9 +1560,10 @@ async function targetsMatchingSourcePath({ config, skillName, sourcePath, prefer
   return matching;
 }
 
-async function installManagedSkill({ config, skillName, targets, sourcePath }) {
+// `registered` skips the rehash for a skill addSkillToVault just registered.
+async function installManagedSkill({ config, skillName, targets, sourcePath, registered = false }) {
   if (!targets.length) return { replaceUnmanagedPaths: [] };
-  await ensureSkillInRegistry(config.repoPath, skillName);
+  if (!registered) await ensureSkillInRegistry(config.repoPath, skillName);
   await installSkill({ vaultPath: config.repoPath, deviceId: config.deviceId, skillName, targets });
   if (!sourcePath) return { replaceUnmanagedPaths: [] };
   const matches = await targetsMatchingSourcePath({ config, skillName, sourcePath, preferredTargets: targets });
@@ -1596,8 +1597,8 @@ async function renamedSkillName({ explicit, currentName }) {
 
 async function addSkillWithConflictResolution({ config, sourcePath, name, flags, targets = [] }) {
   const comparison = await compareSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
-  async function installResult(skillName, status, replacementStatus) {
-    const managed = await installManagedSkill({ config, skillName, targets, sourcePath });
+  async function installResult(skillName, status, replacementStatus, registered = false) {
+    const managed = await installManagedSkill({ config, skillName, targets, sourcePath, registered });
     return {
       name: skillName,
       status: managed.replacedTarget ? replacementStatus : status,
@@ -1606,7 +1607,7 @@ async function addSkillWithConflictResolution({ config, sourcePath, name, flags,
   }
   if (comparison.status === 'new') {
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
-    return installResult(added.name, 'added', 'added-and-linked');
+    return installResult(added.name, 'added', 'added-and-linked', true);
   }
   if (comparison.status === 'identical') {
     return installResult(comparison.name, 'identical', 'consolidated');
@@ -1627,13 +1628,13 @@ async function addSkillWithConflictResolution({ config, sourcePath, name, flags,
 
   if (action === 'overwrite-vault') {
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name, overwrite: true });
-    return installResult(added.name, 'overwritten', 'overwritten-and-linked');
+    return installResult(added.name, 'overwritten', 'overwritten-and-linked', true);
   }
 
   if (action === 'rename') {
     const newName = await renamedSkillName({ explicit: flags['--as'] ?? flags['--name'], currentName: comparison.name });
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name: newName });
-    await installManagedSkill({ config, skillName: added.name, targets });
+    await installManagedSkill({ config, skillName: added.name, targets, registered: true });
     return { name: added.name, status: 'renamed' };
   }
 
