@@ -113,6 +113,9 @@ import { syncVault } from './core/sync.js';
 
 const args = process.argv.slice(2);
 
+// Rejected command-line or menu input, raised before a command changes anything.
+class InputError extends Error {}
+
 // Every command declares its operands and options here. runCommand() validates argv
 // against this table before a command can load, sync, or push the vault.
 const skillNameArg = segment('Skill name');
@@ -337,7 +340,7 @@ runCommand(args).catch((error) => {
 
 // Validate command-line tokens before dispatch. Menu fields can enter handlers as validated values.
 async function runCommand([command = 'ui', ...rest]) {
-  if (!Object.hasOwn(commands, command)) throw new Error(`Unknown command: ${command}. Run: skillsync help`);
+  if (!Object.hasOwn(commands, command)) throw new InputError(`Unknown command: ${command}. Run: skillsync help`);
   const spec = commands[command];
   // Options alone apply to the default subcommand, as in plugins --agent claude.
   const [subcommand, ...tail] = spec.default && (!rest.length || rest[0].startsWith('-'))
@@ -347,7 +350,7 @@ async function runCommand([command = 'ui', ...rest]) {
   const end = (subSpec ?? spec).endOfOptions ? rest.indexOf('--') : -1;
   const helpTokens = end < 0 ? rest : rest.slice(0, end);
   if (spec.run === help || helpTokens.includes('--help') || helpTokens.includes('-h')) return help();
-  if (spec.subcommands && !subSpec) throw new Error(`Usage: ${spec.usage}`);
+  if (spec.subcommands && !subSpec) throw new InputError(`Usage: ${spec.usage}`);
   const name = subSpec ? `skillsync ${command} ${subcommand}` : `skillsync ${command}`;
   return spec.run({
     subcommand: subSpec ? subcommand : undefined,
@@ -375,7 +378,7 @@ function parseArguments(spec, tokens, name) {
     }
     if (option) {
       const value = tokens[index += 1];
-      if (!value?.trim() || value.startsWith('-')) throw new Error(`Missing value for ${token}. ${usage}`);
+      if (!value?.trim() || value.startsWith('-')) throw new InputError(`Missing value for ${token}. ${usage}`);
       if (typeof option === 'function') {
         // Validate repeated options even though the first scalar value wins.
         const parsed = option(value, usage, token);
@@ -390,18 +393,18 @@ function parseArguments(spec, tokens, name) {
     }
     const slot = slots[args.length];
     // Path operands may start with a single dash, such as -skills.
-    if (!literal && token.startsWith(slot === pathArgument ? '--' : '-')) throw new Error(`Unknown option ${token}. ${usage}`);
-    if (!slot) throw new Error(`Unexpected argument ${token}. ${usage}`);
+    if (!literal && token.startsWith(slot === pathArgument ? '--' : '-')) throw new InputError(`Unknown option ${token}. ${usage}`);
+    if (!slot) throw new InputError(`Unexpected argument ${token}. ${usage}`);
     args.push(slot(token, usage));
   }
   if (exclusive.length && exclusive.every((flag) => flags[flag])) {
-    throw new Error(`Choose only one: ${exclusive.join(' or ')}`);
+    throw new InputError(`Choose only one: ${exclusive.join(' or ')}`);
   }
   if (operandOption && flags[operandOption]) {
-    if (args.length) throw new Error(`Give either an argument or ${operandOption}, not both. ${usage}`);
+    if (args.length) throw new InputError(`Give either an argument or ${operandOption}, not both. ${usage}`);
     args.push(flags[operandOption]);
   }
-  if (args.length < operands.length) throw new Error(usage);
+  if (args.length < operands.length) throw new InputError(usage);
   for (const [key, value] of Object.entries(flags)) {
     if (value instanceof Set) flags[key] = [...value];
   }
@@ -409,7 +412,13 @@ function parseArguments(spec, tokens, name) {
 }
 
 function segment(label) {
-  return (value) => assertSafePathSegment(value, label);
+  return (value) => {
+    try {
+      return assertSafePathSegment(value, label);
+    } catch (error) {
+      throw new InputError(error.message);
+    }
+  };
 }
 
 // Git on macOS commits a decomposed folder name composed, so a new vault name must already be composed.
@@ -425,14 +434,14 @@ function pluginSelectorArg(value, usage) {
   try {
     return normalizePluginSelector(value);
   } catch (error) {
-    throw new Error(`${error.message}. ${usage}`);
+    throw new InputError(`${error.message}. ${usage}`);
   }
 }
 
 function oneOf(...values) {
   return (value, usage) => {
     if (values.includes(value)) return value;
-    throw new Error(`Expected ${values.join(', ')}; received ${value}. ${usage}`);
+    throw new InputError(`Expected ${values.join(', ')}; received ${value}. ${usage}`);
   };
 }
 
@@ -441,7 +450,7 @@ function listArgument(key, label, validate) {
     key,
     parse(value, usage, flag) {
       const items = value.split(',').map((item) => item.trim()).filter(Boolean);
-      if (!items.length) throw new Error(`Expected at least one ${label} for ${flag}. ${usage}`);
+      if (!items.length) throw new InputError(`Expected at least one ${label} for ${flag}. ${usage}`);
       if (validate) for (const item of items) validate(item, usage);
       return items;
     },
@@ -449,7 +458,7 @@ function listArgument(key, label, validate) {
 }
 
 function text(value, usage) {
-  if (!value.trim()) throw new Error(usage);
+  if (!value.trim()) throw new InputError(usage);
   return value;
 }
 
@@ -2216,22 +2225,28 @@ async function runUi() {
       choices: menuChoices,
     });
     if (!choice || choice === 'quit') return;
-    if (choice === 'skills') await skillsScreen(config);
-    if (choice === 'installed') await installedScreen(config);
-    if (choice === 'matrix') await matrixScreen(config);
-    if (choice === 'devices') await devicesScreen(config);
-    if (choice === 'targets') await targetsScreen(config);
-    if (choice === 'settings') await settingsScreen(config);
-    if (choice === 'add') {
-      const source = await input({ message: 'Skill folder path:' });
-      await runCommand(['add', promptPath(source)]);
+    try {
+      if (choice === 'skills') await skillsScreen(config);
+      if (choice === 'installed') await installedScreen(config);
+      if (choice === 'matrix') await matrixScreen(config);
+      if (choice === 'devices') await devicesScreen(config);
+      if (choice === 'targets') await targetsScreen(config);
+      if (choice === 'settings') await settingsScreen(config);
+      if (choice === 'add') {
+        const source = await input({ message: 'Skill folder path:' });
+        await runCommand(['add', promptPath(source)]);
+      }
+      if (choice === 'import-local') {
+        const source = await chooseImportSource();
+        if (source) await runCommand(['import', source]);
+      }
+      if (choice === 'scan') await runCommand(['scan']);
+      if (choice === 'sync') await runCommand(['sync']);
+    } catch (error) {
+      // A rejected answer changed nothing, so report it and keep the menu open.
+      if (!(error instanceof InputError)) throw error;
+      console.error(`\nskillsync: ${error.message}`);
     }
-    if (choice === 'import-local') {
-      const source = await chooseImportSource();
-      if (source) await runCommand(['import', source]);
-    }
-    if (choice === 'scan') await runCommand(['scan']);
-    if (choice === 'sync') await runCommand(['sync']);
   }
 }
 
