@@ -133,7 +133,8 @@ export async function readSkillName(skillDir) {
       if (slug) return slug;
     }
   }
-  return slugifySkillName(path.basename(skillDir));
+  const folder = path.basename(skillDir);
+  return slugifySkillName(folder) || folder;
 }
 
 async function walk(dirPath, root, files) {
