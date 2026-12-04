@@ -52,18 +52,7 @@ import {
   readSkillName,
   removePath,
 } from './core/fs.js';
-import {
-  assertGitWorktreeRoot,
-  cloneRepo,
-  commandExists,
-  commitAllIfChanged,
-  gh,
-  git,
-  isGitRepo,
-  push,
-  run,
-  withGitPrivatePathCache,
-} from './core/git.js';
+import { assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
   DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
@@ -1276,12 +1265,7 @@ async function currentSkillMatrix(config) {
   });
 }
 
-// Instruction changes outside sync resolve the same Git private paths many times.
-function instructionsCommand(options) {
-  return withGitPrivatePathCache(() => runInstructionsCommand(options));
-}
-
-async function runInstructionsCommand({ subcommand, args: [operand] = [], flags = {} }) {
+async function instructionsCommand({ subcommand, args: [operand] = [], flags = {} }) {
   const config = await loadConfig();
   const { repoPath: vaultPath, deviceId } = config;
   const targetDeviceId = flags['--device'] ?? deviceId;
