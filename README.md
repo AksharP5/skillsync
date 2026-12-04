@@ -13,7 +13,7 @@ Set up SkillSync completely on this device.
 
 1. Check for Node.js matching `^20.17.0 || ^22.13.0 || >=23.5.0`, Git, GitHub CLI, and an authenticated `gh auth status`. Stop and tell me what is missing before continuing.
 2. Ask whether I already have a SkillSync vault. If I do, run `npx -y @akshar5/skillsync@latest setup --repo OWNER/REPO`. Otherwise, run `npx -y @akshar5/skillsync@latest setup`.
-3. Let setup detect my Codex, OpenCode, Claude Code, Hermes, and Grok Bot skill folders. Show me any existing standalone skills and ask which ones I want to import. `skillsync import` covers only the Codex, OpenCode, and Hermes folders, and without a terminal it imports every standalone skill in the folder; `skillsync add <skill-folder> --target <target>` imports one skill from any detected folder. Setup turns auto-adopt on for the targets it adds, so a skill created in them after setup is adopted by the next sync, including the sync that `add` and `import` run. Do not import or resolve differing skill content without asking me.
+3. Let setup detect my Codex, OpenCode, Claude Code, Hermes, and Grok Bot skill folders. Show me any existing standalone skills and ask which ones I want to import. `skillsync import` reads only the Codex, OpenCode, and Hermes folders; add a skill from any other folder with `skillsync add <skill-folder>`. Do not import or resolve differing skill content without asking me.
 4. Install the persistent CLI with `npm install -g @akshar5/skillsync@latest`, then run `skillsync service install`.
 5. Ask whether I want to sync global agent instructions. If I do, inspect my existing Codex, OpenCode, and Grok Bot AGENTS.md files, import the version I choose, and link each installed provider's global path to that profile. Only manage CLAUDE.md when Claude Code is installed. Preserve any differing unmanaged file. Grok Bot needs a separate always-apply skill to use the linked file.
 6. Ask whether I want to sync installed Codex plugins. If I want one universal profile, run `skillsync plugins import --name shared --auto-adopt`; every current and future enabled user-managed plugin on an assigned device will join it. If I want a selected profile instead, inspect `codex plugin list --json`, ask which plugins are portable, and pass those exact selectors with `--plugin PLUGIN@MARKETPLACE`. Assign the profile to the devices I choose. Explain that connector sign-ins are separate and must never be copied. If Claude Code is installed, offer the same for its plugins with `--agent claude`, inspecting `claude plugin list --json` for a selected profile.
@@ -365,7 +365,7 @@ skillsync import hermes
 
 Imports skip existing managed projections at configured target paths, so rerunning an import only processes standalone skills.
 
-Agent imports, and `add` with `--target` naming the configured target, recognize existing skills at configured targets through directory aliases and convert them to managed projections. Without `--target`, a non-interactive `add` copies the skill into the vault and leaves the folder standalone.
+Agent imports, and `add` with `--target` naming the configured target, recognize existing skills at configured targets through directory aliases and convert them to managed projections.
 
 An unreadable source directory stops discovery before any skills are imported. Repair the reported permission or I/O error and retry. A missing agent skills directory still reports that no skills were found.
 
@@ -626,7 +626,7 @@ Restore the most recent successful local projection apply in an emergency:
 skillsync rollback
 ```
 
-Rollback restores files only. It does not change assignments or target settings: after `skillsync target remove`, it restores the removed projections but the target stays removed. Folders it replaces, including copies edited after the apply, are kept in a `replaced-*` folder inside the backup, and the command prints that location.
+Rollback restores files only. It does not change assignments or target settings. Folders it replaces, including copies edited after the apply, are kept in a `replaced-*` folder inside the backup, and the command prints that location.
 
 Validate vault structure, registry hashes, JSON files, symlinks, and common credential formats without changing the vault:
 
