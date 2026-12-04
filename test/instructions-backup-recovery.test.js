@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -119,6 +119,33 @@ test('a failed import names the backup of a file it already linked',
     assert.equal(await readFile(backup, 'utf8'), '# The only copy of these notes\n');
     assert.equal(error.message, `${error.cause.message}\nPreserved previous local path: ${backup}`);
   });
+
+test('a failed import reports kept backups at paths that still exist after a directory alias moves', async (t) => {
+  const root = await tempDir(t, 'skillsync-instruction-alias-backup-');
+  const sourcePath = path.join(root, 'source.md');
+  const alias = path.join(root, 'alias');
+  await writeFile(sourcePath, '# Profile\n');
+  await mkdir(path.join(root, 'real-dir'));
+  await writeFile(path.join(root, 'real-dir', 'AGENTS.md'), '# The only copy of these notes\n');
+  await symlink('real-dir', alias, 'dir');
+
+  const error = await importGlobalInstructionsProfile({
+    vaultPath: path.join(root, 'vault'),
+    deviceId: 'local',
+    profile: 'local',
+    sourcePath,
+    targetPaths: [path.join(alias, 'AGENTS.md'), alias],
+  }).then(() => assert.fail('import should fail'), (failure) => failure);
+
+  const reported = error.message.split('\n')
+    .filter((line) => line.startsWith('Preserved previous local path: '))
+    .map((line) => line.slice('Preserved previous local path: '.length));
+  assert.equal(reported.length, 2);
+  for (const backup of reported) await lstat(backup);
+  const [real] = (await readdir(path.join(root, 'real-dir'))).filter((name) => name.includes('.skillsync-backup-'));
+  assert.ok(reported.includes(path.join(await realpath(path.join(root, 'real-dir')), real)));
+  assert.equal(await readFile(path.join(root, 'real-dir', real), 'utf8'), '# The only copy of these notes\n');
+});
 
 test('failed instruction restoration keeps its backup and still restores other active files', async (t) => {
   const root = await tempDir(t, 'skillsync-instruction-restore-');

@@ -625,11 +625,9 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
   }
   const backups = [];
   try {
-    for (const destination of unmanaged.values()) {
-      backups.push({
-        destination,
-        backup: await backupPath(destination),
-      });
+    for (const [canonical, destination] of unmanaged) {
+      const backup = await backupPath(destination);
+      backups.push({ destination, backup, physical: path.join(path.dirname(canonical), path.basename(backup)) });
     }
   } catch (error) {
     await restoreInstructionBackups(backups, error);
@@ -640,11 +638,12 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
 async function restoreInstructionBackups(backups, error, { onlyMissing = false } = {}) {
   const rollbackErrors = [];
   const retained = [];
-  for (const { destination, backup } of [...backups].reverse()) {
+  for (const { destination, backup, physical } of [...backups].reverse()) {
     try {
       // The profile link created here stays configured, and a retry finds nothing to back up.
       if (onlyMissing && await pathInfo(destination)) {
-        retained.unshift(`Preserved previous local path: ${backup}`);
+        // A moved directory alias can hide the backup's spelling; its physical directory still holds it.
+        retained.unshift(`Preserved previous local path: ${await pathInfo(backup) ? backup : physical}`);
         continue;
       }
       await rename(backup, destination);
