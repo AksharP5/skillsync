@@ -514,3 +514,46 @@ for (const mode of ['symlink', 'copy']) {
     assert.deepEqual((await loadLocalDevice(vaultPath, 'local')).installed, { demo: ['codex'] });
   });
 }
+
+test('a folder named without ASCII letters keeps one name through add, scan and uninstall', async (t) => {
+  const root = await tempDir(t, 'skillsync-unicode-name-');
+  const home = path.join(root, 'home');
+  const vaultPath = path.join(root, 'vault');
+  const remote = path.join(root, 'remote.git');
+  const targetPath = path.join(root, 'target');
+  const body = '---\nname: 翻译\n---\n# Translate\n';
+  const skillPath = await writeSkill(path.join(targetPath, '翻译'), body);
+  await git(['init', '--bare', remote]);
+  await git(['init', '-b', 'main', vaultPath]);
+  await rebuildRegistry(vaultPath);
+  await addTarget({ vaultPath, deviceId: 'local', name: 'codex', targetPath, autoImport: false });
+  await publishGitVault(vaultPath, remote, 'seed fixture');
+  await writeCliConfig(home, vaultPath, 'local');
+  const preload = await writePromptPreload(root, `let menus = 0;
+export async function select({message}) {
+  if (message === 'SkillSync') return menus++ === 0 ? 'installed' : 'quit';
+  if (message === 'Manage 1 selected skill') return 'uninstall';
+  throw Error('Unexpected select: ' + message);
+}
+export async function checkbox({message}) {
+  if (message.startsWith('Local skills on ')) return ['翻译'];
+  throw Error('Unexpected checkbox: ' + message);
+}
+export async function confirm({message}) {
+  if (message !== 'Uninstall 翻译 from this device?') throw Error('Unexpected confirmation: ' + message);
+  return true;
+}
+export async function input() { throw Error('Unexpected input'); }
+`);
+  const cli = (...args) => runCli(home, args, { timeout: 15000 });
+
+  await cli('add', skillPath, '--no-install');
+  await cli('sync');
+  const { stdout: scan } = await cli('scan', '--json');
+  assert.deepEqual(JSON.parse(scan).skills.map(({ name, in_vault: inVault }) => ({ name, inVault })), [{ name: '翻译', inVault: true }]);
+  const { stdout } = await runCli(home, [], { nodeArgs: ['--import', preload], timeout: 15000 });
+
+  assert.match(stdout, /Removed 翻译 from this device/);
+  await assert.rejects(lstat(skillPath), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(vaultPath, 'skills', '翻译', 'SKILL.md'), 'utf8'), body);
+});

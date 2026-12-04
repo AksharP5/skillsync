@@ -9,7 +9,7 @@ import { checkSkillFolder } from './check.js';
 import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
-import { git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, withVaultReferences } from './git.js';
+import { git, gitPrivatePath, hashSyncedDirectory, ignoredSkillPaths, withVaultReferences } from './git.js';
 import {
   assertSafePathSegment,
   copyDir,
@@ -145,6 +145,13 @@ export async function compareSkillToVault({ vaultPath, sourcePath, name }) {
     name || await readSkillName(sourcePath),
     'Skill name',
   );
+  // Git on macOS commits a decomposed folder name composed, so the vault folder and every stored reference to it would diverge.
+  if (skillName !== skillName.normalize('NFC')) {
+    throw Object.assign(
+      new Error(`Skill name ${skillName} is in decomposed Unicode, which Git can store under a different spelling on other devices. Rename ${sourcePath} or give its SKILL.md an ASCII name.`),
+      { code: 'SKILLSYNC_DECOMPOSED_NAME' },
+    );
+  }
   const destination = path.join(vaultPath, 'skills', skillName);
   const sourceHash = await hashDirectory(sourcePath, { includeExecutableBits: true });
   if (!await exists(destination)) {
@@ -333,12 +340,14 @@ export async function buildRegistry(vaultPath, previousSkills = {}) {
   const skillsDir = path.join(vaultPath, 'skills');
   const entries = await readdir(skillsDir, { withFileTypes: true });
   const registry = emptyRegistry();
-  const ignoredPaths = await ignoredGitPaths(vaultPath);
+  const ignoredPaths = await ignoredSkillPaths(vaultPath);
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const skillName = assertSafePathSegment(entry.name, 'Skill name');
     if (!await exists(path.join(skillsDir, skillName, 'SKILL.md'))) continue;
-    registry.skills[skillName] = await registryEntryForSkill(vaultPath, skillName, ignoredPaths, previousSkills[skillName]);
+    registry.skills[skillName] = await registryEntryForSkill(
+      vaultPath, skillName, ignoredPaths.get(skillName) ?? [], previousSkills[skillName],
+    );
   }
   return registry;
 }
