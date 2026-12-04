@@ -2,13 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { link, lstat, mkdir, readFile, readdir, readlink, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, readFile, readdir, readlink, realpath, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { cliEnv, runCli } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
-import { tempDir } from '../test-support/temp-dir.js';
+import { permissionsRequired, tempDir } from '../test-support/temp-dir.js';
 import { configureGlobalInstructions, loadLocalDevice } from '../src/core/device.js';
 
 const execFileAsync = promisify(execFile);
@@ -242,6 +242,37 @@ test('case-insensitive spellings preserve managed Claude and retained instructio
   assert.equal(await readFile(cursor, 'utf8'), `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`);
 });
 
+for (const [provider, alternateName, otherSpelling] of [
+  ['codex', 'agents.md'],
+  ['cursor', 'SKILLSYNC.mdc'],
+  ['codex', 'Agents.md', 'agents.md'],
+]) {
+  test(`using a profile through ${alternateName}${otherSpelling ? ` with ${otherSpelling} also linked` : ''} keeps the existing ${provider} link`, async (t) => {
+    const { home, vault, codex, cli } = await fixture(t);
+    const linked = provider === 'codex' ? codex : path.join(home, '.cursor', 'rules', 'skillsync.mdc');
+    if (provider === 'cursor') await cli(['instructions', 'link', linked]);
+    assert.equal((await lstat(linked)).isSymbolicLink(), true);
+    const alternate = path.join(path.dirname(linked), alternateName);
+    try {
+      await lstat(alternate);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return t.skip('requires a case-insensitive filesystem');
+    }
+    if (otherSpelling) await cli(['instructions', 'link', path.join(path.dirname(linked), otherSpelling)]);
+    const header = provider === 'cursor' ? '---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n' : '';
+
+    await cli(['instructions', 'use', 'workstation', '--path', alternate]);
+    await cli(['sync']);
+
+    assert.equal((await lstat(linked)).isSymbolicLink(), true);
+    assert.equal(await readFile(linked, 'utf8'), header + content);
+    const { paths } = (await loadLocalDevice(vault, 'workstation')).instructions.agents;
+    assert.ok(paths.includes(linked));
+    assert.ok(!paths.includes(alternate));
+  });
+}
+
 test('differently cased hard link entries stay independent on a case-sensitive filesystem', async (t) => {
   const { home, vault, cli } = await fixture(t);
   const upper = path.join(home, 'notes', 'NOTES.md');
@@ -269,6 +300,31 @@ test('differently cased hard link entries stay independent on a case-sensitive f
   assert.equal(retained.ino, second.ino);
   assert.equal(retained.isSymbolicLink(), true);
   assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(lower));
+});
+
+test('using one hard-linked spelling in an unlistable directory keeps the previous behavior', permissionsRequired, async (t) => {
+  const { home, cli } = await fixture(t);
+  const directory = path.join(home, 'notes');
+  const upper = path.join(directory, 'NOTES.md');
+  const lower = path.join(directory, 'notes.md');
+  await cli(['instructions', 'link', upper]);
+  try {
+    await link(upper, lower);
+  } catch (error) {
+    if (!['EEXIST', 'EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'ENOSYS'].includes(error.code)) throw error;
+    return t.skip('requires distinct case-sensitive hard links');
+  }
+  if (!(await lstat(lower)).isSymbolicLink()) return t.skip('requires a filesystem that hard links symlinks directly');
+  await chmod(directory, 0o300);
+  try {
+    await cli(['instructions', 'use', 'workstation', '--path', lower]);
+  } finally {
+    await chmod(directory, 0o755);
+  }
+
+  assert.equal((await lstat(upper)).isFile(), true);
+  assert.equal(await readFile(upper, 'utf8'), content);
+  assert.equal((await lstat(lower)).isSymbolicLink(), true);
 });
 
 for (const claudeOnly of [false, true]) {
