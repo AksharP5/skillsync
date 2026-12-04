@@ -145,21 +145,21 @@ export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, 
   });
 }
 
-async function cachedGitPath(repoPath, option, ...args) {
+// skillsync/ is not one of Git's shared paths, so linked worktrees each get their own.
+async function privateGitRoot(repoPath) {
   const cache = privatePathCache.getStore();
-  const key = JSON.stringify([path.resolve(repoPath), option, ...args]);
+  const key = path.resolve(repoPath);
   if (cache?.has(key)) return cache.get(key);
-  const { stdout } = await git(['rev-parse', option, ...args], repoPath);
-  const resolved = path.resolve(repoPath, stdout.replace(/\n$/, ''));
-  cache?.set(key, resolved);
-  return resolved;
+  const { stdout } = await git(['rev-parse', '--git-path', 'skillsync'], repoPath);
+  const root = path.resolve(repoPath, stdout.replace(/\n$/, ''));
+  cache?.set(key, root);
+  return root;
 }
 
-// skillsync/ is not one of Git's shared paths, so linked worktrees each get their own.
 export async function gitPrivatePath(repoPath, ...segments) {
   if (!await isGitRepo(repoPath)) return null;
   return path.join(
-    await cachedGitPath(repoPath, '--git-path', 'skillsync'),
+    await privateGitRoot(repoPath),
     ...segments.map((segment) => assertSafePathSegment(segment, 'Private Git path segment')),
   );
 }
@@ -247,8 +247,8 @@ export async function cloneRepo(repo, repoPath) {
 }
 
 async function rebaseInProgress(repoPath) {
-  // Git reports this physically, so a vault path like alias/../vault finds the checkout Git uses.
-  const gitDir = await cachedGitPath(repoPath, '--absolute-git-dir');
+  const { stdout } = await git(['rev-parse', '--absolute-git-dir'], repoPath);
+  const gitDir = stdout.replace(/\n$/, '');
   for (const name of ['rebase-merge', 'rebase-apply']) {
     if (await exists(path.join(gitDir, name))) return true;
   }
