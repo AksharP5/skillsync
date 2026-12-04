@@ -1422,7 +1422,7 @@ async function findLocalSkills(scanPath, vaultPath) {
       const marker = !linked && (await lstat(current)).isDirectory()
         ? await ownedCopyMarker(current, vaultPath)
         : null;
-      const name = linked ? path.basename(canonical) : marker?.skill || await readSkillName(current);
+      const name = linked ? path.basename(canonical) : marker?.skill || await readSkillName(current) || path.basename(current);
       assertSafePathSegment(name, `Detected skill name at ${current}`);
       skills.push({
         name,
