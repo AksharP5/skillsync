@@ -595,6 +595,13 @@ async function installCodexPlugins({ missing, runCommand }) {
   return failures;
 }
 
+// The plugin's marketplace as this device has it configured: its source, null for a device-only
+// source, or false when it is not configured.
+function configuredMarketplace(inspection, selector) {
+  const marketplace = selectorMarketplace(selector);
+  return Object.hasOwn(inspection.marketplaces ?? {}, marketplace) ? inspection.marketplaces[marketplace] : false;
+}
+
 // Inspection uses null for device-only sources and omits marketplaces it did not list.
 function matchesMarketplaceSource(configured, expected) {
   return configured !== null && (expected === undefined || configured === expected);
@@ -909,8 +916,12 @@ export async function syncPlugins({
   }
   profile = effectiveProfile(inspection);
   let profileHash = profile ? pluginProfileHash(profile) : null;
-  let failed = new Map(Object.entries(local.failed)
-    .filter(([selector, failure]) => failure?.profile_hash === profileHash && profile?.plugins.includes(selector)));
+  // A failure stands until the profile or this device's marketplace for the plugin changes.
+  // Entries written before marketplace_source existed depend on the profile alone.
+  const failed = new Map(Object.entries(local.failed)
+    .filter(([selector, failure]) => failure?.profile_hash === profileHash && profile?.plugins.includes(selector)
+      && (!inspection.available || !Object.hasOwn(failure, 'marketplace_source')
+        || failure.marketplace_source === configuredMarketplace(inspection, selector))));
   const installErrors = [];
   if (profile && inspection.available) {
     const installed = new Set(inspection.installed.map((plugin) => plugin.selector));
@@ -918,21 +929,18 @@ export async function syncPlugins({
       .filter((selector) => !installed.has(selector) && (retryFailed || !failed.has(selector)));
     if (missing.length) {
       const failures = await provider.installMissing({ missing, profile, inspection, runCommand });
-      for (const selector of missing) failed.delete(selector);
-      for (const [selector, reason] of failures) {
-        failed.set(selector, { profile_hash: profileHash, reason });
-        installErrors.push(`Could not install ${selector}; ${reason}`);
-      }
       inspection = await inspectPlugins({ agent, commandAvailable, runCommand, claudeConfigDir });
       // A new install can bring the first plugin from a marketplace, which adds its source.
       if (inspection.available) {
         profile = effectiveProfile(inspection);
         const hash = pluginProfileHash(profile);
-        // Failures from earlier syncs belong to the profile before that change.
-        if (hash !== profileHash) {
-          failed = new Map([...failures].map(([selector, reason]) => [selector, { profile_hash: hash, reason }]));
-          profileHash = hash;
-        }
+        if (hash !== profileHash) failed.clear();
+        profileHash = hash;
+      }
+      for (const selector of missing) failed.delete(selector);
+      for (const [selector, reason] of failures) {
+        failed.set(selector, { profile_hash: profileHash, reason, marketplace_source: configuredMarketplace(inspection, selector) });
+        installErrors.push(`Could not install ${selector}; ${reason}`);
       }
     }
   }

@@ -316,26 +316,25 @@ test('a first install publishes the marketplace source it used and updates that 
   assert.deepEqual(changes(alpha.calls), []);
 });
 
-test('an install that failed under a replaced marketplace is retried once its new source is recorded', async (t) => {
-  const vaultPath = await tempDir(t);
-  const claudeConfigDir = await tempDir(t);
-  await seedSharedPluginProfile(vaultPath, ['mac'], { plugins: ['bar@mk', 'foo@mk'], autoAdopt: true, agent: 'claude' });
-  const sync = (claude) => syncPlugins({ vaultPath, deviceId: 'mac', agent: 'claude', ...claude, claudeConfigDir });
-  const folder = fakeClaude({ plugins: ['foo@mk'], marketplaces: [{ name: 'mk', source: 'directory', path: '/home/user/mk' }] });
-  const { failed } = await sync(folder);
-  // The user replaces the folder marketplace with org/mk and uninstalls foo@mk.
-  const github = fakeClaude({ plugins: [], marketplaces: [{ name: 'mk', source: 'github', repo: 'org/mk' }] });
+for (const fromFolder of [[], ['foo@mk']]) {
+  test(`the daemon retries an install once its marketplace is repaired (${fromFolder.length} other plugins from it)`, async (t) => {
+    const vaultPath = await tempDir(t);
+    const claudeConfigDir = await tempDir(t);
+    const plugins = ['bar@mk', ...fromFolder];
+    await seedSharedPluginProfile(vaultPath, ['mac'], { plugins, autoAdopt: true, agent: 'claude' });
+    const sync = (claude) => syncPlugins({ vaultPath, deviceId: 'mac', agent: 'claude', ...claude, claudeConfigDir });
+    const folder = fakeClaude({ plugins: fromFolder, marketplaces: [{ name: 'mk', source: 'directory', path: '/home/user/mk' }] });
+    const { failed } = await sync(folder);
+    // The user replaces the folder marketplace with org/mk and uninstalls its plugins.
+    const github = fakeClaude({ plugins: [], marketplaces: [{ name: 'mk', source: 'github', repo: 'org/mk' }] });
 
-  await sync(github);
-  const state = await sync(github);
+    const state = await sync(github);
 
-  assert.deepEqual(Object.keys(failed), ['bar@mk']);
-  assert.deepEqual(changes(github.calls), [
-    'plugin install foo@mk --scope user --json',
-    'plugin install bar@mk --scope user --json',
-  ]);
-  assert.deepEqual(state.missing, []);
-});
+    assert.deepEqual(Object.keys(failed), ['bar@mk']);
+    assert.deepEqual(changes(github.calls), plugins.map((selector) => `plugin install ${selector} --scope user --json`));
+    assert.deepEqual(state.missing, []);
+  });
+}
 
 test('Claude profile display and installs use only recorded portable marketplace sources', async (t) => {
   const home = await tempDir(t);
@@ -469,6 +468,7 @@ test('a failed install waits for a manual sync instead of repeating every daemon
     'deploy@anthropic-plugin-directory': {
       profile_hash: first.profile_hash,
       reason: 'it needs approval in Claude Code /plugin',
+      marketplace_source: false,
     },
   });
   assert.equal(afterDaemon, 1);
