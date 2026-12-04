@@ -998,9 +998,12 @@ async function installedCommand({ flags }) {
   const config = await configured();
   const registry = await refreshChangedRegistryEntries(config.repoPath);
   const deviceId = requestedDeviceId(config, flags);
-  const device = await requireKnownDevice(config.repoPath, deviceId);
-  const localByName = await localSkillsByName(device, registry, config.repoPath);
   const isLocalDevice = deviceId === config.deviceId;
+  // Only this device's private report records which detected skills belong to plugins.
+  const device = isLocalDevice
+    ? await loadLocalDevice(config.repoPath, deviceId)
+    : await requireKnownDevice(config.repoPath, deviceId);
+  const localByName = await localSkillsByName(device, registry, config.repoPath);
   const projectionsBySkill = isLocalDevice
     ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, deviceId }))
     : new Map();
