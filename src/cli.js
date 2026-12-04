@@ -725,13 +725,14 @@ async function listSkills() {
     console.log('No skills in vault yet. Add one with: skillsync add <skill-folder>');
     return;
   }
-  const localByName = await localSkillsByName(device, registry, config.repoPath);
+  const localByName = await localSkillsByName(device, registry);
   for (const name of names) {
     const label = localTargetLabel(localByName.get(name));
     console.log(`${label ? '✓' : '○'} ${name}${label}`);
   }
 }
 
+// Only the TUI removal flows read `managed`; pass vaultPath to inspect each detected folder for it.
 async function localSkillsByName(device, registry, vaultPath) {
   const byName = new Map();
   const globalSkills = new Set(device.global_installed);
@@ -760,7 +761,7 @@ async function localSkillsByName(device, registry, vaultPath) {
         targetName,
         path: skill.path,
         inVault,
-        managed: await isManagedSkillPath({ vaultPath, device, targetName, skill }),
+        ...(vaultPath && { managed: await isManagedSkillPath({ vaultPath, device, targetName, skill }) }),
       });
     }
   }
@@ -999,7 +1000,7 @@ async function installedCommand({ flags }) {
   const registry = await refreshChangedRegistryEntries(config.repoPath);
   const deviceId = requestedDeviceId(config, flags);
   const device = await requireKnownDevice(config.repoPath, deviceId);
-  const localByName = await localSkillsByName(device, registry, config.repoPath);
+  const localByName = await localSkillsByName(device, registry);
   const isLocalDevice = deviceId === config.deviceId;
   const projectionsBySkill = isLocalDevice
     ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, deviceId }))
@@ -2280,7 +2281,8 @@ async function skillsScreen(config) {
 
 async function installedScreen(config) {
   const { confirm } = await import('@inquirer/prompts');
-  const registry = await refreshChangedRegistryEntries(config.repoPath);
+  // The menu loop refreshed the registry just before this screen opened.
+  const registry = await loadRegistry(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const localByName = await localSkillsByName(device, registry, config.repoPath);
   if (!localByName.size) {
