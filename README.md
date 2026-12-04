@@ -131,7 +131,7 @@ Global instruction locations depend on the agent:
 
 - Codex: `~/.codex/AGENTS.md`
 - Cursor CLI: `~/.cursor/rules/skillsync.mdc`
-- OpenCode: `~/.config/opencode/AGENTS.md`
+- OpenCode: `~/.config/opencode/AGENTS.md`, or `$XDG_CONFIG_HOME/opencode/AGENTS.md` when `XDG_CONFIG_HOME` is an absolute path
 - Claude Code: `~/.claude/CLAUDE.md`
 - Grok Bot: `~/agent-data/AGENTS.md`
 
@@ -143,7 +143,7 @@ Codex and OpenCode use `AGENTS.md`. When the Claude Code executable is installed
 
 While Claude Code is installed and a profile is selected, `~/.claude/CLAUDE.md` is automatically managed and cannot be unlinked individually, including when it was linked manually. To stop global instructions sync on this device and leave standalone local copies at every linked path, run `skillsync instructions disable`. Other global paths can still be unlinked individually while another path remains linked.
 
-Import the version already used by a device:
+Import the version already used by a device. `skillsync instructions status` shows each agent's path on this device:
 
 ```bash
 skillsync instructions import --name laptop --from ~/.config/opencode/AGENTS.md
