@@ -5,7 +5,7 @@ import path from 'node:path';
 import { assertSafePathSegment, pathInfo } from './fs.js';
 import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
 import { isPluginReportPath } from './plugins.js';
-import { git, hashSyncedDirectory, ignoredGitPaths, isGitRepo } from './git.js';
+import { git, hashSyncedDirectory, ignoredSkillPaths, isGitRepo } from './git.js';
 
 const GIT_ENTRY = '.git';
 const LOCAL_STATE_ENTRY = '.skillsync-local';
@@ -268,7 +268,7 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
     } else {
       const actualNames = skillNames.sort();
       const remainingRegisteredNames = new Set(Object.keys(registry.skills));
-      const ignoredPaths = actualNames.length && !unsafeTree ? await ignoredGitPaths(root) : [];
+      const ignoredPaths = actualNames.length && !unsafeTree ? await ignoredSkillPaths(root) : new Map();
       for (const name of actualNames) {
         remainingRegisteredNames.delete(name);
         const entry = registry.skills[name];
@@ -278,7 +278,7 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
         }
         if (!unsafeTree) {
           const legacy = typeof entry.hash === 'string' && entry.hash.startsWith('sha256:');
-          const hash = await hashSyncedDirectory(root, path.posix.join('skills', name), ignoredPaths, { legacy });
+          const hash = await hashSyncedDirectory(root, path.posix.join('skills', name), ignoredPaths.get(name) ?? [], { legacy });
           if (entry.hash !== hash) errors.push(`Registry hash is stale: ${name}`);
         }
       }
