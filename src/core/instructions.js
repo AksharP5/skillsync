@@ -638,18 +638,27 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
 async function restoreInstructionBackups(backups, error, { onlyMissing = false } = {}) {
   const rollbackErrors = [];
   const retained = [];
-  for (const { destination, backup, physical } of [...backups].reverse()) {
+  // A moved or replaced directory alias can hide the backup's spelling; its physical directory still holds it.
+  const reachable = async ({ backup, physical }) => {
+    if (!physical) return backup;
+    const info = await pathInfo(backup).catch((error) => {
+      if (error.code === 'ENOTDIR') return null;
+      throw error;
+    });
+    return info ? backup : physical;
+  };
+  for (const entry of [...backups].reverse()) {
+    const { destination, backup } = entry;
     try {
       // The profile link created here stays configured, and a retry finds nothing to back up.
       if (onlyMissing && await pathInfo(destination)) {
-        // A moved directory alias can hide the backup's spelling; its physical directory still holds it.
-        retained.unshift(`Preserved previous local path: ${await pathInfo(backup) ? backup : physical}`);
+        retained.unshift(`Preserved previous local path: ${await reachable(entry)}`);
         continue;
       }
       await rename(backup, destination);
     } catch (rollbackError) {
       rollbackErrors.push(new Error(
-        `Could not restore ${destination}; backup retained at ${backup}: ${rollbackError.message}`,
+        `Could not restore ${destination}; backup retained at ${await reachable(entry)}: ${rollbackError.message}`,
         { cause: rollbackError },
       ));
     }
