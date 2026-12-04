@@ -468,7 +468,6 @@ test('a failed install waits for a manual sync instead of repeating every daemon
     'deploy@anthropic-plugin-directory': {
       profile_hash: first.profile_hash,
       reason: 'it needs approval in Claude Code /plugin',
-      marketplace_source: false,
     },
   });
   assert.equal(afterDaemon, 1);
