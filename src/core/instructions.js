@@ -217,6 +217,14 @@ async function sameInstructionEntry(left, right) {
   throw new Error(`Cannot verify that these instruction paths reach the same entry: ${left} and ${right}`);
 }
 
+async function reachesInstructionEntry(destinations, canonical) {
+  if (destinations.has(canonical)) return true;
+  for (const destination of destinations) {
+    if (await sameInstructionEntry(destination, canonical)) return true;
+  }
+  return false;
+}
+
 async function instructionPathsAt(paths, targetPath) {
   const destination = resolvedDestination(targetPath);
   const name = path.basename(destination);
@@ -699,12 +707,12 @@ async function selectProfile({
   const claude = resolvedDestination(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
   const requested = targetPaths?.length ? targetPaths : configured;
   const resolved = [...new Set((requested.length ? requested : [DEFAULT_GLOBAL_INSTRUCTIONS_PATH]).map(resolvedDestination))];
+  const omitted = configured.filter((targetPath) => !resolved.includes(resolvedDestination(targetPath)));
   // Replacing a configured file with another casing of its name keeps the saved name, which decides its projection.
   const configuredSpelling = async (destination) => {
-    const matching = await instructionPathsAt(configured, destination);
-    if (matching.includes(destination)) return destination;
-    return matching.find((match) => path.basename(match) !== path.basename(destination) && !resolved.includes(match))
-      ?? destination;
+    if (!omitted.length || configured.some((targetPath) => resolvedDestination(targetPath) === destination)) return destination;
+    const matching = await instructionPathsAt(omitted, destination);
+    return matching.find((match) => path.basename(match) !== path.basename(destination)) ?? destination;
   };
   const paths = [...new Set(await Promise.all(resolved.map(configuredSpelling)))];
   if (targetPaths?.length && !paths.includes(claude)
@@ -715,8 +723,8 @@ async function selectProfile({
     await assertOutsideVaultProfiles(vaultPath, destination);
   }
   const removed = [];
-  for (const targetPath of configured) {
-    if (destinations.has(await canonicalDestination(targetPath))) continue;
+  for (const targetPath of omitted) {
+    if (await reachesInstructionEntry(destinations, await canonicalDestination(targetPath))) continue;
     const destination = resolvedDestination(targetPath);
     const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
     if (!owned) continue;
@@ -877,15 +885,7 @@ async function unlinkPath({
     throw new Error('Cannot unlink the only global instructions path; disable the profile instead');
   }
   const remainingDestinations = new Set(await Promise.all(paths.map(canonicalDestination)));
-  const canonical = await canonicalDestination(destination);
-  let stillLinked = remainingDestinations.has(canonical);
-  if (!stillLinked) {
-    for (const remaining of remainingDestinations) {
-      if (!await sameInstructionEntry(remaining, canonical)) continue;
-      stillLinked = true;
-      break;
-    }
-  }
+  const stillLinked = await reachesInstructionEntry(remainingDestinations, await canonicalDestination(destination));
   const applied = agents?.applied_profile;
   const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
   const detached = !stillLinked && Boolean(applied) && owned === applied;

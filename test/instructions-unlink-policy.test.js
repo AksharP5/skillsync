@@ -242,18 +242,24 @@ test('case-insensitive spellings preserve managed Claude and retained instructio
   assert.equal(await readFile(cursor, 'utf8'), `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`);
 });
 
-for (const provider of ['codex', 'cursor']) {
-  test(`using a profile through a case-only ${provider} spelling keeps the existing link`, async (t) => {
+for (const [provider, alternateName, otherSpelling] of [
+  ['codex', 'agents.md'],
+  ['cursor', 'SKILLSYNC.mdc'],
+  ['codex', 'Agents.md', 'agents.md'],
+]) {
+  test(`using a profile through ${alternateName}${otherSpelling ? ` with ${otherSpelling} also linked` : ''} keeps the existing ${provider} link`, async (t) => {
     const { home, vault, codex, cli } = await fixture(t);
     const linked = provider === 'codex' ? codex : path.join(home, '.cursor', 'rules', 'skillsync.mdc');
-    const alternate = path.join(path.dirname(linked), provider === 'codex' ? 'agents.md' : 'SKILLSYNC.mdc');
     if (provider === 'cursor') await cli(['instructions', 'link', linked]);
+    assert.equal((await lstat(linked)).isSymbolicLink(), true);
+    const alternate = path.join(path.dirname(linked), alternateName);
     try {
       await lstat(alternate);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
       return t.skip('requires a case-insensitive filesystem');
     }
+    if (otherSpelling) await cli(['instructions', 'link', path.join(path.dirname(linked), otherSpelling)]);
     const header = provider === 'cursor' ? '---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n' : '';
 
     await cli(['instructions', 'use', 'workstation', '--path', alternate]);
