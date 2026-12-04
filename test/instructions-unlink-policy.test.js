@@ -242,6 +242,25 @@ test('case-insensitive spellings preserve managed Claude and retained instructio
   assert.equal(await readFile(cursor, 'utf8'), `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`);
 });
 
+test('using a profile through a case-only spelling keeps the existing link', async (t) => {
+  const { vault, codex, cli } = await fixture(t);
+  const alternate = path.join(path.dirname(codex), 'agents.md');
+  try {
+    await lstat(alternate);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return t.skip('requires a case-insensitive filesystem');
+  }
+  const profile = await realpath(path.join(vault, 'globals', 'agents', 'workstation.md'));
+
+  await cli(['instructions', 'use', 'workstation', '--path', alternate]);
+  await cli(['sync']);
+
+  assert.equal((await lstat(codex)).isSymbolicLink(), true);
+  assert.equal(await realpath(codex), profile);
+  assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(alternate));
+});
+
 test('differently cased hard link entries stay independent on a case-sensitive filesystem', async (t) => {
   const { home, vault, cli } = await fixture(t);
   const upper = path.join(home, 'notes', 'NOTES.md');

@@ -217,6 +217,14 @@ async function sameInstructionEntry(left, right) {
   throw new Error(`Cannot verify that these instruction paths reach the same entry: ${left} and ${right}`);
 }
 
+async function reachesInstructionEntry(destinations, canonical) {
+  if (destinations.has(canonical)) return true;
+  for (const destination of destinations) {
+    if (await sameInstructionEntry(destination, canonical)) return true;
+  }
+  return false;
+}
+
 async function instructionPathsAt(paths, targetPath) {
   const destination = resolvedDestination(targetPath);
   const name = path.basename(destination);
@@ -708,7 +716,7 @@ async function selectProfile({
   }
   const removed = [];
   for (const targetPath of configured) {
-    if (destinations.has(await canonicalDestination(targetPath))) continue;
+    if (await reachesInstructionEntry(destinations, await canonicalDestination(targetPath))) continue;
     const destination = resolvedDestination(targetPath);
     const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
     if (!owned) continue;
@@ -869,15 +877,7 @@ async function unlinkPath({
     throw new Error('Cannot unlink the only global instructions path; disable the profile instead');
   }
   const remainingDestinations = new Set(await Promise.all(paths.map(canonicalDestination)));
-  const canonical = await canonicalDestination(destination);
-  let stillLinked = remainingDestinations.has(canonical);
-  if (!stillLinked) {
-    for (const remaining of remainingDestinations) {
-      if (!await sameInstructionEntry(remaining, canonical)) continue;
-      stillLinked = true;
-      break;
-    }
-  }
+  const stillLinked = await reachesInstructionEntry(remainingDestinations, await canonicalDestination(destination));
   const applied = agents?.applied_profile;
   const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
   const detached = !stillLinked && Boolean(applied) && owned === applied;
