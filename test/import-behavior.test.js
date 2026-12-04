@@ -18,6 +18,8 @@ function makeSkill(root, name, body) {
 
 async function commitFixture(repo) {
   await git(['init', repo]);
+  // Git on macOS would otherwise commit decomposed file names in composed form.
+  await git(['config', 'core.precomposeunicode', 'false'], repo);
   await git(['add', '.'], repo);
   await git(['commit', '-m', 'fixture'], repo);
   await git(['branch', '-M', 'main'], repo);
@@ -326,6 +328,8 @@ test('a decomposed folder name in a Git source is listed but not added, and the 
   await writeSkill(path.join(source, hangul), '# Hangul\n');
   await makeSkill(source, 'good', '# Good');
   await commitFixture(source);
+  const { stdout: tree } = await git(['ls-tree', '-r', '-z', '--name-only', 'HEAD'], source);
+  assert.ok(tree.split('\0').includes(`${hangul}/SKILL.md`), 'the commit must keep the decomposed spelling');
   const env = {
     GIT_CONFIG_COUNT: '1',
     GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
@@ -334,6 +338,8 @@ test('a decomposed folder name in a Git source is listed but not added, and the 
 
   const { stdout: listed } = await cli(['add', 'example/mixed', '--list'], env);
   assert.ok(listed.includes(`- ${hangul} (${hangul})`), listed);
+  await assert.rejects(cli(['add', 'example/mixed', '--skill', 'good', '--name', hangul, '--no-install'], env),
+    /--name .* is in decomposed Unicode/);
   const { stdout } = await cli(['add', 'example/mixed', '--no-install'], env);
 
   assert.ok(stdout.includes(`- ${hangul}: skipped because its name is in decomposed Unicode`), stdout);

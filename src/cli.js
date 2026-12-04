@@ -128,7 +128,7 @@ const onOff = oneOf('on', 'off', 'true', 'false');
 const deviceOptions = { '--device': deviceIdArg, '-d': deviceIdArg };
 const targetOptions = { '--target': targetList, '-t': targetList, '--global': true, '-g': '--global' };
 const yesOptions = { '--yes': true, '-y': '--yes' };
-const conflictOptions = { '--conflict': oneOf('skip', 'use-vault', 'overwrite-vault', 'rename'), '--as': skillNameArg };
+const conflictOptions = { '--conflict': oneOf('skip', 'use-vault', 'overwrite-vault', 'rename'), '--as': newSkillNameArg };
 const instructionsSpec = {
   run: instructionsCommand,
   usage: 'skillsync instructions <status|profiles|import|use|use-device|fork|link|unlink|enable|disable>',
@@ -251,7 +251,7 @@ const commands = {
     options: {
       ...targetOptions,
       ...conflictOptions,
-      '--name': skillNameArg,
+      '--name': newSkillNameArg,
       '--skill': skillList,
       '-s': skillList,
       '--list': true,
@@ -266,7 +266,7 @@ const commands = {
     run: importSkills,
     usage: 'skillsync import <hermes|codex|opencode> [--conflict skip|use-vault|overwrite-vault|rename]',
     operands: [text],
-    options: { ...conflictOptions, '--name': skillNameArg },
+    options: { ...conflictOptions, '--name': newSkillNameArg },
   },
   install: {
     run: install,
@@ -410,6 +410,15 @@ function parseArguments(spec, tokens, name) {
 
 function segment(label) {
   return (value) => assertSafePathSegment(value, label);
+}
+
+// Git on macOS commits a decomposed folder name composed, so a new vault name must already be composed.
+function newSkillNameArg(value, usage, flag) {
+  skillNameArg(value);
+  if (value !== value.normalize('NFC')) {
+    throw new Error(`${flag} ${value} is in decomposed Unicode, which Git can store under a different spelling on other devices. Pass its composed spelling instead.`);
+  }
+  return value;
 }
 
 function pluginSelectorArg(value, usage) {
