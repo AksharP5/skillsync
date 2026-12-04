@@ -13,7 +13,7 @@ Set up SkillSync completely on this device.
 
 1. Check for Node.js matching `^20.17.0 || ^22.13.0 || >=23.5.0`, Git, GitHub CLI, and an authenticated `gh auth status`. Stop and tell me what is missing before continuing.
 2. Ask whether I already have a SkillSync vault. If I do, run `npx -y @akshar5/skillsync@latest setup --repo OWNER/REPO`. Otherwise, run `npx -y @akshar5/skillsync@latest setup`.
-3. Let setup detect my Codex, OpenCode, Claude Code, Hermes, and Grok Bot skill folders. Show me any existing standalone skills and ask which ones I want to import. Do not import or resolve differing skill content without asking me.
+3. Let setup detect my Codex, OpenCode, Claude Code, Hermes, and Grok Bot skill folders. Show me any existing standalone skills and ask which ones I want to import, then add each one I choose with `npx -y @akshar5/skillsync@latest add <skill-folder>`. Do not import or resolve differing skill content without asking me.
 4. Install the persistent CLI with `npm install -g @akshar5/skillsync@latest`, then run `skillsync service install`.
 5. Ask whether I want to sync global agent instructions. If I do, inspect my existing Codex, OpenCode, and Grok Bot AGENTS.md files, import the version I choose, and link each installed provider's global path to that profile. Only manage CLAUDE.md when Claude Code is installed. Preserve any differing unmanaged file. Grok Bot needs a separate always-apply skill to use the linked file.
 6. Ask whether I want to sync installed Codex plugins. If I want one universal profile, run `skillsync plugins import --name shared --auto-adopt`; every current and future enabled user-managed plugin on an assigned device will join it. If I want a selected profile instead, inspect `codex plugin list --json`, ask which plugins are portable, and pass those exact selectors with `--plugin PLUGIN@MARKETPLACE`. Assign the profile to the devices I choose. Explain that connector sign-ins are separate and must never be copied. If Claude Code is installed, offer the same for its plugins with `--agent claude`, inspecting `claude plugin list --json` for a selected profile.
@@ -377,7 +377,7 @@ Repeating `add` for unchanged content with the same targets preserves its regist
 
 Managed links and copies are detected by their vault name, even when `SKILL.md` retains the source name. Unmanaged folders still use `SKILL.md` frontmatter when present.
 
-Some skills in agent folders belong to the agent itself. SkillSync still detects them, so a vault copy of one stays protected from unassigned-skill cleanup, but it never offers to import, adopt, replace or remove them. Vendor skills stop being offered after the next sync or scan, which records them. `skillsync scan` labels them as not offered. Vendor skills are those below one of these folders:
+Some skills in agent folders belong to the agent itself. SkillSync still detects them, so a vault copy of one stays protected from unassigned-skill cleanup, but it never offers to import, adopt, replace or remove them. Vendor skills stop being offered after the next sync, which records them. `skillsync scan` labels them as not offered. Vendor skills are those below one of these folders:
 
 - A plugin bundle: a folder without its own `SKILL.md` that contains a `.claude-plugin` or `.codex-plugin` directory. A folder with `SKILL.md` is always an ordinary skill, and the scan path itself is never treated as a bundle.
 - A Claude Code account-sync bucket: a folder named `<uuid>_<uuid>` inside a folder named `synced`, holding a `manifest.json` file.
@@ -480,6 +480,7 @@ devices/         desired assignments, editable from any connected device
 state/           local targets and inventory reported by each device
 globals/AGENTS.md  the shared global instruction profile
 globals/agents/  other named global instruction profiles
+globals/cursor/  Cursor rules generated from instruction profiles
 globals/assignments/  each device's selected instruction profile
 plugins/profiles/  named Codex plugin selections
 plugins/assignments/  each device's selected plugin profile
@@ -559,7 +560,7 @@ Automatic cleanup rechecks current policy and references while holding a private
 
 First-use private state initialization and legacy path migration recheck missing state under the same references lease, preserving setup completed by another process. Already initialized state keeps its existing read path.
 
-The references lease covers cooperating SkillSync writers on this checkout. Manual file edits, external Git commands, and authoritative caller-provided `saveDevice` snapshots do not gain freshness guarantees. `saveDevice` serializes persistence but continues to accept its caller's complete desired state, including legacy dangling references and local-only detections. Git pull/rebase holds references during the network operation and working-tree update, then releases it before reconciliation. Ordinary planning, projection deployment, and target scans run outside references; only their report publication acquires it. Idle syncs do private lease metadata and publication-revision I/O without changing Git-tracked state or rewriting unchanged device reports. Device report batches, managed Git updates, and legacy report migration first persist an in-progress barrier. Report batches never restore an earlier revision; an incomplete rollback or terminated writer keeps older observations blocked. Target, instruction, and adoption-setting changes checkpoint their loaded report before publishing it. If completion or revision persistence fails, outstanding scans stay blocked until a successful retry or fresh report publication; repairing storage and retrying sync with pull enabled completes the Git barrier. The per-vault revision also advances after managed Git updates and report migration; a competing report from any device can conservatively require a retry. Bulk assignment commands acquire one references lease for the batch.
+The references lease covers cooperating SkillSync writers on this checkout. Manual file edits and external Git commands do not gain freshness guarantees. Git pull/rebase holds references during the network operation and working-tree update, then releases it before reconciliation. Ordinary planning, projection deployment, and target scans run outside references; only their report publication acquires it. Idle syncs do private lease metadata and publication-revision I/O without changing Git-tracked state or rewriting unchanged device reports. Device report batches, managed Git updates, and legacy report migration first persist an in-progress barrier. Report batches never restore an earlier revision; an incomplete rollback or terminated writer keeps older observations blocked. Target, instruction, and adoption-setting changes checkpoint their loaded report before publishing it. If completion or revision persistence fails, outstanding scans stay blocked until a successful retry or fresh report publication; repairing storage and retrying sync with pull enabled completes the Git barrier. The per-vault revision also advances after managed Git updates and report migration; a competing report from any device can conservatively require a retry. Bulk assignment commands acquire one references lease for the batch.
 
 Permission and I/O errors during scanning stop sync before it replaces the saved inventory or deletes unused skills.
 
@@ -617,7 +618,7 @@ Projection apply holds its local lock through instruction and plugin reconciliat
 
 Removing a target or changing its path or mode holds the same lease from old-projection cleanup through target-state publication. This includes cleanup that leaves a shared target folder unchanged. If saving target state fails, managed projections are restored before a competing apply can proceed.
 
-New projection backup IDs advance beyond existing valid timestamp IDs, preserving creation order if the clock moves backward or repeats a millisecond. Their timestamp-and-UUID format is unchanged. Older ambiguous history retains its recorded ordering; its true creation sequence cannot be reconstructed retroactively, so select a known backup through the core rollback API or retained files when needed.
+New projection backup IDs advance beyond existing valid timestamp IDs, preserving creation order if the clock moves backward or repeats a millisecond. Their timestamp-and-UUID format is unchanged. Older ambiguous history retains its recorded ordering; its true creation sequence cannot be reconstructed retroactively. `skillsync rollback` restores the newest applied backup in that order, and running it again steps back to the one before. To recover a particular older backup by hand, its retained files are under Git's private `skillsync/transactions/backups/` directory, or `.skillsync-local/transactions/backups/` in a plain vault.
 
 Restore the most recent successful local projection apply in an emergency:
 
@@ -719,8 +720,8 @@ skillsync groups [--summary]
 skillsync pack list
 skillsync pack show <pack>
 skillsync pack install <pack> [--target targets] [--global]
-skillsync add <skill-folder-or-git-url> [--name name] [--skill name] [--list] [--target targets] [--global] [--no-install] [--conflict skip|use-vault|overwrite-vault|rename]
-skillsync import <hermes|codex|opencode> [--conflict skip|use-vault|overwrite-vault|rename]
+skillsync add <skill-folder-or-git-url> [--name name] [--skill name] [--list] [--target targets] [--global] [--no-install] [--conflict skip|use-vault|overwrite-vault|rename] [--as name]
+skillsync import <hermes|codex|opencode> [--conflict skip|use-vault|overwrite-vault|rename] [--as name]
 skillsync install <skill> [--device id] [--target targets] [--global]
 skillsync uninstall <skill> [--device id] [--target targets] [--global]
 skillsync delete <skill> [--yes]
@@ -736,7 +737,7 @@ skillsync rollback
 skillsync check
 skillsync service install
 skillsync doctor
-skillsync daemon
+skillsync daemon [--interval seconds]
 ```
 
 ## Safety

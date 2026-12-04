@@ -246,7 +246,7 @@ const commands = {
   packs: packSpec,
   add: {
     run: addSkill,
-    usage: 'skillsync add <skill-folder-or-git-url> [--name name] [--skill name] [--list] [--target targets] [--global] [--no-install] [--conflict skip|use-vault|overwrite-vault|rename]',
+    usage: 'skillsync add <skill-folder-or-git-url> [--name name] [--skill name] [--list] [--target targets] [--global] [--no-install] [--conflict skip|use-vault|overwrite-vault|rename] [--as name]',
     operands: [pathArgument],
     options: {
       ...targetOptions,
@@ -264,7 +264,7 @@ const commands = {
   },
   import: {
     run: importSkills,
-    usage: 'skillsync import <hermes|codex|opencode> [--conflict skip|use-vault|overwrite-vault|rename]',
+    usage: 'skillsync import <hermes|codex|opencode> [--conflict skip|use-vault|overwrite-vault|rename] [--as name]',
     operands: [text],
     options: { ...conflictOptions, '--name': skillNameArg },
   },
