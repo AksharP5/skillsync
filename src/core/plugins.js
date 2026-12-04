@@ -391,19 +391,28 @@ export function effectivePluginProfile(profile, {
   const plugins = new Set(normalized.plugins);
   const sources = new Map(Object.entries(normalized.marketplaces || {}));
   const stateByDevice = new Map(states.map((state) => [state.device_id, state]));
+  const offer = (offered) => {
+    for (const [name, source] of Object.entries(offered || {})) {
+      // A local inspection maps local-folder marketplaces to null.
+      if (isMarketplaceSource(source) && !sources.has(name)) sources.set(name, source);
+    }
+  };
+  let configuredHere = {};
   for (const assignment of normalized.auto_adopt ? assignments : []) {
     if (assignment.profile !== normalized.name) continue;
-    const report = assignment.device_id === deviceId && Array.isArray(installed)
-      ? { installed, marketplaces }
+    const live = assignment.device_id === deviceId && Array.isArray(installed);
+    if (live) configuredHere = marketplaces;
+    // Like a report, the live view first offers only the marketplaces its plugins come from.
+    const report = live
+      ? { installed, marketplaces: reportedMarketplaces(installed.filter((plugin) => isPortable(plugin, agent)), marketplaces) }
       : stateByDevice.get(assignment.device_id);
     for (const plugin of report?.installed || []) {
       if (plugin.enabled && isPortable(plugin, agent)) plugins.add(plugin.selector);
     }
-    for (const [name, source] of Object.entries(report?.marketplaces || {})) {
-      // A local inspection maps local-folder marketplaces to null.
-      if (isMarketplaceSource(source) && !sources.has(name)) sources.set(name, source);
-    }
+    offer(report?.marketplaces);
   }
+  // A marketplace this device only has configured gives way to one a device installs from.
+  offer(configuredHere);
   for (const selector of removed) plugins.delete(selector);
   return profileWithPlugins(normalized, [...plugins], Object.fromEntries(sources));
 }
