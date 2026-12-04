@@ -633,11 +633,9 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
   }
   const backups = [];
   try {
-    for (const destination of unmanaged.values()) {
-      backups.push({
-        destination,
-        backup: await backupPath(destination),
-      });
+    for (const [canonical, destination] of unmanaged) {
+      const backup = await backupPath(destination);
+      backups.push({ destination, backup, physical: path.join(path.dirname(canonical), path.basename(backup)) });
     }
   } catch (error) {
     await restoreInstructionBackups(backups, error);
@@ -647,21 +645,35 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
 
 async function restoreInstructionBackups(backups, error, { onlyMissing = false } = {}) {
   const rollbackErrors = [];
-  for (const { destination, backup } of [...backups].reverse()) {
+  const retained = [];
+  // A moved or replaced directory alias can hide the backup's spelling; its physical directory still holds it.
+  // This only chooses a path to report, so a failed lookup must not stop the rollback.
+  const reachable = async ({ backup, physical }) => (
+    !physical || await pathInfo(backup).catch(() => null) ? backup : physical
+  );
+  for (const entry of [...backups].reverse()) {
+    const { destination, backup } = entry;
     try {
-      if (onlyMissing && await pathInfo(destination)) continue;
+      // The profile link created here stays configured, and a retry finds nothing to back up.
+      if (onlyMissing && await pathInfo(destination)) {
+        retained.unshift(`Preserved previous local path: ${await reachable(entry)}`);
+        continue;
+      }
       await rename(backup, destination);
     } catch (rollbackError) {
       rollbackErrors.push(new Error(
-        `Could not restore ${destination}; backup retained at ${backup}: ${rollbackError.message}`,
+        `Could not restore ${destination}; backup retained at ${await reachable(entry)}: ${rollbackError.message}`,
         { cause: rollbackError },
       ));
     }
   }
+  const message = [error.message, ...retained].join('\n');
   if (rollbackErrors.length) {
     throw new AggregateError([error, ...rollbackErrors],
-      `${error.message}\nInstruction backup rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`);
+      `${message}\nInstruction backup rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`,
+      retained.length ? { cause: error } : undefined);
   }
+  if (retained.length) throw new Error(message, { cause: error });
   throw error;
 }
 

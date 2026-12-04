@@ -1374,7 +1374,7 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
       targetPaths: targetPaths.length ? targetPaths : [sourcePath],
       separate: flags['--separate'],
     });
-    await syncInstructionChanges(config);
+    await syncReportingBackups(config, result.backups);
     console.log(result.deduplicated
       ? `Matched existing profile: ${result.profile}`
       : `Imported global instructions profile: ${result.profile}`);
@@ -1414,7 +1414,7 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
   if (subcommand === 'link') {
     const targetPath = operand;
     const result = await addGlobalInstructionsPath({ ...local, targetPath });
-    await syncInstructionChanges(config);
+    await syncReportingBackups(config, result.backups);
     printInstructionBackups(result.backups);
     console.log(`Linked ${targetPath} to profile ${result.profile}.`);
     return;
@@ -1468,7 +1468,7 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
       }
     }
     const result = await enableGlobalInstructions({ ...local, targetPath, strategy, profile });
-    await syncInstructionChanges(config);
+    await syncReportingBackups(config, result.backups);
     console.log(`Global AGENTS.md profile enabled: ${result.profile}`);
     console.log(`Local path: ${result.destination}`);
     console.log(`Profile file: ${result.source}`);
@@ -1497,6 +1497,16 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
 
 function printInstructionBackups(backups) {
   for (const { backup } of backups) console.log(`Preserved previous local path: ${backup}`);
+}
+
+// Success output reports backups after the sync; a failed sync must not hide them.
+async function syncReportingBackups(config, backups) {
+  try {
+    await syncInstructionChanges(config);
+  } catch (error) {
+    printInstructionBackups(backups);
+    throw error;
+  }
 }
 
 function printInstructionSyncMessages(result, prefix = '') {
