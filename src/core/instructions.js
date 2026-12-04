@@ -708,10 +708,15 @@ async function selectProfile({
   const requested = targetPaths?.length ? targetPaths : configured;
   const resolved = [...new Set((requested.length ? requested : [DEFAULT_GLOBAL_INSTRUCTIONS_PATH]).map(resolvedDestination))];
   const omitted = configured.filter((targetPath) => !resolved.includes(resolvedDestination(targetPath)));
+  // A directory that cannot be listed cannot prove an alias, so its paths stay distinct as before.
+  const unlessUnlistable = (fallback) => (error) => {
+    if (error.code === 'EACCES' || error.code === 'EPERM') return fallback;
+    throw error;
+  };
   // Replacing a configured file with another casing of its name keeps the saved name, which decides its projection.
   const configuredSpelling = async (destination) => {
     if (!omitted.length || configured.some((targetPath) => resolvedDestination(targetPath) === destination)) return destination;
-    const matching = await instructionPathsAt(omitted, destination);
+    const matching = await instructionPathsAt(omitted, destination).catch(unlessUnlistable([]));
     return matching.find((match) => path.basename(match) !== path.basename(destination)) ?? destination;
   };
   const paths = [...new Set(await Promise.all(resolved.map(configuredSpelling)))];
@@ -724,7 +729,8 @@ async function selectProfile({
   }
   const removed = [];
   for (const targetPath of omitted) {
-    if (await reachesInstructionEntry(destinations, await canonicalDestination(targetPath))) continue;
+    const canonical = await canonicalDestination(targetPath);
+    if (await reachesInstructionEntry(destinations, canonical).catch(unlessUnlistable(false))) continue;
     const destination = resolvedDestination(targetPath);
     const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
     if (!owned) continue;
