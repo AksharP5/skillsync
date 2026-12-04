@@ -23,6 +23,13 @@ async function commitFixture(repo) {
   await git(['branch', '-M', 'main'], repo);
 }
 
+async function gitHeads(home, vault) {
+  return [
+    (await git(['rev-parse', 'HEAD'], vault)).stdout,
+    (await git(['rev-parse', 'main'], path.join(home, 'vault.git'))).stdout,
+  ];
+}
+
 async function fixture(t) {
   const home = await tempDir(t, 'skillsync-import-test-');
   const vault = path.join(home, 'vault');
@@ -378,12 +385,14 @@ test('remote add assigns every reusable skill and keeps earlier additions assign
     GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
     GIT_CONFIG_VALUE_0: 'https://github.com/example/mixed.git',
   };
+  const heads = await gitHeads(home, vault);
 
   await assert.rejects(
     () => cli(['add', 'example/mixed', '--target', 'codex', '--conflict', 'rename'], env),
     /--conflict rename requires --as <new-name> for differs/,
   );
   assert.deepEqual((await loadDevice(vault, 'test-device')).installed, { alpha: ['codex'] });
+  assert.deepEqual(await gitHeads(home, vault), heads);
 
   const { stdout } = await cli(['add', 'example/mixed', '--target', 'codex'], env);
   assert.match(stdout, /- alpha: already identical in vault\n- differs: skipped because vault version differs\n- same: already identical in vault\n- zeta: added to vault\n/);
@@ -425,11 +434,7 @@ test('remote add stops at the first failed assignment write before copying later
   await makeSkill(source, 'alpha', '# Alpha');
   await makeSkill(source, 'beta', '# Beta');
   await commitFixture(source);
-  const heads = async () => [
-    (await git(['rev-parse', 'HEAD'], vault)).stdout,
-    (await git(['rev-parse', 'main'], path.join(home, 'vault.git'))).stdout,
-  ];
-  const before = { heads: await heads(), installed: (await loadDevice(vault, 'test-device')).installed };
+  const before = { heads: await gitHeads(home, vault), installed: (await loadDevice(vault, 'test-device')).installed };
   const devices = path.join(vault, 'devices');
   await chmod(devices, 0o555);
   try {
@@ -448,5 +453,5 @@ test('remote add stops at the first failed assignment write before copying later
 
   assert.deepEqual(await readdir(path.join(vault, 'skills')), ['alpha']);
   assert.deepEqual((await loadDevice(vault, 'test-device')).installed, before.installed);
-  assert.deepEqual(await heads(), before.heads);
+  assert.deepEqual(await gitHeads(home, vault), before.heads);
 });
