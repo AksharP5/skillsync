@@ -126,12 +126,10 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
     });
   }
   if (!recovery.previous_head) return [...pending.values()];
-  const { stdout: upstream } = await git(['rev-parse', '@{u}'], vaultPath);
-  // Local commits are not evidence of remote deletion. Compare upstream to the shared base.
-  const { stdout: base } = await git(['merge-base', recovery.previous_head, upstream.trim()], vaultPath);
+  // Local commits are not evidence of remote deletion. A...B compares upstream to the shared base.
   const { stdout: deleted } = await git([
     'diff', '--no-renames', '--diff-filter=D', '--name-only', '-z',
-    base.trim(), upstream.trim(), '--', 'skills/',
+    `${recovery.previous_head}...@{u}`, '--', 'skills/',
   ], vaultPath);
   if (!(await pathInfo(path.join(vaultPath, 'skills')))?.isDirectory()) return [...pending.values()];
   const candidates = new Map(recovery.candidates.map((entry) => [entry.name, entry]));
@@ -376,7 +374,8 @@ async function sync({
     await checkVault(vaultPath);
     const commitMessage = `sync: update skills from ${deviceId || 'device'}`;
     committed = await commitAllIfChanged(vaultPath, commitMessage);
-    if (committed || await hasLocalCommitsToPush(vaultPath)) {
+    const unpushed = committed || await hasLocalCommitsToPush(vaultPath);
+    if (unpushed) {
       const pushResult = await pushWithPullRebaseRetry(vaultPath, {
         beforePullRebase: beforePull,
         resolveConflicts,
@@ -391,7 +390,7 @@ async function sync({
       pushed = pushResult.pushed;
       rebasedBeforePush = pushResult.rebased;
     }
-    if (sweptPath && !await hasLocalCommitsToPush(vaultPath)) await rm(sweptPath, { force: true });
+    if (sweptPath && !(unpushed && await hasLocalCommitsToPush(vaultPath))) await rm(sweptPath, { force: true });
   }
   return {
     committed,

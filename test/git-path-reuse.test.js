@@ -26,7 +26,7 @@ test('sync reuses private paths while reading fresh state and resolving Git meta
   let resolutions = 0;
   const original = childProcess.spawn;
   const mock = t.mock.method(childProcess, 'spawn', (command, args, options) => {
-    if (command === 'git' && args.join(' ') === 'rev-parse --git-path skillsync/local/devices/local.json') resolutions++;
+    if (command === 'git' && args.join(' ') === 'rev-parse --git-path skillsync') resolutions++;
     return original(command, args, options);
   });
   syncBuiltinESMExports();
