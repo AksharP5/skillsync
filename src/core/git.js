@@ -134,6 +134,18 @@ export async function ignoredGitPaths(repoPath) {
   return stdout.split('\0').filter(Boolean);
 }
 
+// Each skill hashes against only its own ignored files, so the cost stays linear in vault size.
+export async function ignoredSkillPaths(repoPath) {
+  const bySkill = new Map();
+  for (const file of await ignoredGitPaths(repoPath)) {
+    const name = /^skills\/([^/]+)\//.exec(file)?.[1];
+    if (!name) continue;
+    if (bySkill.has(name)) bySkill.get(name).push(file);
+    else bySkill.set(name, [file]);
+  }
+  return bySkill;
+}
+
 export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, { legacy = false } = {}) {
   const directory = path.resolve(repoPath, relativePath);
   const ignored = ignoredPaths ?? await ignoredGitPaths(repoPath);
