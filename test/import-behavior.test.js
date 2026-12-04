@@ -6,7 +6,7 @@ import path from 'node:path';
 import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { seedReadmeVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
-import { writeNamedSkill } from '../test-support/skill.js';
+import { writeNamedSkill, writeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
@@ -18,6 +18,8 @@ function makeSkill(root, name, body) {
 
 async function commitFixture(repo) {
   await git(['init', repo]);
+  // Git on macOS would otherwise commit decomposed file names in composed form.
+  await git(['config', 'core.precomposeunicode', 'false'], repo);
   await git(['add', '.'], repo);
   await git(['commit', '-m', 'fixture'], repo);
   await git(['branch', '-M', 'main'], repo);
@@ -317,6 +319,31 @@ test('remote --name overrides the selected skill name and rejects multiple skill
   assert.deepEqual(await readdir(path.join(vault, 'skills')), ['renamed']);
   assert.equal(await readFile(path.join(vault, 'skills', 'renamed', 'SKILL.md'), 'utf8'),
     '---\nname: second\n---\n# Second\n');
+});
+
+test('a decomposed folder name in a Git source is listed but not added, and the other skills still are', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const source = path.join(home, 'remote');
+  const hangul = '한글'.normalize('NFD');
+  await writeSkill(path.join(source, hangul), '# Hangul\n');
+  await makeSkill(source, 'good', '# Good');
+  await commitFixture(source);
+  const { stdout: tree } = await git(['ls-tree', '-r', '-z', '--name-only', 'HEAD'], source);
+  assert.ok(tree.split('\0').includes(`${hangul}/SKILL.md`), 'the commit must keep the decomposed spelling');
+  const env = {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'https://github.com/example/mixed.git',
+  };
+
+  const { stdout: listed } = await cli(['add', 'example/mixed', '--list'], env);
+  assert.ok(listed.includes(`- ${hangul} (${hangul})`), listed);
+  await assert.rejects(cli(['add', 'example/mixed', '--skill', 'good', '--name', hangul, '--no-install'], env),
+    /--name .* is in decomposed Unicode/);
+  const { stdout } = await cli(['add', 'example/mixed', '--no-install'], env);
+
+  assert.ok(stdout.includes(`- ${hangul}: skipped because its name is in decomposed Unicode`), stdout);
+  assert.deepEqual(await readdir(path.join(vault, 'skills')), ['good']);
 });
 
 test('remote --name overrides a single root skill name', async (t) => {

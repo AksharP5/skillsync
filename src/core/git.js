@@ -134,6 +134,18 @@ export async function ignoredGitPaths(repoPath) {
   return stdout.split('\0').filter(Boolean);
 }
 
+// Each skill hashes against only its own ignored files, so the cost stays linear in vault size.
+export async function ignoredSkillPaths(repoPath) {
+  const bySkill = new Map();
+  for (const file of await ignoredGitPaths(repoPath)) {
+    const name = /^skills\/([^/]+)\//.exec(file)?.[1];
+    if (!name) continue;
+    if (bySkill.has(name)) bySkill.get(name).push(file);
+    else bySkill.set(name, [file]);
+  }
+  return bySkill;
+}
+
 export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, { legacy = false } = {}) {
   const directory = path.resolve(repoPath, relativePath);
   const ignored = ignoredPaths ?? await ignoredGitPaths(repoPath);
@@ -145,19 +157,23 @@ export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, 
   });
 }
 
+// skillsync/ is not one of Git's shared paths, so linked worktrees each get their own.
+async function privateGitRoot(repoPath) {
+  const cache = privatePathCache.getStore();
+  const key = path.resolve(repoPath);
+  if (cache?.has(key)) return cache.get(key);
+  const { stdout } = await git(['rev-parse', '--git-path', 'skillsync'], repoPath);
+  const root = path.resolve(repoPath, stdout.replace(/\n$/, ''));
+  cache?.set(key, root);
+  return root;
+}
+
 export async function gitPrivatePath(repoPath, ...segments) {
   if (!await isGitRepo(repoPath)) return null;
-  const relativePath = path.posix.join(
-    'skillsync',
+  return path.join(
+    await privateGitRoot(repoPath),
     ...segments.map((segment) => assertSafePathSegment(segment, 'Private Git path segment')),
   );
-  const cache = privatePathCache.getStore();
-  const key = JSON.stringify([path.resolve(repoPath), relativePath]);
-  if (cache?.has(key)) return cache.get(key);
-  const { stdout } = await git(['rev-parse', '--git-path', relativePath], repoPath);
-  const resolved = path.resolve(repoPath, stdout.replace(/\n$/, ''));
-  cache?.set(key, resolved);
-  return resolved;
 }
 
 async function vaultReferencesRoot(vaultPath) {
