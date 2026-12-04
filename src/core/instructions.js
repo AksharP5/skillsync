@@ -31,7 +31,7 @@ import {
   writeAtomic,
   writePrivateJson,
 } from './fs.js';
-import { commandExists, git, gitPrivatePath, withVaultReferences } from './git.js';
+import { commandExists, git, gitPrivatePath, withGitPrivatePathCache, withVaultReferences } from './git.js';
 import { withDirectoryLease } from './lease.js';
 
 // Keep profile creation, assignment, projection and pruning serialized in this vault.
@@ -45,16 +45,22 @@ function instructionMutation(operation) {
   return (options) => withInstructionMutation(options.vaultPath, () => operation(options));
 }
 
+// Commands run outside sync's cache and resolve the same private Git paths many times.
+// The cache starts once the lease is held and ends with the call, so no cached path outlives a CLI prompt.
+function instructionCommand(operation) {
+  return instructionMutation((options) => withGitPrivatePathCache(() => operation(options)));
+}
+
 export const reconcileGlobalInstructionProviders = instructionMutation(reconcileProviders);
-export const assignGlobalInstructionsProfile = instructionMutation(assignProfile);
-export const selectGlobalInstructionsProfile = instructionMutation(selectProfile);
-export const importGlobalInstructionsProfile = instructionMutation(importProfile);
-export const forkGlobalInstructionsProfile = instructionMutation(forkProfile);
-export const addGlobalInstructionsPath = instructionMutation(addPath);
-export const removeGlobalInstructionsPath = instructionMutation(unlinkPath);
+export const assignGlobalInstructionsProfile = instructionCommand(assignProfile);
+export const selectGlobalInstructionsProfile = instructionCommand(selectProfile);
+export const importGlobalInstructionsProfile = instructionCommand(importProfile);
+export const forkGlobalInstructionsProfile = instructionCommand(forkProfile);
+export const addGlobalInstructionsPath = instructionCommand(addPath);
+export const removeGlobalInstructionsPath = instructionCommand(unlinkPath);
 export const applyGlobalInstructions = instructionMutation(applyInstructions);
-export const disableGlobalInstructions = instructionMutation(disableInstructions);
-export const enableGlobalInstructions = instructionMutation(enableInstructions);
+export const disableGlobalInstructions = instructionCommand(disableInstructions);
+export const enableGlobalInstructions = instructionCommand(enableInstructions);
 export const restoreReferencedSweptInstructionProfiles = instructionMutation(restoreSweptProfiles);
 
 export function sweepUnusedGlobalInstructionProfiles(vaultPath) {
@@ -881,7 +887,6 @@ async function unlinkPath({
   vaultPath,
   deviceId = defaultDeviceId(),
   targetPath,
-  includeDetachStatus = false,
 }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const agents = device.instructions.agents;
@@ -920,8 +925,7 @@ async function unlinkPath({
     targetPaths: paths,
     appliedProfile: applied,
   });
-  if (includeDetachStatus) return { destination, paths, detached };
-  return { destination, paths };
+  return { destination, paths, detached };
 }
 
 async function applyInstructions({

@@ -1420,7 +1420,7 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
     return;
   }
   if (subcommand === 'unlink') {
-    const result = await removeGlobalInstructionsPath({ ...local, targetPath: operand, includeDetachStatus: true });
+    const result = await removeGlobalInstructionsPath({ ...local, targetPath: operand });
     await syncInstructionChanges(config);
     console.log(result.detached
       ? `Unlinked ${result.destination}; a standalone local copy remains.`
