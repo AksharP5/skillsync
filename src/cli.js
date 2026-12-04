@@ -1576,13 +1576,10 @@ async function renamedSkillName({ explicit, currentName }) {
   return input({ message: `New vault name for ${currentName}:`, default: `${currentName}-local` });
 }
 
-// A temporary clone can never sit inside a target, so remote adds skip replacing the source folder.
-async function addSkillWithConflictResolution({ config, sourcePath, name, flags, targets = [], localSource = true }) {
+async function addSkillWithConflictResolution({ config, sourcePath, name, flags, targets = [] }) {
   const comparison = await compareSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
   async function installResult(skillName, status, replacementStatus, registered = false) {
-    const managed = await installManagedSkill({
-      config, skillName, targets, sourcePath: localSource ? sourcePath : undefined, registered,
-    });
+    const managed = await installManagedSkill({ config, skillName, targets, sourcePath, registered });
     return {
       name: skillName,
       status: managed.replacedTarget ? replacementStatus : status,
@@ -1707,7 +1704,6 @@ async function addRemoteSkills(source, flags) {
         name: name || skill.name,
         flags,
         targets,
-        localSource: false,
       });
       results.push(result);
     }
