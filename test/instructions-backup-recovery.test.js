@@ -198,6 +198,8 @@ test('an unreadable backup directory still restores the other files and reports 
       await mkdir(path.dirname(destination));
       await writeFile(destination, `# ${path.basename(path.dirname(destination))}\n`);
     }
+    // The lookup can't confirm the unreadable backup, so the stored physical path is reported (/private/var on macOS).
+    const physicalBackupDir = await realpath(path.dirname(destinations[1]));
     const backupFailure = Object.assign(new Error('Backup filesystem unavailable'), { code: 'EIO' });
     await scopedMock(t, 'rename', async (originalRename, source, destination) => {
       if (source === destinations[2]) {
@@ -215,7 +217,7 @@ test('an unreadable backup directory still restores the other files and reports 
       }), (error) => {
         assert.ok(error instanceof AggregateError);
         assert.equal(error.errors[0], backupFailure);
-        assert.match(error.message, new RegExp(`Could not restore ${destinations[1]}; backup retained at ${path.dirname(destinations[1])}/AGENTS\\.md\\.skillsync-backup-`));
+        assert.match(error.message, new RegExp(`Could not restore ${destinations[1]}; backup retained at ${physicalBackupDir}/AGENTS\\.md\\.skillsync-backup-`));
         return true;
       });
     });
