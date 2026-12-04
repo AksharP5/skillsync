@@ -365,7 +365,7 @@ skillsync import hermes
 
 Imports skip existing managed projections at configured target paths, so rerunning an import only processes standalone skills.
 
-Agent imports, and `add` with `--target` naming the configured target, recognize existing skills at configured targets through directory aliases and convert them to managed projections.
+Manual `add` and agent imports recognize existing skills at configured targets through directory aliases and convert them to managed projections.
 
 An unreadable source directory stops discovery before any skills are imported. Repair the reported permission or I/O error and retry. A missing agent skills directory still reports that no skills were found.
 
@@ -377,7 +377,7 @@ Repeating `add` for unchanged content with the same targets preserves its regist
 
 Managed links and copies are detected by their vault name, even when `SKILL.md` retains the source name. Unmanaged folders still use `SKILL.md` frontmatter when present.
 
-Some skills in agent folders belong to the agent itself. SkillSync still detects them, so a vault copy of one stays protected from unassigned-skill cleanup, but it never offers to import, adopt, replace or remove them. `skillsync scan` labels vendor skills as not offered, and imports skip them, as soon as they appear. Views built from the saved inventory, such as the TUI's local skill list, stop offering them after the next sync records them. Vendor skills are those below one of these folders:
+Some skills in agent folders belong to the agent itself. SkillSync still detects them, so a vault copy of one stays protected from unassigned-skill cleanup, but it never offers to import, adopt, replace or remove them. Vendor skills stop being offered after the next sync or scan, which records them. `skillsync scan` labels them as not offered. Vendor skills are those below one of these folders:
 
 - A plugin bundle: a folder without its own `SKILL.md` that contains a `.claude-plugin` or `.codex-plugin` directory. A folder with `SKILL.md` is always an ordinary skill, and the scan path itself is never treated as a bundle.
 - A Claude Code account-sync bucket: a folder named `<uuid>_<uuid>` inside a folder named `synced`, holding a `manifest.json` file.
@@ -618,7 +618,7 @@ Projection apply holds its local lock through instruction and plugin reconciliat
 
 Removing a target or changing its path or mode holds the same lease from old-projection cleanup through target-state publication. This includes cleanup that leaves a shared target folder unchanged. If saving target state fails, managed projections are restored before a competing apply can proceed.
 
-New projection backup IDs advance beyond existing valid timestamp IDs, preserving creation order if the clock moves backward or repeats a millisecond. Their timestamp-and-UUID format is unchanged. Older ambiguous history retains its recorded ordering; its true creation sequence cannot be reconstructed retroactively. `skillsync rollback` restores the newest applied backup in that order, and running it again steps back to the one before. To recover an older backup by hand, each one is kept under Git's private `skillsync/transactions/backups/<device>/<backup-id>/` directory.
+New projection backup IDs advance beyond existing valid timestamp IDs, preserving creation order if the clock moves backward or repeats a millisecond. Their timestamp-and-UUID format is unchanged. Older ambiguous history retains its recorded ordering; its true creation sequence cannot be reconstructed retroactively. `skillsync rollback` restores the newest applied backup in that order, and running it again steps back to the one before. To recover an older backup by hand, the retained backups are kept under Git's private `skillsync/transactions/backups/<device>/<backup-id>/` directory.
 
 Restore the most recent successful local projection apply in an emergency:
 
