@@ -285,6 +285,21 @@ test("an unused local marketplace never decides where another device's plugin co
   assert.deepEqual(updateTargets, { marketplaces: ['mk'], plugins: ['foo@mk'] });
 });
 
+test('a marketplace in a damaged report never outranks one this device can install from', async (t) => {
+  const vaultPath = await tempDir(t);
+  const claudeConfigDir = await tempDir(t);
+  await seedSharedPluginProfile(vaultPath, ['alpha', 'beta'], { plugins: ['foo@mk'], autoAdopt: true, agent: 'claude' });
+  const file = pluginStatePath(vaultPath, 'beta', 'claude');
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ device_id: 'beta', profile: 'shared', installed: {}, marketplaces: { mk: 'unrelated/mk' } }));
+  const alpha = fakeClaude({ plugins: [], marketplaces: [{ name: 'mk', source: 'github', repo: 'org/mk' }] });
+
+  const state = await syncPlugins({ vaultPath, deviceId: 'alpha', agent: 'claude', ...alpha, claudeConfigDir });
+
+  assert.deepEqual(changes(alpha.calls), ['plugin install foo@mk --scope user --json']);
+  assert.deepEqual(state.errors, ['Ignored invalid installed in the Claude Code plugin report for beta']);
+});
+
 test('a first install publishes the marketplace source it used and updates that marketplace', async (t) => {
   const vaultPath = await tempDir(t);
   const claudeConfigDir = await tempDir(t);
