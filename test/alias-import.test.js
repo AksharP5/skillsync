@@ -98,10 +98,9 @@ test('agent import skips skills inside plugin bundles', async (t) => {
   assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills), ['demo']);
 });
 
-test('local skill lists, installed skills and scans do not offer plugin skills as local copies', async (t) => {
+test('local skill lists and scans do not offer plugin skills as local copies', async (t) => {
   const { root, targetPath, vaultPath, options, cli } = await fixture(t, { alias: false });
   await makePluginBundle(targetPath);
-  await writeSkill(path.join(targetPath, 'demo'), '# Demo\n');
   await writeSkill(path.join(root, 'source', 'gh-fix-ci'), '---\nname: gh-fix-ci\n---\n');
   await addSkillToVault({ vaultPath, sourcePath: path.join(root, 'source', 'gh-fix-ci'), name: 'gh-fix-ci' });
   await scanTargets(options);
@@ -110,9 +109,22 @@ test('local skill lists, installed skills and scans do not offer plugin skills a
 
   assert.match(stdout, /^○ gh-fix-ci$/m);
   assert.match((await cli(['scan'])).stdout, /^- gh-fix-ci \[codex, plugin, not offered\]$/m);
-  const installed = (await cli(['installed'])).stdout;
-  assert.match(installed, /^- demo {2}\[local: codex \| local only\]$/m);
-  assert.doesNotMatch(installed, /gh-fix-ci/);
+});
+
+test('installed leaves out plugin skills recorded by sync and keeps standalone rows unchanged', async (t) => {
+  const { targetPath, cli } = await fixture(t, { alias: false });
+  await makePluginBundle(targetPath);
+  await writeSkill(path.join(targetPath, 'demo'), '# Demo\n');
+  await writeSkill(path.join(targetPath, 'group', 'beta'), '---\nname: beta\n---\n');
+
+  await cli(['sync']);
+
+  assert.equal((await cli(['installed'])).stdout, [
+    'Local skills on local (applied generation 0):',
+    '- beta  [local: codex | local only]',
+    '- demo  [local: codex | local only]',
+    '',
+  ].join('\n'));
 });
 
 for (const missing of ['leaf', 'root']) {
