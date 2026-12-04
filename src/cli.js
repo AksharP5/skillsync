@@ -20,26 +20,26 @@ import {
   managedProjections,
   migrateLegacyLocalPathState,
   planLinks,
-  removeTargetAndPrune,
+  removeTarget,
   rollbackLinks,
   setDeviceAutoImport,
   setGlobalInstructionsProfile,
   setSkillTargets,
   setTargetAutoImport,
-  uninstallSkillAndPrune,
+  unassignSkills,
+  uninstallSkill,
   uninstallSkills,
   validateRequestedTargets,
   withoutLocalVendorSkills,
 } from './core/device.js';
 import { checkVault, checkVaultForPush } from './core/check.js';
-import { assignedTargets, isGlobalInstallTarget } from './core/device-assignments.js';
+import { assignedTargets, isGlobalInstallTarget, skillAssignmentTargets } from './core/device-assignments.js';
 import {
   assignedSkillNames,
   matrixAssignmentChanges,
   renderSkillSelectionChanges,
   renderSkillDeviceMatrix,
   setDraftSkillAssignmentTargets,
-  skillAssignmentTargets,
   skillDeviceMarker,
   skillDeviceState,
   skillSelectionChanges,
@@ -1838,10 +1838,10 @@ async function uninstall({ args: [skillName], flags }) {
   // Removing a target the device doesn't have is a typo, not a no-op.
   const unknown = targets?.find((name) => !isGlobalInstallTarget(name) && !Object.hasOwn(device.targets, name));
   if (unknown) throw new Error(`Unknown target on ${deviceId}: ${unknown}`);
-  const { removed } = await uninstallSkillAndPrune({
+  const { removed } = await unassignSkills({
     vaultPath: config.repoPath,
     deviceId,
-    skillName,
+    skillNames: [skillName],
     targets,
   });
   if (!removed) {
@@ -1941,7 +1941,7 @@ async function target({ subcommand, args: [name, value], flags }) {
     });
     message = `Added target ${name}: ${value} (auto-adopt ${autoImport ? 'on' : 'off'})`;
   } else if (subcommand === 'remove') {
-    await removeTargetAndPrune(targetOptions);
+    await removeTarget(targetOptions);
     message = `Removed target ${name}`;
   } else {
     await setTargetAutoImport({ ...targetOptions, enabled: value === 'on' });
@@ -2476,10 +2476,10 @@ async function uninstallLocalSkill({ config, device, skill }) {
     await access(path.dirname(target.absolutePath), constants.W_OK | constants.X_OK);
     await requireRemovableDirectory(target.absolutePath);
   }
-  const { removed } = await uninstallSkillAndPrune({
+  const { removed } = await unassignSkills({
     vaultPath: config.repoPath,
     deviceId: config.deviceId,
-    skillName: skill.name,
+    skillNames: [skill.name],
   });
   for (const target of approved) await removePath(target.absolutePath);
   printSkippedLocalPaths(skipped);
@@ -2894,7 +2894,7 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
   if (targets === null) return;
   const assignment = { vaultPath: config.repoPath, deviceId, skillName };
   if (targets.length) await setSkillTargets({ ...assignment, targets });
-  else await uninstallSkillAndPrune(assignment);
+  else await uninstallSkill(assignment);
   const syncResult = await publishLocalChanges(config);
   console.log(`\nUpdated ${skillName} on ${device.display_name}.${deviceId === config.deviceId ? '' : ' It will apply on the next sync.'}${syncResult.prunedSkills?.length ? ` Deleted from vault: ${syncResult.prunedSkills.join(', ')}.` : ''}\n`);
 }

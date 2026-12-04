@@ -66,7 +66,7 @@ export function pluginProfilePath(vaultPath, profile, agent = 'codex') {
   return pluginFile(vaultPath, agent, 'profiles', profile, 'Plugin profile');
 }
 
-export function pluginAssignmentPath(vaultPath, deviceId, agent = 'codex') {
+function pluginAssignmentPath(vaultPath, deviceId, agent = 'codex') {
   return pluginFile(vaultPath, agent, 'assignments', deviceId, 'Device ID');
 }
 
@@ -75,7 +75,7 @@ export function pluginStatePath(vaultPath, deviceId, agent = 'codex') {
 }
 
 // 0.14.0 rewrites profiles without unknown fields, so removals live beside them.
-export function removedPluginsPath(vaultPath, profile, agent = 'codex') {
+function removedPluginsPath(vaultPath, profile, agent = 'codex') {
   return pluginFile(vaultPath, agent, 'removed', profile, 'Plugin profile');
 }
 
@@ -274,14 +274,13 @@ function normalizeInstalledPlugin(plugin, label) {
     selector,
     name: selector.slice(0, separator),
     marketplace: selector.slice(separator + 1),
-    version: typeof plugin.version === 'string' ? plugin.version : null,
     enabled: plugin.enabled !== false,
     auth_policy: plugin.authPolicy || plugin.auth_policy || plugin.authentication_policy || null,
   };
 }
 
-export function normalizePluginList(payload, agent = 'codex') {
-  const { label } = pluginProvider(agent);
+export function normalizePluginList(payload) {
+  const { label } = PROVIDERS.codex;
   if (!Array.isArray(payload?.installed)) {
     throw new Error(`Invalid ${label} plugin inventory`);
   }
@@ -333,7 +332,7 @@ export function normalizeClaudePluginList(plugins, marketplaces, checkouts = {})
     if (typeof plugin.id !== 'string') throw new Error('Invalid installed Claude Code plugin');
     let normalized;
     try {
-      normalized = normalizeInstalledPlugin({ pluginId: plugin.id, version: plugin.version, enabled: plugin.enabled }, 'Claude Code');
+      normalized = normalizeInstalledPlugin({ pluginId: plugin.id, enabled: plugin.enabled }, 'Claude Code');
     } catch {
       warnings.push(`Skipped Claude Code plugin with an unsupported name: ${plugin.id}`);
       continue;

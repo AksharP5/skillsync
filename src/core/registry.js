@@ -1,5 +1,5 @@
 import { constants } from 'node:fs';
-import { access, chmod, cp, lstat, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, lstat, mkdtemp, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -134,13 +134,9 @@ export async function setVaultPolicy({ vaultPath, name, enabled }) {
   });
 }
 
-export async function validateSkillFolder(sourcePath) {
-  await checkSkillFolder(sourcePath);
-}
-
 export async function compareSkillToVault({ vaultPath, sourcePath, name }) {
   await ensureVault(vaultPath);
-  await validateSkillFolder(sourcePath);
+  await checkSkillFolder(sourcePath);
   const skillName = assertSafePathSegment(
     name || await readSkillName(sourcePath),
     'Skill name',
@@ -157,7 +153,7 @@ export async function compareSkillToVault({ vaultPath, sourcePath, name }) {
   if (!await exists(destination)) {
     return { name: skillName, path: destination, status: 'new', sourceHash };
   }
-  await validateSkillFolder(destination);
+  await checkSkillFolder(destination);
   const vaultHash = await hashDirectory(destination, { includeExecutableBits: true });
   return {
     name: skillName,
@@ -247,7 +243,7 @@ async function publishSkillChange({
     if (separateFilesystem) await writeFile(path.join(staging, '.gitignore'), '*\n');
     if (sourcePath) {
       await copyDir(sourcePath, replacement);
-      await validateSkillFolder(replacement);
+      await checkSkillFolder(replacement);
       // Moving a directory between parents requires write access to its root on POSIX.
       replacementMode = await makeDirectoryWritable(replacement);
     }
@@ -321,7 +317,7 @@ async function updateSkillEntry(vaultPath, skillName) {
 export async function registryEntryForSkill(vaultPath, skillName, ignoredPaths, previous) {
   assertSafePathSegment(skillName, 'Skill name');
   const relativePath = path.posix.join('skills', skillName);
-  await validateSkillFolder(path.join(vaultPath, relativePath));
+  await checkSkillFolder(path.join(vaultPath, relativePath));
   // Retain matching legacy hashes so older devices don't rewrite unchanged registry entries.
   if (previous?.path === relativePath && previous.updated_at && typeof previous.hash === 'string'
     && previous.hash.startsWith('sha256:')) {
@@ -509,16 +505,4 @@ async function skillAssignmentRemovals(vaultPath, devices, names) {
     updates.push({ filePath, value: desired, write: writeJson });
   }
   return { updates, publishesInventory };
-}
-
-export async function listSkillFolders(vaultPath) {
-  await ensureVault(vaultPath);
-  const skillsDir = path.join(vaultPath, 'skills');
-  const entries = await readdir(skillsDir, { withFileTypes: true });
-  return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
-}
-
-export async function resetVault(vaultPath) {
-  await rm(vaultPath, { recursive: true, force: true });
-  await ensureVault(vaultPath);
 }
