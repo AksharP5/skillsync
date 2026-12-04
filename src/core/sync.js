@@ -24,6 +24,7 @@ import {
   readInventoryRevision,
   recoverPendingMatrixAssignments,
   pushWithPullRebaseRetry,
+  statusPorcelain,
   withGitPrivatePathCache,
   withVaultReferences,
 } from './git.js';
@@ -373,9 +374,14 @@ async function sync({
   let pushed = false;
   let rebasedBeforePush = false;
   if (pushChanges && await isGitRepo(vaultPath)) {
-    await checkVault(vaultPath);
     const commitMessage = `sync: update skills from ${deviceId || 'device'}`;
-    committed = await commitAllIfChanged(vaultPath, commitMessage);
+    // Reconciliation checked the vault before its last write, the device report. A clean
+    // checkout already matches that check, so only new changes need another pass.
+    const commitChanges = async () => {
+      if (await statusPorcelain(vaultPath)) await checkVault(vaultPath);
+      return commitAllIfChanged(vaultPath, commitMessage);
+    };
+    committed = await commitChanges();
     if (committed || await hasLocalCommitsToPush(vaultPath)) {
       const pushResult = await pushWithPullRebaseRetry(vaultPath, {
         beforePullRebase: beforePull,
@@ -384,7 +390,7 @@ async function sync({
           await afterPull();
           await restoreSweptItems();
           await reconcileLocalState();
-          committed = await commitAllIfChanged(vaultPath, commitMessage) || committed;
+          committed = await commitChanges() || committed;
         },
         beforePush: () => checkVaultForPush(vaultPath),
       });
