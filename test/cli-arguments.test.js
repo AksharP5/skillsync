@@ -365,9 +365,10 @@ async function runMenu({ home, run }, choices, inputs = [], confirmations = []) 
   const preload = await writePromptPreload(home, `const choices = ${JSON.stringify(choices)};
 const inputs = ${JSON.stringify(inputs)};
 const confirmations = ${JSON.stringify(confirmations)};
-export async function select({ choices: offered }) {
+export async function select({ message, choices: offered }) {
   const next = choices.shift();
   if (!offered.some(({ value }) => value === next)) throw new Error('Unexpected menu choice: ' + next);
+  console.log('selected ' + next + ' from ' + message);
   return next;
 }
 export async function input() { return inputs.shift(); }
@@ -437,8 +438,9 @@ test('the TUI treats paths, target names and profile names as literal values', a
     [['settings', 'toggle-instructions', 'import'], ['--from', ''], /skillsync: Missing value for --name/],
     [['settings', 'toggle-instructions', 'fork'], ['../outside'], /skillsync: Instruction profile must be one non-empty path segment/],
   ]) {
-    const { stderr } = await runMenu(fixtureState, [...choices, 'quit'], inputs);
+    const { stdout, stderr } = await runMenu(fixtureState, [...choices, 'quit'], inputs);
     assert.match(stderr, error);
+    assert.match(stdout, /^selected quit from SkillSync$/m);
     assert.deepEqual(await snapshot(), before, JSON.stringify(inputs));
   }
 });
