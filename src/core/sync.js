@@ -397,7 +397,10 @@ async function sync({
       pushed = pushResult.pushed;
       rebasedBeforePush = pushResult.rebased;
     }
-    if (sweptPath && !await hasLocalCommitsToPush(vaultPath)) await rm(sweptPath, { force: true });
+    // Without a cleanup journal there is nothing to clear, so skip counting commits again.
+    if (sweptPath && await pathInfo(sweptPath) && !await hasLocalCommitsToPush(vaultPath)) {
+      await rm(sweptPath, { force: true });
+    }
   }
   return {
     committed,
