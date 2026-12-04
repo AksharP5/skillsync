@@ -129,7 +129,7 @@ const onOff = oneOf('on', 'off', 'true', 'false');
 const deviceOptions = { '--device': deviceIdArg, '-d': deviceIdArg };
 const targetOptions = { '--target': targetList, '-t': targetList, '--global': true, '-g': '--global' };
 const yesOptions = { '--yes': true, '-y': '--yes' };
-const conflictOptions = { '--conflict': oneOf('skip', 'use-vault', 'overwrite-vault', 'rename'), '--as': skillNameArg };
+const conflictOptions = { '--conflict': oneOf('skip', 'use-vault', 'overwrite-vault', 'rename'), '--as': newSkillNameArg };
 const instructionsSpec = {
   run: instructionsCommand,
   usage: 'skillsync instructions <status|profiles|import|use|use-device|fork|link|unlink|enable|disable>',
@@ -252,7 +252,7 @@ const commands = {
     options: {
       ...targetOptions,
       ...conflictOptions,
-      '--name': skillNameArg,
+      '--name': newSkillNameArg,
       '--skill': skillList,
       '-s': skillList,
       '--list': true,
@@ -267,7 +267,7 @@ const commands = {
     run: importSkills,
     usage: 'skillsync import <hermes|codex|opencode> [--conflict skip|use-vault|overwrite-vault|rename]',
     operands: [text],
-    options: { ...conflictOptions, '--name': skillNameArg },
+    options: { ...conflictOptions, '--name': newSkillNameArg },
   },
   install: {
     run: install,
@@ -411,6 +411,15 @@ function parseArguments(spec, tokens, name) {
 
 function segment(label) {
   return (value) => assertSafePathSegment(value, label);
+}
+
+// Git on macOS commits a decomposed folder name composed, so a new vault name must already be composed.
+function newSkillNameArg(value, usage, flag) {
+  skillNameArg(value);
+  if (value !== value.normalize('NFC')) {
+    throw new Error(`${flag} ${value} is in decomposed Unicode, which Git can store under a different spelling on other devices. Pass its composed spelling instead.`);
+  }
+  return value;
 }
 
 function pluginSelectorArg(value, usage) {
@@ -726,13 +735,14 @@ async function listSkills() {
     console.log('No skills in vault yet. Add one with: skillsync add <skill-folder>');
     return;
   }
-  const localByName = await localSkillsByName(device, registry, config.repoPath);
+  const localByName = await localSkillsByName(device, registry);
   for (const name of names) {
     const label = localTargetLabel(localByName.get(name));
     console.log(`${label ? '✓' : '○'} ${name}${label}`);
   }
 }
 
+// Only the TUI removal flows read `managed`; pass vaultPath to inspect each detected folder for it.
 async function localSkillsByName(device, registry, vaultPath) {
   const byName = new Map();
   const globalSkills = new Set(device.global_installed);
@@ -761,7 +771,7 @@ async function localSkillsByName(device, registry, vaultPath) {
         targetName,
         path: skill.path,
         inVault,
-        managed: await isManagedSkillPath({ vaultPath, device, targetName, skill }),
+        ...(vaultPath && { managed: await isManagedSkillPath({ vaultPath, device, targetName, skill }) }),
       });
     }
   }
@@ -1001,7 +1011,7 @@ async function installedCommand({ flags }) {
   const deviceId = requestedDeviceId(config, flags);
   const known = await requireKnownDevice(config.repoPath, deviceId);
   const device = deviceId === config.deviceId ? await withoutLocalVendorSkills(config.repoPath, known) : known;
-  const localByName = await localSkillsByName(device, registry, config.repoPath);
+  const localByName = await localSkillsByName(device, registry);
   const isLocalDevice = deviceId === config.deviceId;
   const projectionsBySkill = isLocalDevice
     ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, deviceId }))
@@ -1367,7 +1377,7 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
       targetPaths: targetPaths.length ? targetPaths : [sourcePath],
       separate: flags['--separate'],
     });
-    await syncInstructionChanges(config);
+    await syncReportingBackups(config, result.backups);
     console.log(result.deduplicated
       ? `Matched existing profile: ${result.profile}`
       : `Imported global instructions profile: ${result.profile}`);
@@ -1407,13 +1417,13 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
   if (subcommand === 'link') {
     const targetPath = operand;
     const result = await addGlobalInstructionsPath({ ...local, targetPath });
-    await syncInstructionChanges(config);
+    await syncReportingBackups(config, result.backups);
     printInstructionBackups(result.backups);
     console.log(`Linked ${targetPath} to profile ${result.profile}.`);
     return;
   }
   if (subcommand === 'unlink') {
-    const result = await removeGlobalInstructionsPath({ ...local, targetPath: operand, includeDetachStatus: true });
+    const result = await removeGlobalInstructionsPath({ ...local, targetPath: operand });
     await syncInstructionChanges(config);
     console.log(result.detached
       ? `Unlinked ${result.destination}; a standalone local copy remains.`
@@ -1461,7 +1471,7 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
       }
     }
     const result = await enableGlobalInstructions({ ...local, targetPath, strategy, profile });
-    await syncInstructionChanges(config);
+    await syncReportingBackups(config, result.backups);
     console.log(`Global AGENTS.md profile enabled: ${result.profile}`);
     console.log(`Local path: ${result.destination}`);
     console.log(`Profile file: ${result.source}`);
@@ -1490,6 +1500,16 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
 
 function printInstructionBackups(backups) {
   for (const { backup } of backups) console.log(`Preserved previous local path: ${backup}`);
+}
+
+// Success output reports backups after the sync; a failed sync must not hide them.
+async function syncReportingBackups(config, backups) {
+  try {
+    await syncInstructionChanges(config);
+  } catch (error) {
+    printInstructionBackups(backups);
+    throw error;
+  }
 }
 
 function printInstructionSyncMessages(result, prefix = '') {
@@ -1543,9 +1563,10 @@ async function targetsMatchingSourcePath({ config, skillName, sourcePath, prefer
   return matching;
 }
 
-async function installManagedSkill({ config, skillName, targets, sourcePath }) {
+// `registered` skips the rehash for a skill addSkillToVault just registered.
+async function installManagedSkill({ config, skillName, targets, sourcePath, registered = false }) {
   if (!targets.length) return { replaceUnmanagedPaths: [] };
-  await ensureSkillInRegistry(config.repoPath, skillName);
+  if (!registered) await ensureSkillInRegistry(config.repoPath, skillName);
   await installSkill({ vaultPath: config.repoPath, deviceId: config.deviceId, skillName, targets });
   if (!sourcePath) return { replaceUnmanagedPaths: [] };
   const matches = await targetsMatchingSourcePath({ config, skillName, sourcePath, preferredTargets: targets });
@@ -1579,8 +1600,8 @@ async function renamedSkillName({ explicit, currentName }) {
 
 async function addSkillWithConflictResolution({ config, sourcePath, name, flags, targets = [] }) {
   const comparison = await compareSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
-  async function installResult(skillName, status, replacementStatus) {
-    const managed = await installManagedSkill({ config, skillName, targets, sourcePath });
+  async function installResult(skillName, status, replacementStatus, registered = false) {
+    const managed = await installManagedSkill({ config, skillName, targets, sourcePath, registered });
     return {
       name: skillName,
       status: managed.replacedTarget ? replacementStatus : status,
@@ -1589,7 +1610,7 @@ async function addSkillWithConflictResolution({ config, sourcePath, name, flags,
   }
   if (comparison.status === 'new') {
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
-    return installResult(added.name, 'added', 'added-and-linked');
+    return installResult(added.name, 'added', 'added-and-linked', true);
   }
   if (comparison.status === 'identical') {
     return installResult(comparison.name, 'identical', 'consolidated');
@@ -1610,17 +1631,23 @@ async function addSkillWithConflictResolution({ config, sourcePath, name, flags,
 
   if (action === 'overwrite-vault') {
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name, overwrite: true });
-    return installResult(added.name, 'overwritten', 'overwritten-and-linked');
+    return installResult(added.name, 'overwritten', 'overwritten-and-linked', true);
   }
 
   if (action === 'rename') {
     const newName = await renamedSkillName({ explicit: flags['--as'] ?? flags['--name'], currentName: comparison.name });
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name: newName });
-    await installManagedSkill({ config, skillName: added.name, targets });
+    await installManagedSkill({ config, skillName: added.name, targets, registered: true });
     return { name: added.name, status: 'renamed' };
   }
 
   return { name: comparison.name, status: 'skipped-conflict' };
+}
+
+// One folder whose name the vault refuses does not stop the rest of a multi-skill add or import.
+function refusedNameResult(error, name) {
+  if (error.code !== 'SKILLSYNC_DECOMPOSED_NAME') throw error;
+  return { name, status: 'refused-name' };
 }
 
 function resultSummary(result) {
@@ -1635,6 +1662,7 @@ function resultSummary(result) {
     overwritten: 'overwrote vault with source version',
     'overwritten-and-linked': 'overwrote vault and linked locally',
     renamed: 'saved under a different vault name',
+    'refused-name': 'skipped because its name is in decomposed Unicode; rename the folder or give its SKILL.md an ASCII name',
   };
   return `${result.name}: ${labels[result.status] || result.status}`;
 }
@@ -1705,7 +1733,7 @@ async function addRemoteSkills(source, flags) {
         name: name || skill.name,
         flags,
         targets,
-      });
+      }).catch((error) => refusedNameResult(error, skill.name));
       results.push(result);
     }
     await publishLocalChanges(config, { replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []) });
@@ -1758,7 +1786,7 @@ async function importSkills({ args: [agent], flags }) {
       name: skill.name,
       flags,
       targets,
-    });
+    }).catch((error) => refusedNameResult(error, skill.name));
     results.push(result);
     console.log(resultSummary(result));
   }

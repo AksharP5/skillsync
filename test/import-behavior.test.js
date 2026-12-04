@@ -6,11 +6,11 @@ import path from 'node:path';
 import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { seedReadmeVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
-import { writeNamedSkill } from '../test-support/skill.js';
+import { writeNamedSkill, writeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
-import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
+import { addSkillToVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 
 function makeSkill(root, name, body) {
   return writeNamedSkill(path.join(root, name), name, `${body}\n`);
@@ -18,9 +18,18 @@ function makeSkill(root, name, body) {
 
 async function commitFixture(repo) {
   await git(['init', repo]);
+  // Git on macOS would otherwise commit decomposed file names in composed form.
+  await git(['config', 'core.precomposeunicode', 'false'], repo);
   await git(['add', '.'], repo);
   await git(['commit', '-m', 'fixture'], repo);
   await git(['branch', '-M', 'main'], repo);
+}
+
+async function gitHeads(home, vault) {
+  return [
+    (await git(['rev-parse', 'HEAD'], vault)).stdout,
+    (await git(['rev-parse', 'main'], path.join(home, 'vault.git'))).stdout,
+  ];
 }
 
 async function fixture(t) {
@@ -319,6 +328,31 @@ test('remote --name overrides the selected skill name and rejects multiple skill
     '---\nname: second\n---\n# Second\n');
 });
 
+test('a decomposed folder name in a Git source is listed but not added, and the other skills still are', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const source = path.join(home, 'remote');
+  const hangul = '한글'.normalize('NFD');
+  await writeSkill(path.join(source, hangul), '# Hangul\n');
+  await makeSkill(source, 'good', '# Good');
+  await commitFixture(source);
+  const { stdout: tree } = await git(['ls-tree', '-r', '-z', '--name-only', 'HEAD'], source);
+  assert.ok(tree.split('\0').includes(`${hangul}/SKILL.md`), 'the commit must keep the decomposed spelling');
+  const env = {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'https://github.com/example/mixed.git',
+  };
+
+  const { stdout: listed } = await cli(['add', 'example/mixed', '--list'], env);
+  assert.ok(listed.includes(`- ${hangul} (${hangul})`), listed);
+  await assert.rejects(cli(['add', 'example/mixed', '--skill', 'good', '--name', hangul, '--no-install'], env),
+    /--name .* is in decomposed Unicode/);
+  const { stdout } = await cli(['add', 'example/mixed', '--no-install'], env);
+
+  assert.ok(stdout.includes(`- ${hangul}: skipped because its name is in decomposed Unicode`), stdout);
+  assert.deepEqual(await readdir(path.join(vault, 'skills')), ['good']);
+});
+
 test('remote --name overrides a single root skill name', async (t) => {
   const { home, vault, cli } = await fixture(t);
   const source = await makeSkill(home, 'original', '# Root');
@@ -359,4 +393,92 @@ test('renaming an add conflict honors target and global assignments while preser
   assert.equal((await lstat(source)).isDirectory(), true);
   assert.equal(await readFile(path.join(source, 'SKILL.md'), 'utf8'), '---\nname: shared\n---\n# Local\n');
   assert.equal(await readFile(path.join(original, 'SKILL.md'), 'utf8'), '---\nname: shared\n---\n# Vault\n');
+});
+
+test('remote add assigns every reusable skill and keeps earlier additions assigned when a later one fails', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const target = path.join(home, '.codex', 'skills');
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: target, autoImport: false });
+  await makeSkill(path.join(vault, 'skills'), 'differs', '# Vault');
+  await makeSkill(path.join(vault, 'skills'), 'same', '# Same');
+  await rebuildRegistry(vault);
+  const source = path.join(home, 'remote');
+  for (const [name, body] of [['alpha', '# Alpha'], ['differs', '# Remote'], ['same', '# Same'], ['zeta', '# Zeta']]) {
+    await makeSkill(source, name, body);
+  }
+  await commitFixture(source);
+  const env = {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'https://github.com/example/mixed.git',
+  };
+  const heads = await gitHeads(home, vault);
+
+  await assert.rejects(
+    () => cli(['add', 'example/mixed', '--target', 'codex', '--conflict', 'rename'], env),
+    /--conflict rename requires --as <new-name> for differs/,
+  );
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, { alpha: ['codex'] });
+  assert.deepEqual(await gitHeads(home, vault), heads);
+
+  const { stdout } = await cli(['add', 'example/mixed', '--target', 'codex'], env);
+  assert.match(stdout, /- alpha: already identical in vault\n- differs: skipped because vault version differs\n- same: already identical in vault\n- zeta: added to vault\n/);
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, {
+    alpha: ['codex'], same: ['codex'], zeta: ['codex'],
+  });
+  assert.deepEqual((await readdir(target)).sort(), ['alpha', 'same', 'zeta']);
+});
+
+test('remote add --conflict use-vault registers and assigns a vault copy missing from the registry', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const target = path.join(home, '.codex', 'skills');
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: target, autoImport: false });
+  await makeSkill(path.join(vault, 'skills'), 'kept', '# Vault');
+  const source = path.join(home, 'remote');
+  await makeSkill(source, 'kept', '# Remote');
+  await commitFixture(source);
+
+  const { stdout } = await cli(['add', 'example/kept', '--target', 'codex', '--conflict', 'use-vault'], {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'https://github.com/example/kept.git',
+  });
+
+  assert.match(stdout, /- kept: kept vault version\n/);
+  assert.equal(Object.hasOwn((await loadRegistry(vault)).skills, 'kept'), true);
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, { kept: ['codex'] });
+  assert.equal(await readFile(path.join(target, 'kept', 'SKILL.md'), 'utf8'), '---\nname: kept\n---\n# Vault\n');
+});
+
+test('remote add stops at the first failed assignment write before copying later skills', {
+  skip: !process.getuid || process.getuid() === 0,
+}, async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  await addTarget({
+    vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: path.join(home, '.codex', 'skills'), autoImport: false,
+  });
+  const source = path.join(home, 'remote');
+  await makeSkill(source, 'alpha', '# Alpha');
+  await makeSkill(source, 'beta', '# Beta');
+  await commitFixture(source);
+  const before = { heads: await gitHeads(home, vault), installed: (await loadDevice(vault, 'test-device')).installed };
+  const devices = path.join(vault, 'devices');
+  await chmod(devices, 0o555);
+  try {
+    await assert.rejects(cli(['add', 'example/two', '--target', 'codex'], {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+      GIT_CONFIG_VALUE_0: 'https://github.com/example/two.git',
+    }), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /EACCES/);
+      return true;
+    });
+  } finally {
+    await chmod(devices, 0o755);
+  }
+
+  assert.deepEqual(await readdir(path.join(vault, 'skills')), ['alpha']);
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, before.installed);
+  assert.deepEqual(await gitHeads(home, vault), before.heads);
 });
