@@ -10,7 +10,7 @@ import {
   scanTargets,
   sweepUnusedSkills,
 } from './device.js';
-import { checkPendingGitHistory, checkVault } from './check.js';
+import { checkVault, checkVaultForPush } from './check.js';
 import { assertSafePathSegment, pathInfo, readJson, writePrivateJson } from './fs.js';
 import {
   assertGitWorktreeRoot,
@@ -392,8 +392,7 @@ async function sync({
           await reconcileLocalState();
           committed = await commitChanges() || committed;
         },
-        // The working tree was checked after its last change; only the commits remain.
-        beforePush: () => checkPendingGitHistory(vaultPath),
+        beforePush: () => checkVaultForPush(vaultPath),
       });
       pushed = pushResult.pushed;
       rebasedBeforePush = pushResult.rebased;

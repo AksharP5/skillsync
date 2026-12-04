@@ -92,17 +92,20 @@ test('sync rejects unsafe content outside skills before creating assigned projec
   await assert.rejects(() => lstat(path.join(targetPath, 'example')), { code: 'ENOENT' });
 });
 
-test('a pushing sync checks the vault again only when reconciliation leaves changes to commit', async (t) => {
+async function seedPushingVault(t) {
   const root = await tempDir(t, 'skillsync-sync-push-');
   const remote = path.join(root, 'remote.git');
   await initGitVault(path.join(root, 'vault'), remote);
-  const { vaultPath, targetPath, options } = await seedAssignedTarget(root, {
-    skills: { example: '# Example\n' }, autoImport: false,
-  });
+  const seeded = await seedAssignedTarget(root, { skills: { example: '# Example\n' }, autoImport: false });
+  await writeFile(path.join(seeded.vaultPath, 'notes.json'), '{}');
+  await publishGitVault(seeded.vaultPath, remote, 'seed');
+  await syncVault(seeded.options);
+  return { ...seeded, remote };
+}
+
+test('a pushing sync checks the vault again only when reconciliation leaves changes to commit', async (t) => {
+  const { vaultPath, targetPath, options } = await seedPushingVault(t);
   const notes = path.join(vaultPath, 'notes.json');
-  await writeFile(notes, '{}');
-  await publishGitVault(vaultPath, remote, 'seed');
-  await syncVault(options);
   const head = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
 
   let reads = 0;
@@ -116,6 +119,18 @@ test('a pushing sync checks the vault again only when reconciliation leaves chan
   await writeSkill(path.join(targetPath, `ghp_${'a'.repeat(25)}`), '# Local\n');
   await assert.rejects(() => syncVault(options), /Possible GitHub token: state\/local\.json/);
   assert.equal((await git(['rev-parse', 'HEAD'], vaultPath)).stdout, head);
+});
+
+test('sync does not publish a skill a commit hook changed after its registry hash was taken', async (t) => {
+  const { vaultPath, options, remote } = await seedPushingVault(t);
+  const published = (await git(['rev-parse', 'main'], remote)).stdout;
+  const skill = path.join(vaultPath, 'skills', 'example', 'SKILL.md');
+  await writeFile(path.join(vaultPath, '.git', 'hooks', 'pre-commit'),
+    '#!/bin/sh\necho "<!-- formatted -->" >> skills/example/SKILL.md && git add skills/example/SKILL.md\n', { mode: 0o755 });
+  await writeFile(skill, '# Edited\n');
+
+  await assert.rejects(() => syncVault(options), /Registry hash is stale: example/);
+  assert.equal((await git(['rev-parse', 'main'], remote)).stdout, published);
 });
 
 test('malformed plugin reports from other devices do not stop skill sync, and ours is never published', async (t) => {
