@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
-import { mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
 import { devNull } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -68,6 +68,26 @@ test('private path reuse keeps linked worktree metadata separate', async (t) => 
       assert.deepEqual(await Promise.all([repo, worktree].map((cwd) => gitPrivatePath(cwd, 'transactions'))), expected);
     }
   });
+});
+
+test('sync through a symlink and .. sees a rebase paused in the checkout Git opens', async (t) => {
+  const root = await tempDir(t, 'skillsync-alias-rebase-');
+  const physical = path.join(root, 'real', 'vault');
+  const lexical = path.join(root, 'vault');
+  await mkdir(path.join(root, 'real', 'nested'), { recursive: true });
+  await symlink(path.join(root, 'real', 'nested'), path.join(root, 'alias'));
+  for (const vault of [physical, lexical]) {
+    await git(['init', '--quiet', vault]);
+    await rebuildRegistry(vault);
+    await git(['add', '-A'], vault);
+    await git(['commit', '--quiet', '-m', 'seed'], vault);
+  }
+  await git(['commit', '--quiet', '--allow-empty', '-m', 'next'], physical);
+  await assert.rejects(git(['rebase', '--exec', 'false', 'HEAD~1'], physical));
+
+  // Path joining would resolve the .. lexically, to the other checkout.
+  const vaultPath = [root, 'alias', '..', 'vault'].join(path.sep);
+  await assert.rejects(syncVault({ vaultPath, pull: false, pushChanges: false }), /A Git rebase is already in progress/);
 });
 
 test('private Git paths preserve every character of the requested filename', async (t) => {
