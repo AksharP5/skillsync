@@ -30,6 +30,7 @@ import {
   removePath,
   writeAtomic,
   writePrivateJson,
+  xdgConfigHome,
 } from './fs.js';
 import { commandExists, git, gitPrivatePath, withVaultReferences } from './git.js';
 import { withDirectoryLease } from './lease.js';
@@ -70,8 +71,9 @@ export function globalInstructionProviderPaths(
   env = process.env,
   { includeClaude = false } = {},
 ) {
-  const opencode = env.XDG_CONFIG_HOME
-    ? path.join(env.XDG_CONFIG_HOME, 'opencode', 'AGENTS.md')
+  const configHome = xdgConfigHome(env);
+  const opencode = configHome
+    ? path.join(configHome, 'opencode', 'AGENTS.md')
     : '~/.config/opencode/AGENTS.md';
   const providers = [
     { provider: 'codex', path: DEFAULT_GLOBAL_INSTRUCTIONS_PATH },

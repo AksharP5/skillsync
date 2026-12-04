@@ -12,6 +12,12 @@ export function expandHome(value) {
   return value;
 }
 
+// The XDG Base Directory spec says to ignore a relative XDG_CONFIG_HOME.
+export function xdgConfigHome(env = process.env) {
+  const value = env.XDG_CONFIG_HOME;
+  return value && path.isAbsolute(value) ? value : null;
+}
+
 export async function exists(filePath) {
   try {
     await stat(filePath);

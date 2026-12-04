@@ -155,7 +155,7 @@ If Codex and OpenCode on that device should use the same profile, link the other
 skillsync instructions link ~/.codex/AGENTS.md
 ```
 
-Settings suggests unlinked provider paths when you link another instructions file. Its OpenCode suggestion follows `XDG_CONFIG_HOME`.
+Settings suggests unlinked provider paths when you link another instructions file. Its OpenCode suggestion is `$XDG_CONFIG_HOME/opencode/AGENTS.md` when `XDG_CONFIG_HOME` is an absolute path, or `~/.config/opencode/AGENTS.md` otherwise.
 
 If an editor replaces a managed link with a regular file, automatic sync leaves that file untouched. To preserve a backup and restore the selected profile, run:
 
