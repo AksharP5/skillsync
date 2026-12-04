@@ -942,7 +942,7 @@ async function applyInstructions({
     };
   }
 
-  await requireProfile(vaultPath, selected);
+  const source = (await requireProfile(vaultPath, selected)).source;
   const updates = new Map();
   for (const targetPath of paths) {
     const destination = resolvedDestination(targetPath);
@@ -968,18 +968,18 @@ async function applyInstructions({
       { replace },
     );
   }
-  if (agents.applied_profile !== selected || device.instructions.version !== 1) {
-    await configureGlobalInstructions({
-      vaultPath,
-      deviceId,
-      targetPaths: paths,
-      appliedProfile: selected,
-    });
-  }
+  await configureGlobalInstructions({
+    vaultPath,
+    deviceId,
+    targetPaths: paths,
+    appliedProfile: selected,
+  });
   return {
     enabled: true,
     profile: selected,
+    source,
     paths,
+    hash: await globalInstructionsHash(source),
     prunedProfiles: await sweepUnusedProfiles(vaultPath),
   };
 }
