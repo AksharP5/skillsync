@@ -639,9 +639,14 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
 
 async function restoreInstructionBackups(backups, error, { onlyMissing = false } = {}) {
   const rollbackErrors = [];
+  const retained = [];
   for (const { destination, backup } of [...backups].reverse()) {
     try {
-      if (onlyMissing && await pathInfo(destination)) continue;
+      // The profile link created here stays configured, and a retry finds nothing to back up.
+      if (onlyMissing && await pathInfo(destination)) {
+        retained.unshift(`Preserved previous local path: ${backup}`);
+        continue;
+      }
       await rename(backup, destination);
     } catch (rollbackError) {
       rollbackErrors.push(new Error(
@@ -650,10 +655,12 @@ async function restoreInstructionBackups(backups, error, { onlyMissing = false }
       ));
     }
   }
+  const message = [error.message, ...retained].join('\n');
   if (rollbackErrors.length) {
     throw new AggregateError([error, ...rollbackErrors],
-      `${error.message}\nInstruction backup rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`);
+      `${message}\nInstruction backup rollback also failed: ${rollbackErrors.map((failure) => failure.message).join('; ')}`);
   }
+  if (retained.length) throw new Error(message, { cause: error });
   throw error;
 }
 

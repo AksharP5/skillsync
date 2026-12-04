@@ -210,7 +210,7 @@ skillsync instructions fork workstation-personal
 
 Editing a shared profile updates every device assigned to that profile. View profiles, assignments, pending changes, and unmanaged global files with `skillsync instructions status`. SkillSync preserves replaced local paths as timestamped backups and never overwrites unmanaged replacements during background sync.
 
-If instruction setup fails, SkillSync restores backed-up local files at destinations that are still missing, so you can repair the reported error and retry. Successfully created managed links stay in place with their original backups retained. Automatic Claude adoption prepares its managed link before other instruction projections run, and restores the original local file if saving its configuration fails. If restoration also fails, the error identifies the retained backups and their original destinations.
+If instruction setup fails, SkillSync restores backed-up local files at destinations that are still missing, so you can repair the reported error and retry. Successfully created managed links stay in place with their original backups retained, and the error lists those backups. Automatic Claude adoption prepares its managed link before other instruction projections run, and restores the original local file if saving its configuration fails. If restoration also fails, the error identifies the retained backups and their original destinations.
 
 If a fork fails before any device selects or reports its new profile, SkillSync removes that unused profile so the same fork command can retry. An already selected or partly applied fork stays complete; repair the reported error and select it with `skillsync instructions use <name>`.
 
