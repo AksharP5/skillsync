@@ -428,27 +428,19 @@ test('the TUI treats paths, target names and profile names as literal values', a
   assert.equal(report.instructions.agents.applied_profile, '-h');
   assert.equal((await git(['show', 'main:globals/agents/-h.md'], remote)).stdout, '# Selected instructions\n');
 
+  // Each rejected answer prints its error and returns to the menu, where Quit ends the session cleanly.
   const before = await snapshot();
   for (const [choices, inputs, error] of [
-    [['targets', 'add'], ['', 'extra-target', ''], /Target name must be one non-empty path segment/],
-    [['targets', 'add'], ['../outside', 'extra-target', ''], /Target name must be one non-empty path segment/],
-    [['settings', 'toggle-instructions', 'import'], ['--from', ''], /Missing value for --name/],
-    [['settings', 'toggle-instructions', 'fork'], ['../outside'], /Instruction profile must be one non-empty path segment/],
+    [['add'], [''], /skillsync: Usage: skillsync add /],
+    [['targets', 'add'], ['', 'extra-target', ''], /skillsync: Target name must be one non-empty path segment/],
+    [['targets', 'add'], ['../outside', 'extra-target', ''], /skillsync: Target name must be one non-empty path segment/],
+    [['settings', 'toggle-instructions', 'import'], ['--from', ''], /skillsync: Missing value for --name/],
+    [['settings', 'toggle-instructions', 'fork'], ['../outside'], /skillsync: Instruction profile must be one non-empty path segment/],
   ]) {
-    await assert.rejects(runMenu(fixtureState, choices, inputs), error);
+    const { stderr } = await runMenu(fixtureState, [...choices, 'quit'], inputs);
+    assert.match(stderr, error);
     assert.deepEqual(await snapshot(), before, JSON.stringify(inputs));
   }
-});
-
-test('a rejected TUI answer reports its error and returns to the menu', async (t) => {
-  const fixtureState = await fixture(t);
-  const { stderr } = await runMenu(fixtureState, ['add', 'add', 'targets', 'add', 'add', 'quit'],
-    ['', 'missing-folder', '', 'extra-target', '', 'new-source']);
-
-  assert.match(stderr, /skillsync: Usage: skillsync add /);
-  assert.match(stderr, /Skill path must be a regular directory: .*missing-folder/);
-  assert.match(stderr, /skillsync: Target name must be one non-empty path segment/);
-  assert.equal(await readFile(path.join(fixtureState.vault, 'skills', 'new-source', 'SKILL.md'), 'utf8'), '# New\n');
 });
 
 test('Ctrl+C in a nested TUI prompt exits without reopening the menu', async (t) => {

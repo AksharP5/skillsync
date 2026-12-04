@@ -86,7 +86,6 @@ import {
   rebuildRegistry,
   refreshChangedRegistryEntries,
   setVaultPolicy,
-  validateSkillFolder,
 } from './core/registry.js';
 import {
   assignPluginProfile,
@@ -1650,7 +1649,7 @@ function resultSummary(result) {
 async function addSkill({ args: [source], flags }) {
   const sourcePath = expandHome(source);
   if (flags['--no-install'] && (flags.targets || flags['--global'] || flags['--all-targets'])) {
-    throw new InputError('--no-install cannot be combined with install destinations');
+    throw new Error('--no-install cannot be combined with install destinations');
   }
 
   if (isRemoteSkillSource(source) && !await exists(sourcePath)) {
@@ -1658,11 +1657,7 @@ async function addSkill({ args: [source], flags }) {
   }
 
   const remoteOnly = ['--list', '-l', '--skill', '-s', '--full-depth'].find((flag) => flags[flag]);
-  if (remoteOnly) throw new InputError(`${remoteOnly} requires a Git source. A local source must be a single skill folder.`);
-  // Reject a mistyped folder before setup checks, target prompts or writes.
-  await validateSkillFolder(sourcePath).catch((error) => {
-    throw error.code === 'SKILLSYNC_CHECK_FAILED' ? new InputError(error.message) : error;
-  });
+  if (remoteOnly) throw new Error(`${remoteOnly} requires a Git source. A local source must be a single skill folder.`);
   const config = await configured();
   const targets = await chooseInstallTargets(config, flags);
   const result = await addSkillWithConflictResolution({
