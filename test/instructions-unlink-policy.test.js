@@ -242,24 +242,30 @@ test('case-insensitive spellings preserve managed Claude and retained instructio
   assert.equal(await readFile(cursor, 'utf8'), `---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n${content}`);
 });
 
-test('using a profile through a case-only spelling keeps the existing link', async (t) => {
-  const { vault, codex, cli } = await fixture(t);
-  const alternate = path.join(path.dirname(codex), 'agents.md');
-  try {
-    await lstat(alternate);
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return t.skip('requires a case-insensitive filesystem');
-  }
-  const profile = await realpath(path.join(vault, 'globals', 'agents', 'workstation.md'));
+for (const provider of ['codex', 'cursor']) {
+  test(`using a profile through a case-only ${provider} spelling keeps the existing link`, async (t) => {
+    const { home, vault, codex, cli } = await fixture(t);
+    const linked = provider === 'codex' ? codex : path.join(home, '.cursor', 'rules', 'skillsync.mdc');
+    const alternate = path.join(path.dirname(linked), provider === 'codex' ? 'agents.md' : 'SKILLSYNC.mdc');
+    if (provider === 'cursor') await cli(['instructions', 'link', linked]);
+    try {
+      await lstat(alternate);
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+      return t.skip('requires a case-insensitive filesystem');
+    }
+    const header = provider === 'cursor' ? '---\ndescription: Shared SkillSync instructions\nalwaysApply: true\n---\n' : '';
 
-  await cli(['instructions', 'use', 'workstation', '--path', alternate]);
-  await cli(['sync']);
+    await cli(['instructions', 'use', 'workstation', '--path', alternate]);
+    await cli(['sync']);
 
-  assert.equal((await lstat(codex)).isSymbolicLink(), true);
-  assert.equal(await realpath(codex), profile);
-  assert.ok((await loadLocalDevice(vault, 'workstation')).instructions.agents.paths.includes(alternate));
-});
+    assert.equal((await lstat(linked)).isSymbolicLink(), true);
+    assert.equal(await readFile(linked, 'utf8'), header + content);
+    const { paths } = (await loadLocalDevice(vault, 'workstation')).instructions.agents;
+    assert.ok(paths.includes(linked));
+    assert.ok(!paths.includes(alternate));
+  });
+}
 
 test('differently cased hard link entries stay independent on a case-sensitive filesystem', async (t) => {
   const { home, vault, cli } = await fixture(t);
