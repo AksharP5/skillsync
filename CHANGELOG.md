@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.15.5](https://github.com/AksharP5/skillsync/compare/v0.15.4...v0.15.5) (2026-12-04)
+
+
+### Bug Fixes
+
+* ignore a relative XDG_CONFIG_HOME for OpenCode instructions too ([#349](https://github.com/AksharP5/skillsync/issues/349)) ([ce48975](https://github.com/AksharP5/skillsync/commit/ce48975f6ffe7f1ccaf7f52ed0c803fb4bd4e8f6))
+* keep instruction links when a path is reselected with different casing ([#340](https://github.com/AksharP5/skillsync/issues/340)) ([a370142](https://github.com/AksharP5/skillsync/commit/a3701425d4dc2b9a55dd27c5a5e5c2829028d7fa))
+* keep syncing when a skill folder name has no ASCII letters ([#336](https://github.com/AksharP5/skillsync/issues/336)) ([a4a1c65](https://github.com/AksharP5/skillsync/commit/a4a1c651aff3d977001d2af28c134bbf03131504))
+* keep the interactive menu open when an answer is rejected ([#346](https://github.com/AksharP5/skillsync/issues/346)) ([29f6825](https://github.com/AksharP5/skillsync/commit/29f6825c6da0ab5ff403f2feb841702f8ddb0127))
+* report kept instruction backups when import or use fails partway ([#341](https://github.com/AksharP5/skillsync/issues/341)) ([f4fc12f](https://github.com/AksharP5/skillsync/commit/f4fc12fcdba67b07ca64b57a02ec238f001717fe))
+* stop an unused Claude marketplace from choosing another device's plugin source ([#335](https://github.com/AksharP5/skillsync/issues/335)) ([98983f3](https://github.com/AksharP5/skillsync/commit/98983f3522ea184690edeb1050639f721c8c0500))
+* stop listing plugin skills as local copies in skillsync installed ([#350](https://github.com/AksharP5/skillsync/issues/350)) ([dbf94fc](https://github.com/AksharP5/skillsync/commit/dbf94fcb27ecca91f94c120e10ad3ceeba6585e1))
+
+
+### Performance Improvements
+
+* cut git spawns for adding many skills from a Git source by 28% ([#344](https://github.com/AksharP5/skillsync/issues/344)) ([b272623](https://github.com/AksharP5/skillsync/commit/b2726232258f1f48acc6a9c9d3a163471d093381))
+* cut the Git processes an idle sync starts from 28 to 19 ([#338](https://github.com/AksharP5/skillsync/issues/338)) ([9d6c207](https://github.com/AksharP5/skillsync/commit/9d6c2076d3fa374297b30aad5701274bb8e8d274))
+* hash each skill against only its own ignored files ([#337](https://github.com/AksharP5/skillsync/issues/337)) ([9426187](https://github.com/AksharP5/skillsync/commit/9426187083ba70a43021655cf8e06bcc3089ccc6))
+* list vault skills 30% faster by skipping unused ownership checks ([#345](https://github.com/AksharP5/skillsync/issues/345)) ([edd6b9e](https://github.com/AksharP5/skillsync/commit/edd6b9e9de1d785e6ecc40aed673a5c5e986303e))
+* run a third fewer git commands for instruction changes ([#342](https://github.com/AksharP5/skillsync/issues/342)) ([ac57896](https://github.com/AksharP5/skillsync/commit/ac578964e0e33dcdcf85b2ac4c9eda9dd5d70ef3))
+* skip the extra vault check when an idle sync has nothing to commit ([#339](https://github.com/AksharP5/skillsync/issues/339)) ([a33b288](https://github.com/AksharP5/skillsync/commit/a33b288846cb38151308df370371e1d483ae521a))
+
 ## [0.15.4](https://github.com/AksharP5/skillsync/compare/v0.15.3...v0.15.4) (2026-12-01)
 
 
