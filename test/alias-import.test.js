@@ -9,7 +9,7 @@ import { writeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { saveConfig } from '../src/core/config.js';
 import { addTarget, applyLinks, installSkill, loadDevice, scanTargets } from '../src/core/device.js';
-import { git } from '../src/core/git.js';
+import { git, gitPrivatePath } from '../src/core/git.js';
 import { addSkillToVault, ensureVault, loadRegistry } from '../src/core/registry.js';
 
 async function fixture(t, { alias = true, mode = 'symlink' } = {}) {
@@ -109,6 +109,41 @@ test('local skill lists and scans do not offer plugin skills as local copies', a
 
   assert.match(stdout, /^○ gh-fix-ci$/m);
   assert.match((await cli(['scan'])).stdout, /^- gh-fix-ci \[codex, plugin, not offered\]$/m);
+});
+
+test('installed leaves out plugin skills recorded by sync and keeps standalone rows unchanged', async (t) => {
+  const { targetPath, cli } = await fixture(t, { alias: false });
+  await makePluginBundle(targetPath);
+  await writeSkill(path.join(targetPath, 'demo'), '# Demo\n');
+  await writeSkill(path.join(targetPath, 'group', 'beta'), '---\nname: beta\n---\n');
+
+  await cli(['sync']);
+
+  assert.equal((await cli(['installed'])).stdout, [
+    'Local skills on local (applied generation 0):',
+    '- beta  [local: codex | local only]',
+    '- demo  [local: codex | local only]',
+    '',
+  ].join('\n'));
+});
+
+test('installed lists a legacy report whose target name matches an object property', async (t) => {
+  const { vaultPath, targetPath, cli } = await fixture(t, { alias: false });
+  await rm(await gitPrivatePath(vaultPath, 'local', 'devices', 'local.json'));
+  await rm(path.join(vaultPath, 'state', 'local.json'));
+  await writeFile(path.join(vaultPath, 'devices', 'local.json'), JSON.stringify({
+    version: 1,
+    device_id: 'local',
+    targets: { toString: { path: targetPath, mode: 'symlink' } },
+    detected: { toString: [{ name: 'notes', path: 'notes', in_vault: false }] },
+    installed: {},
+  }));
+
+  assert.equal((await cli(['installed'])).stdout, [
+    'Local skills on local (applied generation 0):',
+    '- notes  [local: toString | local only]',
+    '',
+  ].join('\n'));
 });
 
 for (const missing of ['leaf', 'root']) {

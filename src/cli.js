@@ -29,6 +29,7 @@ import {
   uninstallSkillAndPrune,
   uninstallSkills,
   validateRequestedTargets,
+  withoutLocalVendorSkills,
 } from './core/device.js';
 import { checkVault, checkVaultForPush } from './core/check.js';
 import { assignedTargets, isGlobalInstallTarget } from './core/device-assignments.js';
@@ -1017,7 +1018,8 @@ async function installedCommand({ flags }) {
   const config = await configured();
   const registry = await refreshChangedRegistryEntries(config.repoPath);
   const deviceId = requestedDeviceId(config, flags);
-  const device = await requireKnownDevice(config.repoPath, deviceId);
+  const known = await requireKnownDevice(config.repoPath, deviceId);
+  const device = deviceId === config.deviceId ? await withoutLocalVendorSkills(config.repoPath, known) : known;
   const localByName = await localSkillsByName(device, registry);
   const isLocalDevice = deviceId === config.deviceId;
   const projectionsBySkill = isLocalDevice

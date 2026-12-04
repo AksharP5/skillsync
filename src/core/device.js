@@ -246,6 +246,23 @@ async function readLocalPathState(vaultPath, deviceId) {
   return normalizeLocalPathState(await readJson(statePath), deviceId);
 }
 
+// The shared report keeps only names; this device's private report marks plugin and account-sync skills.
+export async function withoutLocalVendorSkills(vaultPath, device) {
+  const local = await readLocalPathState(vaultPath, device.device_id);
+  if (!local) return device;
+  // A standalone copy in the same target keeps its shared entry.
+  const vendorOnly = new Map(Object.entries(local.detected).map(([targetName, skills]) => {
+    const standalone = new Set(skills.filter((skill) => !skill.vendor).map((skill) => skill.name));
+    return [targetName, new Set(skills.filter((skill) => skill.vendor && !standalone.has(skill.name)).map((skill) => skill.name))];
+  }));
+  return {
+    ...device,
+    detected: Object.fromEntries(Object.entries(device.detected).map(([targetName, skills]) => [
+      targetName, skills.filter((skill) => !vendorOnly.get(targetName)?.has(skill.name)),
+    ])),
+  };
+}
+
 async function writeLocalPathState(vaultPath, device, instructionPaths) {
   const statePath = await localPathStatePath(vaultPath, device.device_id);
   const localState = localPathStateRecord(device, instructionPaths);
