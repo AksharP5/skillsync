@@ -391,19 +391,27 @@ export function effectivePluginProfile(profile, {
   const plugins = new Set(normalized.plugins);
   const sources = new Map(Object.entries(normalized.marketplaces || {}));
   const stateByDevice = new Map(states.map((state) => [state.device_id, state]));
+  const offer = (offered) => {
+    for (const [name, source] of Object.entries(offered)) {
+      // A local inspection maps local-folder marketplaces to null.
+      if (isMarketplaceSource(source) && !sources.has(name)) sources.set(name, source);
+    }
+  };
+  const reports = [];
   for (const assignment of normalized.auto_adopt ? assignments : []) {
     if (assignment.profile !== normalized.name) continue;
     const report = assignment.device_id === deviceId && Array.isArray(installed)
       ? { installed, marketplaces }
       : stateByDevice.get(assignment.device_id);
-    for (const plugin of report?.installed || []) {
-      if (plugin.enabled && isPortable(plugin, agent)) plugins.add(plugin.selector);
+    const portable = (report?.installed || []).filter((plugin) => isPortable(plugin, agent));
+    for (const plugin of portable) {
+      if (plugin.enabled) plugins.add(plugin.selector);
     }
-    for (const [name, source] of Object.entries(report?.marketplaces || {})) {
-      // A local inspection maps local-folder marketplaces to null.
-      if (isMarketplaceSource(source) && !sources.has(name)) sources.set(name, source);
-    }
+    reports.push({ portable, offered: report?.marketplaces || {} });
   }
+  // A source some device installs from outranks one that is only configured.
+  for (const { portable, offered } of reports) offer(reportedMarketplaces(portable, offered));
+  for (const { offered } of reports) offer(offered);
   for (const selector of removed) plugins.delete(selector);
   return profileWithPlugins(normalized, [...plugins], Object.fromEntries(sources));
 }

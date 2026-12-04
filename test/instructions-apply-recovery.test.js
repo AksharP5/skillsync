@@ -83,8 +83,11 @@ for (const [failure, blocked, requested, projected] of [
         assert.equal(await readFile(paths[name], 'utf8'), (cursor ? cursorHeader : '') + original.source, name);
       };
 
-      await assert.rejects(cli(...args), (error) => error.code === 1
-        && /EACCES/.test(error.stderr) && error.stderr.includes(directory));
+      const error = await cli(...args).then(() => assert.fail('import should fail'), (failure) => failure);
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /EACCES/);
+      assert.ok(error.stderr.includes(directory));
+      const reported = [];
       for (const name of requested) {
         const parent = path.dirname(paths[name]);
         if (projected.includes(name)) {
@@ -93,6 +96,7 @@ for (const [failure, blocked, requested, projected] of [
             const saved = (await readdir(parent)).filter((file) => file.includes('.skillsync-backup-'));
             assert.equal(saved.length, 1, name);
             assert.equal(await readFile(path.join(parent, saved[0]), 'utf8'), original[name], name);
+            reported.push(`Preserved previous local path: ${path.join(parent, saved[0])}`);
           }
         } else if (original[name]) {
           assert.equal((await lstat(paths[name])).isFile(), true, name);
@@ -102,12 +106,34 @@ for (const [failure, blocked, requested, projected] of [
           await assert.rejects(lstat(paths[name]), { code: 'ENOENT' }, name);
         }
       }
+      assert.deepEqual(
+        error.stderr.split('\n').filter((line) => line.startsWith('Preserved previous local path:')).sort(),
+        reported.sort(),
+      );
 
       await chmod(directory, 0o755);
       await cli(...args);
       for (const name of requested) await assertProjected(name);
     });
 }
+
+test('an import whose push is rejected still reports the replaced file', async (t) => {
+  const { root, home, cli } = await fixture(t);
+  const source = path.join(home, '.codex/AGENTS.md');
+  await write(source, '# Local instructions\n');
+  await writeFile(path.join(root, 'remote.git/hooks/pre-receive'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+
+  const error = await cli('import', '--name', 'new', '--from', source)
+    .then(() => assert.fail('push should be rejected'), (failure) => failure);
+
+  assert.equal(error.code, 1);
+  const [backup] = (await readdir(path.dirname(source))).filter((file) => file.includes('.skillsync-backup-'));
+  assert.equal(await readFile(path.join(path.dirname(source), backup), 'utf8'), '# Local instructions\n');
+  assert.deepEqual(
+    error.stdout.split('\n').filter((line) => line.startsWith('Preserved previous local path:')),
+    [`Preserved previous local path: ${path.join(path.dirname(source), backup)}`],
+  );
+});
 
 for (const blocked of ['cache', 'destination']) {
   test(`automatic Claude adoption keeps instructions active when the Cursor ${blocked} is unwritable`,
