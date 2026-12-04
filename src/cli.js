@@ -52,6 +52,7 @@ import {
   readJson,
   readSkillName,
   removePath,
+  xdgConfigHome,
 } from './core/fs.js';
 import { assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
@@ -2131,12 +2132,7 @@ async function service() {
     console.log(`Installed LaunchAgent: ${plistPath}`);
     return;
   }
-  const configHome = process.env.XDG_CONFIG_HOME || '';
-  const systemdDir = path.join(
-    path.isAbsolute(configHome) ? configHome : path.join(homedir(), '.config'),
-    'systemd',
-    'user',
-  );
+  const systemdDir = path.join(xdgConfigHome() ?? path.join(homedir(), '.config'), 'systemd', 'user');
   await mkdir(systemdDir, { recursive: true });
   const unitPath = path.join(systemdDir, 'skillsync.service');
   const unit = renderSystemdUserService(invocation);

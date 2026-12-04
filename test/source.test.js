@@ -5,6 +5,7 @@ import path from 'node:path';
 
 import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
+import { globalInstructionProviderPaths } from '../src/core/instructions.js';
 import {
   cloneUrlForSource,
   discoverSkillFolders,
@@ -35,13 +36,17 @@ test('resolves supported local agent import sources', () => {
   assert.throws(() => importSourceForAgent('cursor'), /Usage: skillsync import hermes\|codex\|opencode/);
 });
 
-test('OpenCode import follows absolute XDG config paths and ignores invalid overrides', () => {
+test('OpenCode skill and instruction paths follow absolute XDG config paths and ignore invalid overrides', () => {
   const configHome = path.resolve('custom config');
+  const opencodeInstructions = (env) => globalInstructionProviderPaths(env)
+    .find(({ provider }) => provider === 'opencode').path;
   assert.equal(importSourceForAgent('OpenCode', { XDG_CONFIG_HOME: configHome }).root,
     path.join(configHome, 'opencode', 'skills'));
+  assert.equal(opencodeInstructions({ XDG_CONFIG_HOME: configHome }), path.join(configHome, 'opencode', 'AGENTS.md'));
   for (const value of ['', 'relative/config']) {
     assert.equal(importSourceForAgent('opencode', { XDG_CONFIG_HOME: value }).root,
       '~/.config/opencode/skills');
+    assert.equal(opencodeInstructions({ XDG_CONFIG_HOME: value }), '~/.config/opencode/AGENTS.md');
   }
   assert.equal(importSourceForAgent('codex', { XDG_CONFIG_HOME: configHome }).root, '~/.codex/skills');
 });

@@ -2,7 +2,7 @@ import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { readSkillName } from './fs.js';
+import { readSkillName, xdgConfigHome } from './fs.js';
 import { git } from './git.js';
 import { vendorOfFolder } from './vendor.js';
 
@@ -24,8 +24,9 @@ export function importSourceForAgent(source, env = process.env) {
     throw new Error(`Usage: skillsync import ${supportedImportSources().join('|')}`);
   }
   const importSource = IMPORT_SOURCES[normalized];
-  if (normalized === 'opencode' && env.XDG_CONFIG_HOME && path.isAbsolute(env.XDG_CONFIG_HOME)) {
-    return { ...importSource, root: path.join(env.XDG_CONFIG_HOME, 'opencode', 'skills') };
+  const configHome = xdgConfigHome(env);
+  if (normalized === 'opencode' && configHome) {
+    return { ...importSource, root: path.join(configHome, 'opencode', 'skills') };
   }
   return { ...importSource };
 }
