@@ -6,11 +6,12 @@ import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, inspectTargets, installSkill, loadDevice, loadLocalDevice, planLinks, sweepUnusedSkills, uninstallSkill } from '../src/core/device.js';
+import { skillAssignmentTargets } from '../src/core/device-assignments.js';
 import { writeJson } from '../src/core/fs.js';
 import { git } from '../src/core/git.js';
 import { generateGroups } from '../src/core/groups.js';
 import { importGlobalInstructionsProfile, reconcileGlobalInstructionProviders } from '../src/core/instructions.js';
-import { renderSkillDeviceMatrix, skillAssignmentTargets } from '../src/core/matrix.js';
+import { renderSkillDeviceMatrix } from '../src/core/matrix.js';
 import { addSkillToVault, deleteSkillFromVault, saveRegistry } from '../src/core/registry.js';
 
 test('a target cannot use a regular file as its install or scan directory', async (t) => {

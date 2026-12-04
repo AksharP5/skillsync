@@ -2,8 +2,6 @@ import stringWidth from 'fast-string-width';
 
 import { skillAssignmentTargets } from './device-assignments.js';
 
-export { skillAssignmentTargets } from './device-assignments.js';
-
 export function assignedSkillNames(device) {
   return new Set([
     ...Object.keys(device.installed || {}),

@@ -83,7 +83,7 @@ export async function discoverSkillFolders(root, { fullDepth = false, skipVendor
       throw error;
     });
     if (skillFile?.isFile()) {
-      const name = await readSkillName(dir) || path.basename(dir);
+      const name = await readSkillName(dir);
       results.push({ name, path: dir, relative });
       if (!fullDepth) return;
     }

@@ -1,12 +1,16 @@
+import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { lstat, mkdir, readFile, stat, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { writeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { checkVault } from '../src/core/check.js';
 import { addTarget, installSkill } from '../src/core/device.js';
+import { git } from '../src/core/git.js';
 import { loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
@@ -86,6 +90,47 @@ test('sync rejects unsafe content outside skills before creating assigned projec
     /Possible GitHub token: notes\.txt/,
   );
   await assert.rejects(() => lstat(path.join(targetPath, 'example')), { code: 'ENOENT' });
+});
+
+async function seedPushingVault(t) {
+  const root = await tempDir(t, 'skillsync-sync-push-');
+  const remote = path.join(root, 'remote.git');
+  await initGitVault(path.join(root, 'vault'), remote);
+  const seeded = await seedAssignedTarget(root, { skills: { example: '# Example\n' }, autoImport: false });
+  await writeFile(path.join(seeded.vaultPath, 'notes.json'), '{}');
+  await publishGitVault(seeded.vaultPath, remote, 'seed');
+  await syncVault(seeded.options);
+  return { ...seeded, remote };
+}
+
+test('a pushing sync checks the vault again only when reconciliation leaves changes to commit', async (t) => {
+  const { vaultPath, targetPath, options } = await seedPushingVault(t);
+  const notes = path.join(vaultPath, 'notes.json');
+  const head = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
+
+  let reads = 0;
+  await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+    if (file === notes) reads++;
+    return readFile(file, ...args);
+  }, () => syncVault(options));
+  assert.ok(reads <= 2, `Read notes.json ${reads} times during an idle sync`);
+
+  // Only the device report, written after reconciliation's check, records this name.
+  await writeSkill(path.join(targetPath, `ghp_${'a'.repeat(25)}`), '# Local\n');
+  await assert.rejects(() => syncVault(options), /Possible GitHub token: state\/local\.json/);
+  assert.equal((await git(['rev-parse', 'HEAD'], vaultPath)).stdout, head);
+});
+
+test('sync does not publish a skill a commit hook changed after its registry hash was taken', async (t) => {
+  const { vaultPath, options, remote } = await seedPushingVault(t);
+  const published = (await git(['rev-parse', 'main'], remote)).stdout;
+  const skill = path.join(vaultPath, 'skills', 'example', 'SKILL.md');
+  await writeFile(path.join(vaultPath, '.git', 'hooks', 'pre-commit'),
+    '#!/bin/sh\necho "<!-- formatted -->" >> skills/example/SKILL.md && git add skills/example/SKILL.md\n', { mode: 0o755 });
+  await writeFile(skill, '# Edited\n');
+
+  await assert.rejects(() => syncVault(options), /Registry hash is stale: example/);
+  assert.equal((await git(['rev-parse', 'main'], remote)).stdout, published);
 });
 
 test('malformed plugin reports from other devices do not stop skill sync, and ours is never published', async (t) => {
