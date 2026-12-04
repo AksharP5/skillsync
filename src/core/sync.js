@@ -293,6 +293,7 @@ async function sync({
     autoImported: [],
     restoredSkills: [],
     autoImportConflicts: [],
+    skippedSkills: [],
     instructionProviderConflicts: [],
     instructionProviderBackups: [],
     plugins: null,
@@ -350,6 +351,7 @@ async function sync({
         }
         const inventoryRevision = await readInventoryRevision(vaultPath);
         const scanned = await scanTargets({ vaultPath, deviceId, save: false });
+        result.skippedSkills = scanned.skipped;
         if (pull) {
           const pruned = await sweepUnusedSkills({
             vaultPath, deviceId, detected: scanned.detected, inventoryRevision,

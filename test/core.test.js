@@ -436,23 +436,29 @@ test('scan preserves each local path and publishes one path-free record per skil
   }
 });
 
-test('a skill folder named without ASCII letters is detected by its folder name and does not block sync', async () => {
+test('skill folders named without ASCII letters sync under their folder names unless the name is decomposed', async () => {
   const root = await tempDir();
   const vaultPath = path.join(root, 'vault');
   const targetPath = path.join(root, 'claude-skills');
   const options = { vaultPath, deviceId: 'local' };
   await makeSkill(path.join(vaultPath, 'skills'), 'demo');
   await rebuildRegistry(vaultPath);
-  await addTarget({ ...options, name: 'claude', targetPath, autoImport: false });
+  await addTarget({ ...options, name: 'claude', targetPath });
   await installSkill({ ...options, skillName: 'demo', targets: ['claude'] });
+  await scanTargets(options);
   await makeSkill(targetPath, '翻译', '---\nname: 翻译\n---\n# Translate\n');
   await makeSkill(targetPath, '校对', '# Proofread\n');
+  // Git on macOS would commit this decomposed spelling as the composed 한글.
+  const decomposed = await makeSkill(targetPath, '한글'.normalize('NFD'), '# Hangul\n');
 
-  await syncVault({ ...options, pull: false, pushChanges: false });
+  const result = await syncVault({ ...options, pull: false, pushChanges: false });
 
   assert.equal((await lstat(path.join(targetPath, 'demo'))).isSymbolicLink(), true);
-  assert.deepEqual((await loadDevice(vaultPath, options.deviceId)).detected.claude.map(({ name }) => name).sort(),
-    ['demo', '校对', '翻译']);
+  assert.deepEqual(result.autoImported.map(({ name }) => name).sort(), ['校对', '翻译']);
+  assert.equal(await readlink(path.join(targetPath, '翻译')), path.join('..', 'vault', 'skills', '翻译'));
+  assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills).sort(), ['demo', '校对', '翻译']);
+  assert.deepEqual(result.skippedSkills.map((skipped) => skipped.path), [decomposed]);
+  await assert.rejects(addSkillToVault({ vaultPath, sourcePath: decomposed }), /decomposed Unicode name/);
 });
 
 test('new targets auto-adopt by default and can be disabled for an entire device', async () => {

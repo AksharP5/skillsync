@@ -1999,6 +1999,7 @@ async function syncCommand({ flags }) {
   for (const conflict of result.autoImportConflicts || []) {
     console.log(`Skipped auto-adoption conflict for ${conflict.name} at ${conflict.path}.${conflict.reason ? `\n${conflict.reason}` : ''}`);
   }
+  for (const skipped of result.skippedSkills) console.log(`Skipped: ${skipped.reason}`);
   printInstructionSyncMessages(result);
   printPluginSyncMessages(result);
   if (result.prunedSkills?.length) {
@@ -2027,6 +2028,7 @@ async function scanCommand({ flags }) {
     const discovered = skill.new ? ', new' : '';
     console.log(`- ${skill.name} [${skill.target}, ${state}${discovered}]`);
   }
+  for (const skipped of report.skipped) console.log(`Skipped: ${skipped.reason}`);
 }
 
 async function checkCommand() {
@@ -2129,6 +2131,7 @@ async function daemon({ flags }) {
       for (const conflict of result.autoImportConflicts || []) {
         console.warn(`[${new Date().toISOString()}] auto-adoption conflict for ${conflict.name} at ${conflict.path}${conflict.reason ? `: ${conflict.reason}` : ''}`);
       }
+      for (const skipped of result.skippedSkills) console.warn(`[${new Date().toISOString()}] skipped: ${skipped.reason}`);
       printInstructionSyncMessages(result, `[${new Date().toISOString()}] `);
       printPluginSyncMessages(result, `[${new Date().toISOString()}] `, { onlyChanged: true });
       if (result.prunedSkills?.length) {

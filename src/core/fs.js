@@ -133,7 +133,17 @@ export async function readSkillName(skillDir) {
       if (slug) return slug;
     }
   }
-  return slugifySkillName(path.basename(skillDir));
+  const folder = path.basename(skillDir);
+  const slug = slugifySkillName(folder);
+  if (slug) return slug;
+  // Git on macOS commits decomposed names composed, so other devices would see a different skill name.
+  if (folder !== folder.normalize('NFC')) {
+    throw Object.assign(
+      new Error(`Skill folder ${skillDir} has a decomposed Unicode name, which Git may spell differently on other devices. Rename the folder or add an ASCII name to its SKILL.md.`),
+      { code: 'SKILLSYNC_DECOMPOSED_NAME' },
+    );
+  }
+  return folder;
 }
 
 async function walk(dirPath, root, files) {

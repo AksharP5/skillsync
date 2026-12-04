@@ -1242,13 +1242,12 @@ async function detectTargets({ vaultPath, device }) {
   for (const [targetName, targetConfig] of Object.entries(device.targets)) {
     const scanPath = path.resolve(expandHome(targetConfig.scan_path || targetConfig.path));
     if (!scans.has(scanPath)) scans.set(scanPath, await findLocalSkills(scanPath, vaultPath));
-    const skills = scans.get(scanPath);
-    detected[targetName] = skills.map((skill) => ({
+    detected[targetName] = scans.get(scanPath).skills.map((skill) => ({
       ...skill,
       in_vault: Object.hasOwn(registry.skills, skill.name),
     }));
   }
-  return detected;
+  return { detected, skipped: [...scans.values()].flatMap((scan) => scan.skipped) };
 }
 
 function detectedSkillKey(skill) {
@@ -1272,7 +1271,7 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
     if (!Array.isArray(previous)) continue;
     const previousKeys = new Set(previous.map(detectedSkillKey));
     const scanRoot = path.resolve(expandHome(targetConfig.scan_path || targetConfig.path));
-    const skills = await findLocalSkills(scanRoot, vaultPath);
+    const { skills } = await findLocalSkills(scanRoot, vaultPath);
     const installRoot = path.resolve(expandHome(targetConfig.path));
     const canonicalScanRoot = await realpath(scanRoot).catch(() => scanRoot);
     const canonicalInstallRoot = await realpath(installRoot).catch(() => installRoot);
@@ -1353,10 +1352,10 @@ export async function hasSymlinkBelowRoot(childPath, rootPath) {
 export async function scanTargets({ vaultPath, deviceId = defaultDeviceId(), save = true }) {
   const inventoryRevision = save ? await readInventoryRevision(vaultPath) : undefined;
   const device = await loadLocalDevice(vaultPath, deviceId);
-  const detected = await detectTargets({ vaultPath, device });
+  const { detected, skipped } = await detectTargets({ vaultPath, device });
   device.detected = detected;
   if (save) await saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
-  return device;
+  return { ...device, skipped };
 }
 
 export async function isManagedSkillPath({ vaultPath, device, targetName, skill }) {
@@ -1377,7 +1376,7 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
 
 export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId() }) {
   const device = await loadLocalDevice(vaultPath, deviceId, { ensure: false });
-  const detected = await detectTargets({ vaultPath, device });
+  const { detected, skipped } = await detectTargets({ vaultPath, device });
   const skills = [];
   for (const [targetName, entries] of Object.entries(detected)) {
     const previous = new Set((device.detected[targetName] || []).map(detectedSkillKey));
@@ -1402,15 +1401,17 @@ export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId() }
     version: 1,
     device_id: device.device_id,
     skills,
+    skipped,
   };
 }
 
 async function findLocalSkills(scanPath, vaultPath) {
   const root = path.resolve(scanPath);
-  if (!await exists(root)) return [];
+  const skills = [];
+  const skipped = [];
+  if (!await exists(root)) return { skills, skipped };
   const vaultSkills = await realpathOrResolve(path.join(vaultPath, 'skills'));
   const ancestors = new Set();
-  const skills = [];
 
   // `vendor` is inherited from the nearest plugin bundle or Claude sync bucket above `current`.
   async function walk(current, vendor) {
@@ -1422,7 +1423,12 @@ async function findLocalSkills(scanPath, vaultPath) {
       const marker = !linked && (await lstat(current)).isDirectory()
         ? await ownedCopyMarker(current, vaultPath)
         : null;
-      const name = linked ? path.basename(canonical) : marker?.skill || await readSkillName(current) || path.basename(current);
+      const name = linked ? path.basename(canonical) : marker?.skill || await readSkillName(current).catch((error) => {
+        if (error.code !== 'SKILLSYNC_DECOMPOSED_NAME') throw error;
+        skipped.push({ path: current, reason: error.message });
+        return null;
+      });
+      if (name === null) return;
       assertSafePathSegment(name, `Detected skill name at ${current}`);
       skills.push({
         name,
@@ -1448,7 +1454,8 @@ async function findLocalSkills(scanPath, vaultPath) {
   }
 
   await walk(root);
-  return skills.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
+  skills.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
+  return { skills, skipped };
 }
 
 async function scanEntryInfo(filePath) {

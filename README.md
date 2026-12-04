@@ -375,7 +375,7 @@ When a same-named skill already exists in the vault, SkillSync keeps identical c
 
 Repeating `add` for unchanged content with the same targets preserves its registry timestamp and vault history. Adding a destination or overwriting changed content still syncs normally.
 
-Managed links and copies are detected by their vault name, even when `SKILL.md` retains the source name. Unmanaged folders still use `SKILL.md` frontmatter when present. A folder like `翻译`, whose frontmatter name and folder name have no ASCII letters or digits, keeps its folder name as written, the same name `skillsync import` gives it.
+Managed links and copies are detected by their vault name, even when `SKILL.md` retains the source name. Unmanaged folders still use the `SKILL.md` frontmatter name when present, otherwise the folder name. The name is lowercased, and characters other than ASCII letters, digits, `.`, `_` and `-` become hyphens. If neither name keeps any of those characters, as with a folder named `翻译`, the folder name is used as written. `skillsync add` and `skillsync import` name skills the same way. A folder that would be named as written but is spelled in decomposed Unicode is skipped with a warning, because Git on macOS can store it under a different spelling. Rename it or add an ASCII `name` to its `SKILL.md`.
 
 Some skills in agent folders belong to the agent itself. SkillSync still detects them, so a vault copy of one stays protected from unassigned-skill cleanup, but it never offers to import, adopt, replace or remove them. Vendor skills stop being offered after the next sync or scan, which records them. `skillsync scan` labels them as not offered. Vendor skills are those below one of these folders:
 
