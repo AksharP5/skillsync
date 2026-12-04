@@ -639,14 +639,10 @@ async function restoreInstructionBackups(backups, error, { onlyMissing = false }
   const rollbackErrors = [];
   const retained = [];
   // A moved or replaced directory alias can hide the backup's spelling; its physical directory still holds it.
-  const reachable = async ({ backup, physical }) => {
-    if (!physical) return backup;
-    const info = await pathInfo(backup).catch((error) => {
-      if (error.code === 'ENOTDIR') return null;
-      throw error;
-    });
-    return info ? backup : physical;
-  };
+  // This only chooses a path to report, so a failed lookup must not stop the rollback.
+  const reachable = async ({ backup, physical }) => (
+    !physical || await pathInfo(backup).catch(() => null) ? backup : physical
+  );
   for (const entry of [...backups].reverse()) {
     const { destination, backup } = entry;
     try {

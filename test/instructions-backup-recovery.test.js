@@ -190,6 +190,41 @@ test('failed instruction restoration keeps its backup and still restores other a
   assert.equal(await readFile(destinations[2], 'utf8'), contents[2]);
 });
 
+test('an unreadable backup directory still restores the other files and reports the kept backup',
+  { skip: !process.getuid || process.getuid() === 0 }, async (t) => {
+    const root = await tempDir(t, 'skillsync-instruction-unreadable-', { restoreWritePermissions: true });
+    const destinations = ['first', 'second', 'third'].map((name) => path.join(root, name, 'AGENTS.md'));
+    for (const destination of destinations) {
+      await mkdir(path.dirname(destination));
+      await writeFile(destination, `# ${path.basename(path.dirname(destination))}\n`);
+    }
+    const backupFailure = Object.assign(new Error('Backup filesystem unavailable'), { code: 'EIO' });
+    await scopedMock(t, 'rename', async (originalRename, source, destination) => {
+      if (source === destinations[2]) {
+        await chmod(path.dirname(destinations[1]), 0o000);
+        throw backupFailure;
+      }
+      return originalRename(source, destination);
+    }, async () => {
+      await assert.rejects(() => importGlobalInstructionsProfile({
+        vaultPath: path.join(root, 'vault'),
+        deviceId: 'local',
+        profile: 'shared',
+        sourcePath: destinations[0],
+        targetPaths: destinations,
+      }), (error) => {
+        assert.ok(error instanceof AggregateError);
+        assert.equal(error.errors[0], backupFailure);
+        assert.match(error.message, new RegExp(`Could not restore ${destinations[1]}; backup retained at ${path.dirname(destinations[1])}/AGENTS\\.md\\.skillsync-backup-`));
+        return true;
+      });
+    });
+    assert.equal(await readFile(destinations[0], 'utf8'), '# first\n');
+    await chmod(path.dirname(destinations[1]), 0o755);
+    const [kept] = (await readdir(path.dirname(destinations[1]))).filter((name) => name.includes('.skillsync-backup-'));
+    assert.equal(await readFile(path.join(path.dirname(destinations[1]), kept), 'utf8'), '# second\n');
+  });
+
 for (const failure of ['detachment', 'assignment', 'path-state']) {
   test(`failed instruction ${failure} restores the import source and permits retry`,
     { skip: !process.getuid || process.getuid() === 0 }, async (t) => {
