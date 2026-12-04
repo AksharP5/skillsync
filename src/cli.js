@@ -1541,15 +1541,38 @@ async function targetsMatchingSourcePath({ config, skillName, sourcePath, prefer
   return matching;
 }
 
-async function installManagedSkill({ config, skillName, targets, sourcePath }) {
-  if (!targets.length) return { replaceUnmanagedPaths: [] };
-  await ensureSkillInRegistry(config.repoPath, skillName);
-  await installSkill({ vaultPath: config.repoPath, deviceId: config.deviceId, skillName, targets });
-  if (!sourcePath) return { replaceUnmanagedPaths: [] };
-  const matches = await targetsMatchingSourcePath({ config, skillName, sourcePath, preferredTargets: targets });
+// Statuses whose source folder is replaced by the projection when it sits in a selected target.
+const linkedStatuses = {
+  added: 'added-and-linked',
+  identical: 'consolidated',
+  'kept-vault': 'replaced-local-with-vault',
+  overwritten: 'overwritten-and-linked',
+};
+
+async function installAddedSkills({ config, results, targets }) {
+  const installed = results.filter(({ status }) => status !== 'skipped-conflict');
+  if (!targets.length || !installed.length) return;
+  // Skills copied in this run are already registered; reused vault copies may have stale entries.
+  for (const { name, status } of installed) {
+    if (status === 'identical' || status === 'kept-vault') await ensureSkillInRegistry(config.repoPath, name);
+  }
+  await installSkills({
+    vaultPath: config.repoPath,
+    deviceId: config.deviceId,
+    skillNames: installed.map(({ name }) => name),
+    targets,
+  });
+}
+
+async function installAddedSkill({ config, result, targets, sourcePath }) {
+  await installAddedSkills({ config, results: [result], targets });
+  if (!targets.length || !Object.hasOwn(linkedStatuses, result.status)) return result;
+  const matches = await targetsMatchingSourcePath({ config, skillName: result.name, sourcePath, preferredTargets: targets });
+  if (!matches.length) return result;
   return {
-    replacedTarget: matches[0],
-    replaceUnmanagedPaths: matches.length && await exists(sourcePath) ? [path.resolve(sourcePath)] : [],
+    ...result,
+    status: linkedStatuses[result.status],
+    replaceUnmanagedPaths: await exists(sourcePath) ? [path.resolve(sourcePath)] : [],
   };
 }
 
@@ -1575,22 +1598,15 @@ async function renamedSkillName({ explicit, currentName }) {
   return input({ message: `New vault name for ${currentName}:`, default: `${currentName}-local` });
 }
 
+// Callers install the returned skill with installAddedSkill or installAddedSkills.
 async function addSkillWithConflictResolution({ config, sourcePath, name, flags, targets = [] }) {
   const comparison = await compareSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
-  async function installResult(skillName, status, replacementStatus) {
-    const managed = await installManagedSkill({ config, skillName, targets, sourcePath });
-    return {
-      name: skillName,
-      status: managed.replacedTarget ? replacementStatus : status,
-      replaceUnmanagedPaths: managed.replaceUnmanagedPaths,
-    };
-  }
   if (comparison.status === 'new') {
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
-    return installResult(added.name, 'added', 'added-and-linked');
+    return { name: added.name, status: 'added' };
   }
   if (comparison.status === 'identical') {
-    return installResult(comparison.name, 'identical', 'consolidated');
+    return { name: comparison.name, status: 'identical' };
   }
 
   console.log(`\n${comparison.name} already exists in the vault with different content.`);
@@ -1601,20 +1617,18 @@ async function addSkillWithConflictResolution({ config, sourcePath, name, flags,
   if (action === 'use-vault') {
     if (!targets.length) {
       console.log(`Keeping vault version for ${comparison.name}; local/source copy was left unchanged because no matching local target is configured.`);
-      return { name: comparison.name, status: 'kept-vault' };
     }
-    return installResult(comparison.name, 'kept-vault', 'replaced-local-with-vault');
+    return { name: comparison.name, status: 'kept-vault' };
   }
 
   if (action === 'overwrite-vault') {
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name, overwrite: true });
-    return installResult(added.name, 'overwritten', 'overwritten-and-linked');
+    return { name: added.name, status: 'overwritten' };
   }
 
   if (action === 'rename') {
     const newName = await renamedSkillName({ explicit: flags['--as'] ?? flags['--name'], currentName: comparison.name });
     const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name: newName });
-    await installManagedSkill({ config, skillName: added.name, targets });
     return { name: added.name, status: 'renamed' };
   }
 
@@ -1651,13 +1665,14 @@ async function addSkill({ args: [source], flags }) {
   if (remoteOnly) throw new Error(`${remoteOnly} requires a Git source. A local source must be a single skill folder.`);
   const config = await configured();
   const targets = await chooseInstallTargets(config, flags);
-  const result = await addSkillWithConflictResolution({
+  const added = await addSkillWithConflictResolution({
     config,
     sourcePath,
     name: flags['--name'],
     flags,
     targets,
   });
+  const result = await installAddedSkill({ config, result: added, targets, sourcePath });
   await publishLocalChanges(config, { replaceUnmanagedPaths: result.replaceUnmanagedPaths });
   console.log(resultSummary(result));
 }
@@ -1696,17 +1711,22 @@ async function addRemoteSkills(source, flags) {
     const config = await configured();
     const targets = await chooseInstallTargets(config, flags);
     const results = [];
-    for (const skill of selected) {
-      const result = await addSkillWithConflictResolution({
-        config,
-        sourcePath: skill.path,
-        name: name || skill.name,
-        flags,
-        targets,
-      });
-      results.push(result);
+    try {
+      for (const skill of selected) {
+        results.push(await addSkillWithConflictResolution({
+          config,
+          sourcePath: skill.path,
+          name: name || skill.name,
+          flags,
+          targets,
+        }));
+      }
+    } finally {
+      // One assignment write for the batch. A failed skill still leaves earlier additions assigned.
+      // Temporary clones can never sit inside a target, so no source folder needs replacing.
+      await installAddedSkills({ config, results, targets });
     }
-    await publishLocalChanges(config, { replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []) });
+    await publishLocalChanges(config);
 
     console.log(`Processed ${results.length} skill${results.length === 1 ? '' : 's'} from ${source}:`);
     for (const result of results) console.log(`- ${resultSummary(result)}`);
@@ -1750,13 +1770,14 @@ async function importSkills({ args: [agent], flags }) {
       sourcePath: skill.path,
       preferredTargets: [importSource.name],
     });
-    const result = await addSkillWithConflictResolution({
+    const added = await addSkillWithConflictResolution({
       config,
       sourcePath: skill.path,
       name: skill.name,
       flags,
       targets,
     });
+    const result = await installAddedSkill({ config, result: added, targets, sourcePath: skill.path });
     results.push(result);
     console.log(resultSummary(result));
   }

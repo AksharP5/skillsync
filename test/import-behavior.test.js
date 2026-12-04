@@ -360,3 +360,35 @@ test('renaming an add conflict honors target and global assignments while preser
   assert.equal(await readFile(path.join(source, 'SKILL.md'), 'utf8'), '---\nname: shared\n---\n# Local\n');
   assert.equal(await readFile(path.join(original, 'SKILL.md'), 'utf8'), '---\nname: shared\n---\n# Vault\n');
 });
+
+test('remote add assigns every reusable skill and keeps earlier additions assigned when a later one fails', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const target = path.join(home, '.codex', 'skills');
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: target, autoImport: false });
+  await makeSkill(path.join(vault, 'skills'), 'differs', '# Vault');
+  await makeSkill(path.join(vault, 'skills'), 'same', '# Same');
+  await rebuildRegistry(vault);
+  const source = path.join(home, 'remote');
+  for (const [name, body] of [['alpha', '# Alpha'], ['differs', '# Remote'], ['same', '# Same'], ['zeta', '# Zeta']]) {
+    await makeSkill(source, name, body);
+  }
+  await commitFixture(source);
+  const env = {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'https://github.com/example/mixed.git',
+  };
+
+  await assert.rejects(
+    () => cli(['add', 'example/mixed', '--target', 'codex', '--conflict', 'rename'], env),
+    /--conflict rename requires --as <new-name> for differs/,
+  );
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, { alpha: ['codex'] });
+
+  const { stdout } = await cli(['add', 'example/mixed', '--target', 'codex'], env);
+  assert.match(stdout, /- alpha: already identical in vault\n- differs: skipped because vault version differs\n- same: already identical in vault\n- zeta: added to vault\n/);
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, {
+    alpha: ['codex'], same: ['codex'], zeta: ['codex'],
+  });
+  assert.deepEqual((await readdir(target)).sort(), ['alpha', 'same', 'zeta']);
+});
