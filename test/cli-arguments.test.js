@@ -365,9 +365,10 @@ async function runMenu({ home, run }, choices, inputs = [], confirmations = []) 
   const preload = await writePromptPreload(home, `const choices = ${JSON.stringify(choices)};
 const inputs = ${JSON.stringify(inputs)};
 const confirmations = ${JSON.stringify(confirmations)};
-export async function select({ choices: offered }) {
+export async function select({ message, choices: offered }) {
   const next = choices.shift();
   if (!offered.some(({ value }) => value === next)) throw new Error('Unexpected menu choice: ' + next);
+  console.log('selected ' + next + ' from ' + message);
   return next;
 }
 export async function input() { return inputs.shift(); }
@@ -428,16 +429,39 @@ test('the TUI treats paths, target names and profile names as literal values', a
   assert.equal(report.instructions.agents.applied_profile, '-h');
   assert.equal((await git(['show', 'main:globals/agents/-h.md'], remote)).stdout, '# Selected instructions\n');
 
+  // Each rejected answer prints its error and returns to the menu, where Quit ends the session cleanly.
   const before = await snapshot();
   for (const [choices, inputs, error] of [
-    [['targets', 'add'], ['', 'extra-target', ''], /Target name must be one non-empty path segment/],
-    [['targets', 'add'], ['../outside', 'extra-target', ''], /Target name must be one non-empty path segment/],
-    [['settings', 'toggle-instructions', 'import'], ['--from', ''], /Missing value for --name/],
-    [['settings', 'toggle-instructions', 'fork'], ['../outside'], /Instruction profile must be one non-empty path segment/],
+    [['add'], [''], /skillsync: Usage: skillsync add /],
+    [['targets', 'add'], ['', 'extra-target', ''], /skillsync: Target name must be one non-empty path segment/],
+    [['targets', 'add'], ['../outside', 'extra-target', ''], /skillsync: Target name must be one non-empty path segment/],
+    [['settings', 'toggle-instructions', 'import'], ['--from', ''], /skillsync: Missing value for --name/],
+    [['settings', 'toggle-instructions', 'fork'], ['../outside'], /skillsync: Instruction profile must be one non-empty path segment/],
   ]) {
-    await assert.rejects(runMenu(fixtureState, choices, inputs), error);
+    const { stdout, stderr } = await runMenu(fixtureState, [...choices, 'quit'], inputs);
+    assert.match(stderr, error);
+    assert.match(stdout, /^selected quit from SkillSync$/m);
     assert.deepEqual(await snapshot(), before, JSON.stringify(inputs));
   }
+});
+
+test('Ctrl+C in a nested TUI prompt exits without reopening the menu', async (t) => {
+  const { home, run } = await fixture(t);
+  const preload = await writePromptPreload(home, `const choices = ['add', 'quit'];
+export async function select({ message }) {
+  console.log('menu: ' + message);
+  return choices.shift();
+}
+export async function input() {
+  throw Object.assign(new Error('User force closed the prompt with SIGINT'), { name: 'ExitPromptError' });
+}
+`);
+  await assert.rejects(run([], ['--import', preload]), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stderr, /skillsync: User force closed the prompt with SIGINT/);
+    assert.deepEqual(error.stdout.match(/menu: .*/g), ['menu: SkillSync']);
+    return true;
+  });
 });
 
 test('documented aliases, option order and dashed paths keep working', async (t) => {
