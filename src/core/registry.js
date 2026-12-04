@@ -9,7 +9,7 @@ import { checkSkillFolder } from './check.js';
 import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
-import { git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, withVaultReferences } from './git.js';
+import { git, gitPrivatePath, hashSyncedDirectory, ignoredSkillPaths, withVaultReferences } from './git.js';
 import {
   assertSafePathSegment,
   copyDir,
@@ -340,12 +340,14 @@ export async function buildRegistry(vaultPath, previousSkills = {}) {
   const skillsDir = path.join(vaultPath, 'skills');
   const entries = await readdir(skillsDir, { withFileTypes: true });
   const registry = emptyRegistry();
-  const ignoredPaths = await ignoredGitPaths(vaultPath);
+  const ignoredPaths = await ignoredSkillPaths(vaultPath);
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
     const skillName = assertSafePathSegment(entry.name, 'Skill name');
     if (!await exists(path.join(skillsDir, skillName, 'SKILL.md'))) continue;
-    registry.skills[skillName] = await registryEntryForSkill(vaultPath, skillName, ignoredPaths, previousSkills[skillName]);
+    registry.skills[skillName] = await registryEntryForSkill(
+      vaultPath, skillName, ignoredPaths.get(skillName) ?? [], previousSkills[skillName],
+    );
   }
   return registry;
 }
