@@ -890,22 +890,25 @@ export async function syncPlugins({
   warnings.push(...inspection.warnings || []);
   const localPath = await localPluginStatePath(vaultPath, agent);
   const local = await readLocalPluginState(localPath);
+  let effectiveProfile = () => null;
   if (profile) {
+    const stored = profile;
     const [assignments, states, removed] = await Promise.all([
-      profile.auto_adopt ? listPluginAssignments(vaultPath, agent) : [],
-      profile.auto_adopt ? listPluginStates(vaultPath, agent, warnings) : [],
-      loadRemovedPlugins(vaultPath, profile.name, agent),
+      stored.auto_adopt ? listPluginAssignments(vaultPath, agent) : [],
+      stored.auto_adopt ? listPluginStates(vaultPath, agent, warnings) : [],
+      loadRemovedPlugins(vaultPath, stored.name, agent),
     ]);
-    profile = effectivePluginProfile(profile, {
+    effectiveProfile = ({ available, installed, marketplaces }) => effectivePluginProfile(stored, {
       assignments,
       states,
       deviceId,
-      installed: inspection.available ? inspection.installed : null,
-      marketplaces: inspection.marketplaces,
+      installed: available ? installed : null,
+      marketplaces,
       removed,
     });
   }
-  const profileHash = profile ? pluginProfileHash(profile) : null;
+  profile = effectiveProfile(inspection);
+  let profileHash = profile ? pluginProfileHash(profile) : null;
   const failed = new Map(Object.entries(local.failed)
     .filter(([selector, failure]) => failure?.profile_hash === profileHash && profile?.plugins.includes(selector)));
   const installErrors = [];
@@ -921,6 +924,11 @@ export async function syncPlugins({
         installErrors.push(`Could not install ${selector}; ${reason}`);
       }
       inspection = await inspectPlugins({ agent, commandAvailable, runCommand, claudeConfigDir });
+      // A new install can bring the first plugin from a marketplace, which adds its source.
+      if (inspection.available) {
+        profile = effectiveProfile(inspection);
+        profileHash = pluginProfileHash(profile);
+      }
     }
   }
   for (const plugin of inspection.installed) failed.delete(plugin.selector);
@@ -929,7 +937,7 @@ export async function syncPlugins({
   const inspectionErrors = inspection.error ? [inspection.error] : [];
   const nextLocal = {
     ...local,
-    failed: Object.fromEntries(failed),
+    failed: Object.fromEntries([...failed].map(([selector, { reason }]) => [selector, { profile_hash: profileHash, reason }])),
     warnings: [...new Set([...inspectionErrors, ...warnings])],
   };
   // Lets the daemon log a problem once instead of every cycle.

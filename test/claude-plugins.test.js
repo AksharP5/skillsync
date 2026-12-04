@@ -285,6 +285,37 @@ test("an unused local marketplace never decides where another device's plugin co
   assert.deepEqual(updateTargets, { marketplaces: ['mk'], plugins: ['foo@mk'] });
 });
 
+test('a first install publishes the marketplace source it used and updates that marketplace', async (t) => {
+  const vaultPath = await tempDir(t);
+  const claudeConfigDir = await tempDir(t);
+  await seedSharedPluginProfile(vaultPath, ['alpha', 'beta'], {
+    plugins: ['bar@mk', 'foo@mk'], autoAdopt: true, agent: 'claude',
+  });
+  const mk = { name: 'mk', source: 'github', repo: 'org/mk' };
+  const alpha = fakeClaude({
+    plugins: [],
+    marketplaces: [mk],
+    fail: (call) => call.startsWith('plugin install bar@mk') && new Error('install failed'),
+  });
+  const beta = fakeClaude({ plugins: ['bar@mk', 'foo@mk'], marketplaces: [mk] });
+  const sync = (deviceId, claude) => syncPlugins({ vaultPath, deviceId, agent: 'claude', ...claude, claudeConfigDir });
+
+  const alphaState = await sync('alpha', alpha);
+  const installs = changes(alpha.calls);
+  alpha.calls.length = 0;
+  await sync('alpha', alpha);
+  const betaState = await sync('beta', beta);
+
+  assert.deepEqual(installs, [
+    'plugin install bar@mk --scope user --json',
+    'plugin install foo@mk --scope user --json',
+  ]);
+  assert.equal(alphaState.profile_hash, betaState.profile_hash);
+  assert.deepEqual(alphaState.updateTargets, { marketplaces: ['mk'], plugins: ['foo@mk'] });
+  // The failed install waits for a manual sync even though the first install added a source.
+  assert.deepEqual(changes(alpha.calls), []);
+});
+
 test('Claude profile display and installs use only recorded portable marketplace sources', async (t) => {
   const home = await tempDir(t);
   const vaultPath = path.join(home, 'vault');
