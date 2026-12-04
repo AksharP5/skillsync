@@ -210,7 +210,7 @@ skillsync instructions fork workstation-personal
 
 Editing a shared profile updates every device assigned to that profile. View profiles, assignments, pending changes, and unmanaged global files with `skillsync instructions status`. SkillSync preserves replaced local paths as timestamped backups and never overwrites unmanaged replacements during background sync.
 
-If instruction setup fails, SkillSync restores backed-up local files at destinations that are still missing, so you can repair the reported error and retry. Successfully created managed links stay in place with their original backups retained. Automatic Claude adoption prepares its managed link before other instruction projections run, and restores the original local file if saving its configuration fails. If restoration also fails, the error identifies the retained backups and their original destinations.
+If instruction setup fails, SkillSync restores backed-up local files at destinations that are still missing, so you can repair the reported error and retry. Successfully created managed links stay in place with their original backups retained, and the error lists those backups. Automatic Claude adoption prepares its managed link before other instruction projections run, and restores the original local file if saving its configuration fails. If restoration also fails, the error identifies the retained backups and their original destinations.
 
 If a fork fails before any device selects or reports its new profile, SkillSync removes that unused profile so the same fork command can retry. An already selected or partly applied fork stays complete; repair the reported error and select it with `skillsync instructions use <name>`.
 
@@ -222,7 +222,7 @@ Instruction destinations are saved as absolute paths when you import, select, en
 
 After a profile switch, the old profile remains available while any device still selects it or reports it as applied. If another device selects or applies a profile before its removal is pushed, sync restores it before retrying the push. If the removal was published first, sync rejects a new assignment to that profile. Select an available profile or disable the assignment, then sync again.
 
-Disabling leaves standalone local copies, including links left by an interrupted profile switch. Replacing managed paths with an explicit `--path` or `--from` also leaves the old linked files as standalone copies, except `~/.claude/CLAUDE.md` while Claude Code is installed, which follows the newly selected profile. Project-specific `AGENTS.md` and `CLAUDE.md` files are not affected.
+Disabling leaves standalone local copies, including links left by an interrupted profile switch. Replacing managed paths with an explicit `--path` or `--from` also leaves the old linked files as standalone copies, except `~/.claude/CLAUDE.md` while Claude Code is installed, which follows the newly selected profile. A file the new path reaches through a directory symlink stays linked, and so does one it reaches through alternate casing on a case-insensitive filesystem, under the name it was saved with. Project-specific `AGENTS.md` and `CLAUDE.md` files are not affected.
 
 Unlinking a managed file leaves a standalone local copy unless another configured path reaches the same directory entry. A directory symlink or alternate casing on a case-insensitive filesystem can make two paths reach one entry. The remaining path stays linked to the profile. If writing a standalone copy fails, the managed link is kept so the operation can be retried.
 
@@ -375,7 +375,7 @@ When a same-named skill already exists in the vault, SkillSync keeps identical c
 
 Repeating `add` for unchanged content with the same targets preserves its registry timestamp and vault history. Adding a destination or overwriting changed content still syncs normally.
 
-Managed links and copies are detected by their vault name, even when `SKILL.md` retains the source name. Unmanaged folders still use `SKILL.md` frontmatter when present.
+Managed links and copies are detected by their vault name, even when `SKILL.md` retains the source name. Unmanaged folders still use the `SKILL.md` frontmatter name when present, otherwise the folder name. When neither contains an ASCII letter, digit, `.`, `_` or `-`, as with a folder named `翻译`, the folder name is used as written, unless it is spelled in decomposed Unicode, which Git on macOS can store differently: the vault refuses that name, so the folder stays local until you rename it or give its `SKILL.md` an ASCII name.
 
 Some skills in agent folders belong to the agent itself. SkillSync still detects them, so a vault copy of one stays protected from unassigned-skill cleanup, but it never offers to import, adopt, replace or remove them. Vendor skills stop being offered after the next sync or scan, which records them. `skillsync scan` labels them as not offered. Vendor skills are those below one of these folders:
 

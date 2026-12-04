@@ -45,7 +45,6 @@ import {
 } from './registry.js';
 import {
   applyFilesystemPlan,
-  rollbackFilesystemBackup,
   rollbackLatestFilesystemBackup,
 } from './transaction.js';
 import { VENDORS, vendorOfFolder } from './vendor.js';
@@ -244,6 +243,23 @@ async function readLocalPathState(vaultPath, deviceId) {
   const statePath = await localPathStatePath(vaultPath, deviceId);
   if (!await exists(statePath)) return null;
   return normalizeLocalPathState(await readJson(statePath), deviceId);
+}
+
+// The shared report keeps only names; this device's private report marks plugin and account-sync skills.
+export async function withoutLocalVendorSkills(vaultPath, device) {
+  const local = await readLocalPathState(vaultPath, device.device_id);
+  if (!local) return device;
+  // A standalone copy in the same target keeps its shared entry.
+  const vendorOnly = new Map(Object.entries(local.detected).map(([targetName, skills]) => {
+    const standalone = new Set(skills.filter((skill) => !skill.vendor).map((skill) => skill.name));
+    return [targetName, new Set(skills.filter((skill) => skill.vendor && !standalone.has(skill.name)).map((skill) => skill.name))];
+  }));
+  return {
+    ...device,
+    detected: Object.fromEntries(Object.entries(device.detected).map(([targetName, skills]) => [
+      targetName, skills.filter((skill) => !vendorOnly.get(targetName)?.has(skill.name)),
+    ])),
+  };
 }
 
 async function writeLocalPathState(vaultPath, device, instructionPaths) {
@@ -581,7 +597,6 @@ export async function addTarget({
       vaultPath,
       deviceId,
       device: { ...device, targets: { ...device.targets, [name]: nextTarget } },
-      readOnly: true,
     });
     if (plan.operations.some((operation) => operation.targetNames.includes(name))) {
       await requireWritableTargetRoot(nextTarget.path);
@@ -828,7 +843,7 @@ export async function uninstallSkills(options) {
 }
 
 // `removed` reports whether any assignment changed, decided under the vault reference lock.
-async function unassignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNames, targets }) {
+export async function unassignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNames, targets }) {
   const names = [...new Set(skillNames)];
   for (const name of names) assertSafePathSegment(name, 'Skill name');
   return withVaultReferences(vaultPath, async () => {
@@ -858,18 +873,6 @@ async function unassignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNa
     await persistDesiredDevice(vaultPath, device);
     return { device, removed: changed };
   });
-}
-
-export async function skillAssignmentCount(vaultPath, skillName) {
-  assertSafePathSegment(skillName, 'Skill name');
-  const devices = await listDevices(vaultPath);
-  return devices.reduce((count, device) => {
-    const targetCount = Array.isArray(device.installed?.[skillName])
-      ? device.installed[skillName].length
-      : 0;
-    const globalCount = (device.global_installed || []).includes(skillName) ? 1 : 0;
-    return count + targetCount + globalCount;
-  }, 0);
 }
 
 function presentSkillNames(devices) {
@@ -956,16 +959,6 @@ export async function sweepUnusedSkills({ vaultPath, requirePolicy = true, devic
     if (committed) deleted.push(skillName);
   }
   return deleted;
-}
-
-export async function uninstallSkillAndPrune({ skillName, ...options }) {
-  const { device, removed } = await unassignSkills({ ...options, skillNames: [skillName] });
-  return { device, pruned: false, removed };
-}
-
-export async function removeTargetAndPrune(options) {
-  const device = await removeTarget(options);
-  return { device, pruned: [] };
 }
 
 async function validateDirectoryPath(targetPath, label) {
@@ -1106,10 +1099,7 @@ export async function planLinks({
 
   operations.sort((left, right) => left.destination.localeCompare(right.destination));
   return {
-    deviceId,
     generation: device.desired_generation,
-    roots: [...new Set(Object.values(device.targets)
-      .map((target) => path.resolve(expandHome(target.path))))].sort(),
     operations,
   };
 }
@@ -1153,19 +1143,6 @@ export async function applyLinks(options) {
 async function approvedProjectionRoots(vaultPath, deviceId) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   return Object.values(device.targets).map((target) => path.resolve(expandHome(target.path)));
-}
-
-export async function rollbackLinkBackup({
-  vaultPath,
-  deviceId = defaultDeviceId(),
-  backupId,
-}) {
-  return rollbackFilesystemBackup({
-    vaultPath,
-    deviceId,
-    roots: await approvedProjectionRoots(vaultPath, deviceId),
-    backupId,
-  });
 }
 
 export async function rollbackLinks({
@@ -1291,13 +1268,13 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
       const projection = await projectionInfo(sourcePath, vaultPath);
       if (projection.ownedSymlink || projection.ownedCopy) continue;
 
-      // A skill that fails the content check is reported like a conflict so the rest of the sync still runs.
+      // A skill the vault refuses is reported like a conflict so the rest of the sync still runs.
       const comparison = await compareSkillToVault({
         vaultPath,
         sourcePath,
         name: skill.name,
       }).catch((error) => {
-        if (error.code !== 'SKILLSYNC_CHECK_FAILED') throw error;
+        if (error.code !== 'SKILLSYNC_CHECK_FAILED' && error.code !== 'SKILLSYNC_DECOMPOSED_NAME') throw error;
         return { status: 'rejected', name: skill.name, reason: error.message };
       });
       if (comparison.status === 'rejected') {

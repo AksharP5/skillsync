@@ -40,7 +40,7 @@ import {
   managedProjections,
   markDeviceApplied,
   migrateLegacyLocalPathState,
-  removeTargetAndPrune,
+  removeTarget,
   rollbackLinks,
   scanTargets,
   setDeviceAutoImport,
@@ -48,7 +48,6 @@ import {
   setTargetAutoImport,
   sweepUnusedSkills,
   uninstallSkill,
-  uninstallSkillAndPrune,
 } from '../src/core/device.js';
 import { generateGroups } from '../src/core/groups.js';
 import {
@@ -371,9 +370,9 @@ test('removing a configured target cleans only its projections and unknown targe
   const projection = path.join(target, 'shared-skill');
 
   for (const [name, configured] of [['codx', true], ['toString', true], ['codex', false]]) {
-    if (!configured) await removeTargetAndPrune({ ...options, name: 'codex' });
+    if (!configured) await removeTarget({ ...options, name: 'codex' });
     const before = await loadLocalDevice(vaultPath, options.deviceId);
-    await assert.rejects(removeTargetAndPrune({ ...options, name }), { message: `Unknown target on this device: ${name}` });
+    await assert.rejects(removeTarget({ ...options, name }), { message: `Unknown target on this device: ${name}` });
     assert.deepEqual(await loadLocalDevice(vaultPath, options.deviceId), before);
     if (configured) assert.equal(await readFile(path.join(projection, 'SKILL.md'), 'utf8'), '# Shared\n');
     else await assert.rejects(lstat(projection), { code: 'ENOENT' });
@@ -434,6 +433,50 @@ test('scan preserves each local path and publishes one path-free record per skil
         [{ name: 'translate', in_vault: false }]);
     }
   }
+});
+
+test('skill folders named without ASCII letters sync under their folder names, and decomposed names stay local', async () => {
+  const root = await tempDir();
+  const vaultPath = path.join(root, 'vault');
+  const targetPath = path.join(root, 'claude-skills');
+  const options = { vaultPath, deviceId: 'local' };
+  await makeSkill(path.join(vaultPath, 'skills'), 'demo');
+  await rebuildRegistry(vaultPath);
+  await addTarget({ ...options, name: 'claude', targetPath });
+  await installSkill({ ...options, skillName: 'demo', targets: ['claude'] });
+  await scanTargets(options);
+  await makeSkill(targetPath, '翻译', '---\nname: 翻译\n---\n# Translate\n');
+  await makeSkill(targetPath, '校对', '# Proofread\n');
+  // Git on macOS would commit this decomposed spelling as the composed 한글.
+  const hangul = '한글'.normalize('NFD');
+  const decomposed = await makeSkill(targetPath, hangul, '# Hangul\n');
+
+  const result = await syncVault({ ...options, pull: false, pushChanges: false });
+
+  assert.equal((await lstat(path.join(targetPath, 'demo'))).isSymbolicLink(), true);
+  assert.deepEqual(result.autoImported.map(({ name }) => name).sort(), ['校对', '翻译']);
+  assert.equal(await readlink(path.join(targetPath, '翻译')), path.join('..', 'vault', 'skills', '翻译'));
+  assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills).sort(), ['demo', '校对', '翻译']);
+  assert.deepEqual(result.autoImportConflicts.map(({ name, path: conflictPath }) => [name, conflictPath]), [[hangul, decomposed]]);
+  assert.deepEqual((await loadDevice(vaultPath, options.deviceId)).detected.claude.map(({ name }) => name).sort(),
+    ['demo', '校对', '翻译', hangul].sort());
+  await assert.rejects(addSkillToVault({ vaultPath, sourcePath: decomposed }), /decomposed Unicode/);
+});
+
+test('a decomposed vault skill from an older version stays protected by a same-named local folder', async () => {
+  const root = await tempDir();
+  const vault = path.join(root, 'vault');
+  const target = path.join(root, 'codex');
+  const hangul = '한글'.normalize('NFD');
+  await makeSkill(path.join(vault, 'skills'), hangul, '# Vault\n');
+  await makeSkill(target, hangul, '# Local\n');
+  await rebuildRegistry(vault);
+  await addTarget({ vaultPath: vault, deviceId: 'macbook', name: 'codex', targetPath: target, autoImport: false });
+  await scanTargets({ vaultPath: vault, deviceId: 'macbook' });
+  await setVaultPolicy({ vaultPath: vault, name: 'delete_unassigned_skills', enabled: true });
+
+  assert.deepEqual(await sweepUnusedSkills({ vaultPath: vault }), []);
+  assert.ok((await loadRegistry(vault)).skills[hangul]);
 });
 
 test('new targets auto-adopt by default and can be disabled for an entire device', async () => {
@@ -1777,7 +1820,7 @@ test('rollback restores the captured projection after its target is removed', as
     if (keepOther) await addTarget({ ...options, name: 'other', targetPath: path.join(root, 'other') });
     await installSkill({ ...options, skillName: 'shared-skill', targets: ['codex'] });
     await applyLinks(options);
-    await removeTargetAndPrune({ ...options, name: 'codex' });
+    await removeTarget({ ...options, name: 'codex' });
     await assert.rejects(lstat(destination), { code: 'ENOENT' });
     await writeFile(path.join(skill, 'SKILL.md'), '# New canonical content\n');
 
@@ -1880,12 +1923,11 @@ test('remote uninstall defers cleanup until that device applies and reports the 
   await scanTargets({ vaultPath: vault, deviceId: 'remote' });
   await setVaultPolicy({ vaultPath: vault, name: 'delete_unassigned_skills', enabled: true });
 
-  const result = await uninstallSkillAndPrune({
+  await uninstallSkill({
     vaultPath: vault,
     deviceId: 'remote',
     skillName: 'temporary-skill',
   });
-  assert.equal(result.pruned, false);
   assert.deepEqual(await sweepUnusedSkills({ vaultPath: vault }), []);
   assert.ok((await loadRegistry(vault)).skills['temporary-skill']);
 

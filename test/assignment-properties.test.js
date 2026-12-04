@@ -5,7 +5,8 @@ import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, devicePath, installSkill, listUnusedSkills, loadDevice, setSkillTargets, sweepUnusedSkills, uninstallSkill } from '../src/core/device.js';
-import { matrixAssignmentChanges, skillAssignmentTargets } from '../src/core/matrix.js';
+import { skillAssignmentTargets } from '../src/core/device-assignments.js';
+import { matrixAssignmentChanges } from '../src/core/matrix.js';
 import { loadRegistry, loadVaultConfig, rebuildRegistry } from '../src/core/registry.js';
 
 const destinations = ['a', 'b', 'global'];

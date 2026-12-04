@@ -63,9 +63,3 @@ export async function saveConfig(config, configPath = defaultConfigPath()) {
   const mode = existing?.isFile() ? existing.mode & 0o777 : undefined;
   await writeJson(destination, { version: 1, ...config }, { mode });
 }
-
-export async function isConfigured(configPath = defaultConfigPath()) {
-  if (!await configFileExists(configPath)) return false;
-  const config = await loadConfig(configPath);
-  return Boolean(config.repoPath);
-}

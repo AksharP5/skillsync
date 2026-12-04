@@ -66,7 +66,7 @@ export function pluginProfilePath(vaultPath, profile, agent = 'codex') {
   return pluginFile(vaultPath, agent, 'profiles', profile, 'Plugin profile');
 }
 
-export function pluginAssignmentPath(vaultPath, deviceId, agent = 'codex') {
+function pluginAssignmentPath(vaultPath, deviceId, agent = 'codex') {
   return pluginFile(vaultPath, agent, 'assignments', deviceId, 'Device ID');
 }
 
@@ -75,7 +75,7 @@ export function pluginStatePath(vaultPath, deviceId, agent = 'codex') {
 }
 
 // 0.14.0 rewrites profiles without unknown fields, so removals live beside them.
-export function removedPluginsPath(vaultPath, profile, agent = 'codex') {
+function removedPluginsPath(vaultPath, profile, agent = 'codex') {
   return pluginFile(vaultPath, agent, 'removed', profile, 'Plugin profile');
 }
 
@@ -274,14 +274,13 @@ function normalizeInstalledPlugin(plugin, label) {
     selector,
     name: selector.slice(0, separator),
     marketplace: selector.slice(separator + 1),
-    version: typeof plugin.version === 'string' ? plugin.version : null,
     enabled: plugin.enabled !== false,
     auth_policy: plugin.authPolicy || plugin.auth_policy || plugin.authentication_policy || null,
   };
 }
 
-export function normalizePluginList(payload, agent = 'codex') {
-  const { label } = pluginProvider(agent);
+export function normalizePluginList(payload) {
+  const { label } = PROVIDERS.codex;
   if (!Array.isArray(payload?.installed)) {
     throw new Error(`Invalid ${label} plugin inventory`);
   }
@@ -333,7 +332,7 @@ export function normalizeClaudePluginList(plugins, marketplaces, checkouts = {})
     if (typeof plugin.id !== 'string') throw new Error('Invalid installed Claude Code plugin');
     let normalized;
     try {
-      normalized = normalizeInstalledPlugin({ pluginId: plugin.id, version: plugin.version, enabled: plugin.enabled }, 'Claude Code');
+      normalized = normalizeInstalledPlugin({ pluginId: plugin.id, enabled: plugin.enabled }, 'Claude Code');
     } catch {
       warnings.push(`Skipped Claude Code plugin with an unsupported name: ${plugin.id}`);
       continue;
@@ -391,19 +390,27 @@ export function effectivePluginProfile(profile, {
   const plugins = new Set(normalized.plugins);
   const sources = new Map(Object.entries(normalized.marketplaces || {}));
   const stateByDevice = new Map(states.map((state) => [state.device_id, state]));
+  const offer = (offered) => {
+    for (const [name, source] of Object.entries(offered)) {
+      // A local inspection maps local-folder marketplaces to null.
+      if (isMarketplaceSource(source) && !sources.has(name)) sources.set(name, source);
+    }
+  };
+  const reports = [];
   for (const assignment of normalized.auto_adopt ? assignments : []) {
     if (assignment.profile !== normalized.name) continue;
     const report = assignment.device_id === deviceId && Array.isArray(installed)
       ? { installed, marketplaces }
       : stateByDevice.get(assignment.device_id);
-    for (const plugin of report?.installed || []) {
-      if (plugin.enabled && isPortable(plugin, agent)) plugins.add(plugin.selector);
+    const portable = (report?.installed || []).filter((plugin) => isPortable(plugin, agent));
+    for (const plugin of portable) {
+      if (plugin.enabled) plugins.add(plugin.selector);
     }
-    for (const [name, source] of Object.entries(report?.marketplaces || {})) {
-      // A local inspection maps local-folder marketplaces to null.
-      if (isMarketplaceSource(source) && !sources.has(name)) sources.set(name, source);
-    }
+    reports.push({ portable, offered: report?.marketplaces || {} });
   }
+  // A source some device installs from outranks one that is only configured.
+  for (const { portable, offered } of reports) offer(reportedMarketplaces(portable, offered));
+  for (const { offered } of reports) offer(offered);
   for (const selector of removed) plugins.delete(selector);
   return profileWithPlugins(normalized, [...plugins], Object.fromEntries(sources));
 }
