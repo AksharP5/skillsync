@@ -10,7 +10,7 @@ import { writeNamedSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
-import { addSkillToVault, rebuildRegistry } from '../src/core/registry.js';
+import { addSkillToVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 
 function makeSkill(root, name, body) {
   return writeNamedSkill(path.join(root, name), name, `${body}\n`);
@@ -391,4 +391,62 @@ test('remote add assigns every reusable skill and keeps earlier additions assign
     alpha: ['codex'], same: ['codex'], zeta: ['codex'],
   });
   assert.deepEqual((await readdir(target)).sort(), ['alpha', 'same', 'zeta']);
+});
+
+test('remote add --conflict use-vault registers and assigns a vault copy missing from the registry', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const target = path.join(home, '.codex', 'skills');
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: target, autoImport: false });
+  await makeSkill(path.join(vault, 'skills'), 'kept', '# Vault');
+  const source = path.join(home, 'remote');
+  await makeSkill(source, 'kept', '# Remote');
+  await commitFixture(source);
+
+  const { stdout } = await cli(['add', 'example/kept', '--target', 'codex', '--conflict', 'use-vault'], {
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+    GIT_CONFIG_VALUE_0: 'https://github.com/example/kept.git',
+  });
+
+  assert.match(stdout, /- kept: kept vault version\n/);
+  assert.equal(Object.hasOwn((await loadRegistry(vault)).skills, 'kept'), true);
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, { kept: ['codex'] });
+  assert.equal(await readFile(path.join(target, 'kept', 'SKILL.md'), 'utf8'), '---\nname: kept\n---\n# Vault\n');
+});
+
+test('remote add stops at the first failed assignment write before copying later skills', {
+  skip: !process.getuid || process.getuid() === 0,
+}, async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  await addTarget({
+    vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: path.join(home, '.codex', 'skills'), autoImport: false,
+  });
+  const source = path.join(home, 'remote');
+  await makeSkill(source, 'alpha', '# Alpha');
+  await makeSkill(source, 'beta', '# Beta');
+  await commitFixture(source);
+  const heads = async () => [
+    (await git(['rev-parse', 'HEAD'], vault)).stdout,
+    (await git(['rev-parse', 'main'], path.join(home, 'vault.git'))).stdout,
+  ];
+  const before = { heads: await heads(), installed: (await loadDevice(vault, 'test-device')).installed };
+  const devices = path.join(vault, 'devices');
+  await chmod(devices, 0o555);
+  try {
+    await assert.rejects(cli(['add', 'example/two', '--target', 'codex'], {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.file://${source}.insteadOf`,
+      GIT_CONFIG_VALUE_0: 'https://github.com/example/two.git',
+    }), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /EACCES/);
+      return true;
+    });
+  } finally {
+    await chmod(devices, 0o755);
+  }
+
+  assert.deepEqual(await readdir(path.join(vault, 'skills')), ['alpha']);
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, before.installed);
+  assert.deepEqual(await heads(), before.heads);
 });
