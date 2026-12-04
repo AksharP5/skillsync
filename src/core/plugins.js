@@ -393,8 +393,9 @@ export function effectivePluginProfile(profile, {
   const stateByDevice = new Map(states.map((state) => [state.device_id, state]));
   for (const assignment of normalized.auto_adopt ? assignments : []) {
     if (assignment.profile !== normalized.name) continue;
+    // Read this device's live inventory the way other devices read its report.
     const report = assignment.device_id === deviceId && Array.isArray(installed)
-      ? { installed, marketplaces }
+      ? { installed, marketplaces: reportedMarketplaces(installed.filter((plugin) => isPortable(plugin, agent)), marketplaces) }
       : stateByDevice.get(assignment.device_id);
     for (const plugin of report?.installed || []) {
       if (plugin.enabled && isPortable(plugin, agent)) plugins.add(plugin.selector);

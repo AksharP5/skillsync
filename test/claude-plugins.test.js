@@ -265,6 +265,26 @@ test('installed plugins from local marketplaces are never reinstalled, and sourc
   ]);
 });
 
+test("an unused local marketplace never decides where another device's plugin comes from", async (t) => {
+  const vaultPath = await tempDir(t);
+  const claudeConfigDir = await tempDir(t);
+  // `alpha` sorts first, so its sources would win if it reported an unused marketplace.
+  await seedSharedPluginProfile(vaultPath, ['alpha', 'beta'], { plugins: [], autoAdopt: true, agent: 'claude' });
+  const beta = fakeClaude({ plugins: ['foo@mk'], marketplaces: [{ name: 'mk', source: 'github', repo: 'org/mk' }] });
+  const betaState = await syncPlugins({ vaultPath, deviceId: 'beta', agent: 'claude', ...beta, claudeConfigDir });
+  const alpha = fakeClaude({ plugins: [], marketplaces: [{ name: 'mk', source: 'github', repo: 'someone-else/mk' }] });
+
+  const alphaState = await syncPlugins({ vaultPath, deviceId: 'alpha', agent: 'claude', ...alpha, claudeConfigDir });
+  const { updateTargets } = await syncPlugins({ vaultPath, deviceId: 'beta', agent: 'claude', ...beta, claudeConfigDir });
+
+  assert.deepEqual(changes(alpha.calls), []);
+  assert.deepEqual(alphaState.errors, [
+    'Could not install foo@mk; the mk marketplace on this device comes from someone-else/mk, not org/mk',
+  ]);
+  assert.equal(alphaState.profile_hash, betaState.profile_hash);
+  assert.deepEqual(updateTargets, { marketplaces: ['mk'], plugins: ['foo@mk'] });
+});
+
 test('Claude profile display and installs use only recorded portable marketplace sources', async (t) => {
   const home = await tempDir(t);
   const vaultPath = path.join(home, 'vault');
