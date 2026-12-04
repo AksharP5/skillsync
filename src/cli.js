@@ -330,10 +330,14 @@ const commands = {
 };
 
 runCommand(args).catch((error) => {
-  console.error(`\nskillsync: ${error.message}`);
-  if (process.env.SKILLSYNC_DEBUG) console.error(error.stack);
+  printError(error);
   process.exit(1);
 });
+
+function printError(error) {
+  console.error(`\nskillsync: ${error.message}`);
+  if (process.env.SKILLSYNC_DEBUG) console.error(error.stack);
+}
 
 // Validate command-line tokens before dispatch. Menu fields can enter handlers as validated values.
 async function runCommand([command = 'ui', ...rest]) {
@@ -2188,22 +2192,29 @@ async function runUi() {
       choices: menuChoices,
     });
     if (!choice || choice === 'quit') return;
-    if (choice === 'skills') await skillsScreen(config);
-    if (choice === 'installed') await installedScreen(config);
-    if (choice === 'matrix') await matrixScreen(config);
-    if (choice === 'devices') await devicesScreen(config);
-    if (choice === 'targets') await targetsScreen(config);
-    if (choice === 'settings') await settingsScreen(config);
-    if (choice === 'add') {
-      const source = await input({ message: 'Skill folder path:' });
-      await runCommand(['add', promptPath(source)]);
+    try {
+      if (choice === 'skills') await skillsScreen(config);
+      if (choice === 'installed') await installedScreen(config);
+      if (choice === 'matrix') await matrixScreen(config);
+      if (choice === 'devices') await devicesScreen(config);
+      if (choice === 'targets') await targetsScreen(config);
+      if (choice === 'settings') await settingsScreen(config);
+      if (choice === 'add') {
+        const source = await input({ message: 'Skill folder path:' });
+        await runCommand(['add', promptPath(source)]);
+      }
+      if (choice === 'import-local') {
+        const source = await chooseImportSource();
+        if (source) await runCommand(['import', source]);
+      }
+      if (choice === 'scan') await runCommand(['scan']);
+      if (choice === 'sync') await runCommand(['sync']);
+    } catch (error) {
+      // Ctrl+C still quits. Other failures return to the menu, and quitting then exits 1.
+      if (error?.name === 'ExitPromptError') throw error;
+      printError(error);
+      process.exitCode = 1;
     }
-    if (choice === 'import-local') {
-      const source = await chooseImportSource();
-      if (source) await runCommand(['import', source]);
-    }
-    if (choice === 'scan') await runCommand(['scan']);
-    if (choice === 'sync') await runCommand(['sync']);
   }
 }
 

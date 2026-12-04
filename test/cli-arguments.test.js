@@ -440,6 +440,17 @@ test('the TUI treats paths, target names and profile names as literal values', a
   }
 });
 
+test('a rejected TUI answer reports its error and returns to the menu', async (t) => {
+  const fixtureState = await fixture(t);
+  const failure = await runMenu(fixtureState, ['add', 'targets', 'add', 'add', 'quit'], ['', '', 'extra-target', '', 'new-source'])
+    .then(() => assert.fail('The session should exit 1 after a failed action'), (error) => error);
+
+  assert.equal(failure.code, 1);
+  assert.match(failure.stderr, /skillsync: Usage: skillsync add /);
+  assert.match(failure.stderr, /skillsync: Target name must be one non-empty path segment/);
+  assert.equal(await readFile(path.join(fixtureState.vault, 'skills', 'new-source', 'SKILL.md'), 'utf8'), '# New\n');
+});
+
 test('documented aliases, option order and dashed paths keep working', async (t) => {
   const { home, vault, run } = await fixture(t);
   await mkdir(path.join(home, '-source'));

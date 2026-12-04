@@ -42,9 +42,10 @@ async function fixture(t, { installed = true, manual = false, claudeOnly = false
   await symlink('/bin/sh', path.join(bin, 'sh'));
   if (installed) await writeFile(path.join(bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   const preload = await writePromptPreload(home, `
+let menus = 0;
 export async function select({message, choices}) {
   if (!process.env.SKILLSYNC_CAPTURE_CHOICES) throw Error('Unexpected prompt: ' + message);
-  if (message === 'SkillSync') return 'settings';
+  if (message === 'SkillSync') return menus++ === 0 ? 'settings' : 'quit';
   if (message === 'Settings') return 'toggle-instructions';
   console.log(JSON.stringify({message, values: choices.map(choice => choice.value)}));
   if (message === 'Global AGENTS.md profiles' && choices.some(choice => choice.value === 'unlink')) return 'unlink';
