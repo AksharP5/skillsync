@@ -1172,6 +1172,9 @@ export async function planLinks({
       const source = path.join(vaultPath, 'skills', skillName);
       const destination = path.join(group.targetPath, skillName);
       const info = await projectionInfo(destination, vaultPath);
+      if (info.resolved && !info.reachable && !info.ownedSymlink) {
+        throw new Error(`Refusing to overwrite unmanaged target path: ${destination} (broken link to ${info.resolved}). Repair or remove the link and retry.`);
+      }
       if (info.exists
         && !info.ownedSymlink
         && !info.ownedCopy
@@ -1328,17 +1331,23 @@ export async function managedProjections({ vaultPath, deviceId = defaultDeviceId
 async function detectTargets({ vaultPath, device }) {
   const registry = await loadRegistry(vaultPath);
   const detected = {};
+  const brokenLinks = [];
   const scans = new Map();
   for (const [targetName, targetConfig] of Object.entries(device.targets)) {
     const scanPath = path.resolve(expandHome(targetConfig.scan_path || targetConfig.path));
-    if (!scans.has(scanPath)) scans.set(scanPath, await findLocalSkills(scanPath, vaultPath));
-    const skills = scans.get(scanPath);
+    if (!scans.has(scanPath)) {
+      const links = [];
+      const skills = await findLocalSkills(scanPath, vaultPath, links);
+      scans.set(scanPath, { skills, links });
+    }
+    const { skills, links } = scans.get(scanPath);
+    for (const link of links) brokenLinks.push({ target: targetName, ...link });
     detected[targetName] = skills.map((skill) => ({
       ...skill,
       in_vault: Object.hasOwn(registry.skills, skill.name),
     }));
   }
-  return detected;
+  return { detected, brokenLinks };
 }
 
 function detectedSkillKey(skill) {
@@ -1444,10 +1453,10 @@ export async function hasSymlinkBelowRoot(childPath, rootPath) {
 export async function scanTargets({ vaultPath, deviceId = defaultDeviceId(), save = true }) {
   const inventoryRevision = save ? await readInventoryRevision(vaultPath) : undefined;
   const device = await loadLocalDevice(vaultPath, deviceId);
-  const detected = await detectTargets({ vaultPath, device });
+  const { detected, brokenLinks } = await detectTargets({ vaultPath, device });
   device.detected = detected;
   if (save) await saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
-  return device;
+  return { ...device, brokenLinks };
 }
 
 export async function isManagedSkillPath({ vaultPath, device, targetName, skill }) {
@@ -1468,7 +1477,7 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
 
 export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId() }) {
   const device = await loadLocalDevice(vaultPath, deviceId, { ensure: false });
-  const detected = await detectTargets({ vaultPath, device });
+  const { detected, brokenLinks } = await detectTargets({ vaultPath, device });
   const skills = [];
   for (const [targetName, entries] of Object.entries(detected)) {
     const previous = new Set((device.detected[targetName] || []).map(detectedSkillKey));
@@ -1493,12 +1502,24 @@ export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId() }
     version: 1,
     device_id: device.device_id,
     skills,
+    brokenLinks,
   };
 }
 
-async function findLocalSkills(scanPath, vaultPath) {
+async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
   const root = path.resolve(scanPath);
-  if (!await exists(root)) return [];
+  async function reportBrokenLink(file) {
+    if (!brokenLinks) return;
+    const destination = await readlink(file).catch((error) => {
+      if (error.code === 'ENOENT' || error.code === 'EINVAL') return null;
+      throw error;
+    });
+    if (destination !== null) brokenLinks.push({ path: file, destination });
+  }
+  if (!await exists(root)) {
+    await reportBrokenLink(root);
+    return [];
+  }
   const vaultSkills = await realpathOrResolve(path.join(vaultPath, 'skills'));
   const ancestors = new Set();
   const skills = [];
@@ -1508,7 +1529,8 @@ async function findLocalSkills(scanPath, vaultPath) {
     const canonical = await realpathOrResolve(current);
     if (ancestors.has(canonical)) return;
 
-    if ((await scanEntryInfo(path.join(current, 'SKILL.md')))?.isFile()) {
+    const markerInfo = await scanEntryInfo(path.join(current, 'SKILL.md'));
+    if (markerInfo?.isFile()) {
       const linked = path.dirname(canonical) === vaultSkills;
       const marker = !linked && (await lstat(current)).isDirectory()
         ? await ownedCopyMarker(current, vaultPath)
@@ -1529,10 +1551,18 @@ async function findLocalSkills(scanPath, vaultPath) {
     const entries = await readdir(current, { withFileTypes: true });
     const childVendor = vendor ?? (current === root ? undefined : vendorOfFolder(current, entries));
     for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === 'SKILL.md') continue;
+      if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
       const child = path.join(current, entry.name);
-      if (entry.isDirectory() || (entry.isSymbolicLink() && (await scanEntryInfo(child))?.isDirectory())) {
+      if (entry.name === 'SKILL.md') {
+        if (!markerInfo && entry.isSymbolicLink()) await reportBrokenLink(child);
+        continue;
+      }
+      if (entry.isDirectory()) {
         await walk(child, childVendor);
+      } else if (entry.isSymbolicLink()) {
+        const info = await scanEntryInfo(child);
+        if (!info) await reportBrokenLink(child);
+        if (info?.isDirectory()) await walk(child, childVendor);
       }
     }
     ancestors.delete(canonical);

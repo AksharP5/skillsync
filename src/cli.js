@@ -2063,11 +2063,19 @@ async function policyCommand({ subcommand, args: [, value] }) {
   }
 }
 
+function printBrokenLinks(links, prefix = '') {
+  for (const link of links) {
+    console.warn(`${prefix}Broken skill link [${link.target}]: ${link.path} -> ${link.destination}. Repair or remove the link.`);
+  }
+}
+
 async function syncCommand({ flags }) {
   const { '--dry-run': dryRun, '--no-pull': noPull, '--discard-local-changes': discardLocalChanges = false } = flags;
   const config = await configured({ initialize: !dryRun });
   if (dryRun) {
     await checkVault(config.repoPath, { verifyRegistry: false });
+    const report = await inspectTargets({ vaultPath: config.repoPath, deviceId: config.deviceId });
+    printBrokenLinks(report.brokenLinks);
     const plan = await planLinks({
       vaultPath: config.repoPath,
       deviceId: config.deviceId,
@@ -2093,6 +2101,7 @@ async function syncCommand({ flags }) {
     retryFailedPlugins: true,
     updatePlugins: true,
   });
+  printBrokenLinks(result.brokenLinks);
   for (const adopted of result.autoImported || []) {
     console.log(`Auto-adopted ${adopted.name} from ${adopted.target}.`);
   }
@@ -2122,6 +2131,7 @@ async function scanCommand({ flags }) {
     return;
   }
   console.log(`Detected ${report.skills.length} local skill${report.skills.length === 1 ? '' : 's'} on ${report.device_id}.`);
+  printBrokenLinks(report.brokenLinks);
   for (const skill of report.skills) {
     const state = skill.managed ? 'managed' : skill.vendor ? `${skill.vendor}, not offered` : skill.in_vault ? 'in vault' : 'local only';
     const discovered = skill.new ? ', new' : '';
@@ -2218,6 +2228,7 @@ async function daemon({ flags }) {
     try {
       const config = await configured();
       const result = await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, updatePlugins: true });
+      printBrokenLinks(result.brokenLinks, `[${new Date().toISOString()}] `);
       for (const adopted of result.autoImported || []) {
         console.log(`[${new Date().toISOString()}] auto-adopted ${adopted.name} from ${adopted.target}`);
       }

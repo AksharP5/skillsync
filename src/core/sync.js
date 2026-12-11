@@ -292,6 +292,7 @@ async function sync({
   }
   const result = {
     autoImported: [],
+    brokenLinks: [],
     restoredSkills: [],
     autoImportConflicts: [],
     instructionProviderConflicts: [],
@@ -351,6 +352,7 @@ async function sync({
         }
         const inventoryRevision = await readInventoryRevision(vaultPath);
         const scanned = await scanTargets({ vaultPath, deviceId, save: false });
+        result.brokenLinks = scanned.brokenLinks;
         if (pull) {
           const pruned = await sweepUnusedSkills({
             vaultPath, deviceId, detected: scanned.detected, inventoryRevision,
