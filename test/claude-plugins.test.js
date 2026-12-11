@@ -72,6 +72,7 @@ const changes = (calls) => calls.filter((call) => !call.endsWith('list --json'))
 test('Claude inventory separates what is installed here from what another device can install', () => {
   const inventory = normalizeClaudePluginList([
     ...JSON.parse(listOutput),
+    { id: 'cc-plugin-agents-md@builtin', scope: 'user', enabled: true },
     { id: 'drafts@skills-dir', version: 'unknown', scope: 'user', enabled: true },
     { id: 'wip@dev-plugins', version: '0.1.0', scope: 'user', enabled: false },
     { id: 'tool@monorepo', version: '1.0.0', scope: 'user', enabled: true },
@@ -87,6 +88,7 @@ test('Claude inventory separates what is installed here from what another device
   });
 
   assert.deepEqual(inventory.installed.map(({ selector, portable }) => [selector, portable]), [
+    ['cc-plugin-agents-md@builtin', false],
     ['drafts@skills-dir', false],
     ['hyperframes@hyperframes', true],
     ['remotion@anthropic-plugin-directory', true],
@@ -212,6 +214,7 @@ test('Claude daily updates respect the local marketplace source', async (t) => {
     { name: 'sparse', source: 'acme/tools', local: { source: 'github', repo: 'acme/tools', sparsePaths: ['tools'] } },
     { name: 'hasOwnProperty', source: 'acme/tools' },
     { name: 'local-only', local: { source: 'file', path: '/local/marketplace.json' } },
+    { name: 'builtin' },
     { name: 'skills-dir' },
     { name: 'anthropic-plugin-directory' },
     { name: 'toString', local: { source: 'github', repo: 'acme/tools' } },

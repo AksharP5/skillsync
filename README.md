@@ -288,7 +288,7 @@ skillsync plugins use shared --agent claude --device vps
 skillsync plugins status --agent claude
 ```
 
-With auto-adoption on, a plugin you install with `claude plugin install` or `/plugin` on one assigned device is installed on the others at their next sync. SkillSync imports user-scope plugins from `claude plugin list`. It skips project and local scope installs, plugins loaded from `~/.claude/skills` (`@skills-dir`), plugins synced from your claude.ai account, and plugins from marketplaces that another device couldn't add the same way: ones added from a local folder or file, and Git marketplaces that use a sparse checkout or a custom `marketplace.json` path.
+With auto-adoption on, a plugin you install with `claude plugin install` or `/plugin` on one assigned device is installed on the others at their next sync. SkillSync imports user-scope plugins from `claude plugin list`. It skips Claude Code’s built-in plugins (`@builtin`), project and local scope installs, plugins loaded from `~/.claude/skills` (`@skills-dir`), plugins synced from your claude.ai account, and plugins from marketplaces that another device couldn't add the same way: ones added from a local folder or file, and Git marketplaces that use a sparse checkout or a custom `marketplace.json` path.
 
 Claude Code keeps managing plugin files and versions; SkillSync never copies them into the vault. A Claude profile records where each third-party marketplace comes from, such as `hyperframes` from `heygen-com/hyperframes`. A device without that marketplace adds it with `claude plugin marketplace add` before installing. Anthropic's built-in directory needs no entry. An older report made with a different marketplace order can appear pending until that device syncs with the updated client.
 

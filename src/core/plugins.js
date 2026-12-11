@@ -29,8 +29,8 @@ const PROVIDERS = {
     ui: 'Claude Code /plugin',
     uninstall: 'claude plugin uninstall',
     directory: ['claude'],
-    // Plugins loaded from ~/.claude/skills/*/.claude-plugin exist only on their own device.
-    unmanagedMarketplaces: new Set(['skills-dir']),
+    // Claude lists built-ins and local skill folders as user plugins, but neither is portable.
+    unmanagedMarketplaces: new Set(['builtin', 'skills-dir']),
     list: listClaudePlugins,
     installMissing: installClaudePlugins,
     update: updateClaudePlugins,
