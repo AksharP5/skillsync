@@ -813,16 +813,44 @@ test('scan and sync recognize SKILL.md files and links to files while ignoring i
     await mkdir(path.join(scan, folder));
     await symlink(target, path.join(scan, folder, 'SKILL.md'));
   }
+  const missing = path.join(scan, 'missing');
+  await symlink('../old/notes', missing, 'dir');
 
   const { stdout } = await runCli(home, ['scan', '--json']);
-  assert.deepEqual(JSON.parse(stdout).skills.map(({ name, path }) => [name, path]), [
+  const { skills, brokenLinks } = JSON.parse(stdout);
+  assert.deepEqual(skills.map(({ name, path }) => [name, path]), [
     ['linked', 'shortcut'], ['regular', 'container/regular'],
   ]);
-  await runCli(home, ['sync', '--no-pull']);
+  assert.deepEqual(brokenLinks.sort((a, b) => a.path.localeCompare(b.path)), [
+    { target: 'custom', path: path.join(scan, 'loop', 'SKILL.md'), destination: 'SKILL.md' },
+    { target: 'custom', path: missing, destination: '../old/notes' },
+    { target: 'custom', path: path.join(scan, 'outdated', 'SKILL.md'), destination: 'absent.md' },
+  ]);
+  for (const args of [['scan'], ['sync', '--dry-run'], ['sync', '--no-pull']]) {
+    const { stderr } = await runCli(home, args);
+    assert.ok(stderr.includes(`Broken skill link [custom]: ${missing} -> ../old/notes`));
+  }
+  assert.equal(await readlink(missing), '../old/notes');
   const remote = path.join(home, '.skillsync', 'test-remote.git');
   const { stdout: report } = await git(['show', 'main:state/test-device.json'], remote);
+  assert.doesNotMatch(report, /old\/notes|brokenLinks|absent\.md/);
   assert.deepEqual(JSON.parse(report).detected.custom.map(({ name }) => name), ['linked', 'regular']);
   assert.equal(await readFile(path.join(draft, 'SKILL.md'), 'utf8'), '# Skill\n');
+});
+
+test('sync identifies and preserves a broken foreign link blocking an assignment', async (t) => {
+  const { home, vault, deviceId } = await configuredVault(t);
+  const targetPath = path.join(home, 'agent');
+  const options = { vaultPath: vault, deviceId };
+  await makeSkill(path.join(vault, 'skills'), 'notes');
+  await rebuildRegistry(vault);
+  await addTarget({ ...options, name: 'codex', targetPath });
+  await installSkill({ ...options, skillName: 'notes', targets: ['codex'] });
+  await mkdir(targetPath);
+  const link = path.join(targetPath, 'notes');
+  await symlink('../missing-notes', link, 'dir');
+  await assert.rejects(runCli(home, ['sync', '--no-pull']), /unmanaged target path: .*notes \(broken link to .*missing-notes\)/);
+  assert.equal(await readlink(link), '../missing-notes');
 });
 
 test('scan reports new skills without changing local or vault state', async (t) => {
