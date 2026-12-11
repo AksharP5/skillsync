@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.16.0](https://github.com/AksharP5/skillsync/compare/v0.15.5...v0.16.0) (2026-12-11)
+
+
+### Features
+
+* share newly adopted skills across selected agents on one device ([#357](https://github.com/AksharP5/skillsync/issues/357)) ([1010cbb](https://github.com/AksharP5/skillsync/commit/1010cbb758e38e9da0ced745727e7307732b480b)), closes [#353](https://github.com/AksharP5/skillsync/issues/353)
+
+
+### Bug Fixes
+
+* let Claude Code manage its built-in plugins ([#356](https://github.com/AksharP5/skillsync/issues/356)) ([d3bbae8](https://github.com/AksharP5/skillsync/commit/d3bbae827e3f3d5e6a69fabcc270ece626817379)), closes [#354](https://github.com/AksharP5/skillsync/issues/354)
+* report broken skill links during scan and sync ([#355](https://github.com/AksharP5/skillsync/issues/355)) ([700bf71](https://github.com/AksharP5/skillsync/commit/700bf71514a9e9b649951499efe2b38317922582)), closes [#352](https://github.com/AksharP5/skillsync/issues/352)
+
 ## [0.15.5](https://github.com/AksharP5/skillsync/compare/v0.15.4...v0.15.5) (2026-12-11)
 
 
