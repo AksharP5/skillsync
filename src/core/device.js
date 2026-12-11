@@ -127,6 +127,7 @@ async function loadComposedDevice(vaultPath, deviceId, { ensure, local = false }
     ...reportedState,
     desired_generation: desiredState.generation,
     targets: privateState?.targets ?? reportedState.targets,
+    ...(privateState?.sharing ? { sharing: privateState.sharing } : {}),
     installed: desiredState.installed,
     global_installed: desiredState.global_installed,
     detected: privateState?.detected ?? reportedState.detected,
@@ -229,12 +230,13 @@ function normalizeLocalPathState(value, deviceId) {
   return localPathStateRecord(value, normalizeInstructionPaths(instructions), value.version);
 }
 
-function localPathStateRecord({ device_id, targets, detected }, { paths = [], auto_paths = [] } = {}, sourceVersion) {
+function localPathStateRecord({ device_id, targets, detected, sharing }, { paths = [], auto_paths = [] } = {}, sourceVersion) {
   const normalizedDetected = normalizeLocalDetected(detected);
   return {
     version: LOCAL_PATH_STATE_VERSION,
     device_id,
     targets: normalizeLocalTargets(targets),
+    ...(sharing !== undefined ? { sharing: normalizeSharing(targets, sharing) } : {}),
     // Older baselines omitted duplicate paths, so establish a fresh baseline before adoption.
     detected: sourceVersion === 1 ? {} : normalizedDetected,
     instructions: { paths, auto_paths },
@@ -430,6 +432,7 @@ function normalizeDevice(device) {
     desired_generation: nonNegativeInteger(device?.desired_generation),
     applied_generation: nonNegativeInteger(device?.applied_generation),
     targets: normalizeTargets(device?.targets),
+    ...(device.sharing ? { sharing: device.sharing } : {}),
     installed: normalizeInstalled(device?.installed),
     global_installed: normalizeGlobalInstalled(device),
     detected: device?.detected && typeof device.detected === 'object' ? device.detected : {},
@@ -661,6 +664,10 @@ export async function removeTarget({ vaultPath, deviceId = defaultDeviceId(), na
       device = await loadLocalDevice(vaultPath, deviceId);
       delete device.targets[name];
       delete device.detected[name];
+      if (device.sharing) {
+        device.sharing.targets = device.sharing.targets.filter((target) => target !== name);
+        if (device.sharing.targets.length < 2) delete device.sharing;
+      }
       let assignmentsChanged = false;
       for (const [skillName, targets] of Object.entries(device.installed)) {
         const index = targets.indexOf(name);
@@ -767,6 +774,79 @@ export function validateRequestedTargets(device, requestedTargets) {
   return { selectedTargets, wantsGlobalInstall };
 }
 
+function normalizeSharing(targets, sharing) {
+  if (!Array.isArray(sharing?.targets) || !Array.isArray(sharing.exclude)) {
+    throw new Error('Skill sharing requires target and exclusion lists');
+  }
+  for (const target of sharing.targets) assertSafePathSegment(target, 'Shared target name');
+  const { selectedTargets, wantsGlobalInstall } = validateRequestedTargets({ targets }, sharing.targets);
+  if (wantsGlobalInstall || selectedTargets.length < 2) {
+    throw new Error('Choose at least two distinct skill targets for sharing. Global installs cannot be shared.');
+  }
+  if (selectedTargets.includes('codex') && selectedTargets.some((name) => name !== 'codex' && isAgentsTarget(targets[name]))) {
+    throw new Error('Codex already reads ~/.agents/skills. Choose only one of those destinations for sharing.');
+  }
+  for (const name of sharing.exclude) assertSafePathSegment(name, 'Excluded skill name');
+  return { targets: selectedTargets, exclude: [...new Set(sharing.exclude)].sort() };
+}
+
+function isAgentsTarget(target) {
+  return target?.path && path.resolve(expandHome(target.path)) === expandHome('~/.agents/skills');
+}
+
+// Codex also reads ~/.agents/skills. An assignment there covers Codex without a second projection.
+async function sharedDestinations(device, name, sources, conflicts) {
+  const { targets, exclude } = device.sharing;
+  if (exclude.includes(name)) return [];
+  const viaAgents = targets.includes('codex') && sources.some((source) => isAgentsTarget(device.targets[source]));
+  if (!viaAgents && !sources.some((source) => targets.includes(source))) return [];
+
+  const additions = [];
+  for (const target of targets) {
+    if (sources.includes(target)) continue;
+    if (target === 'codex') {
+      const alternate = path.join(expandHome('~/.agents/skills'), name, 'SKILL.md');
+      if (viaAgents || (await scanEntryInfo(alternate))?.isFile()) continue;
+    }
+    const destination = path.join(expandHome(device.targets[target].path), name);
+    if (await pathInfo(destination)) {
+      conflicts.push({ name, target, path: destination, reason: `Skipped sharing with ${target} because the path is occupied.` });
+      continue;
+    }
+    additions.push(target);
+  }
+  return additions;
+}
+
+export async function setSkillSharing({
+  vaultPath, deviceId = defaultDeviceId(), sharing, includeExisting = false, dryRun = false,
+}) {
+  async function configure() {
+    if (!dryRun) await readInventoryRevision(vaultPath);
+    const device = await loadLocalDevice(vaultPath, deviceId, { ensure: false });
+    const changes = [];
+    const conflicts = [];
+    if (sharing === null) delete device.sharing;
+    else device.sharing = normalizeSharing(device.targets, sharing);
+
+    if (includeExisting && device.sharing) {
+      for (const [name, sources] of Object.entries(device.installed)) {
+        const additions = await sharedDestinations(device, name, sources, conflicts);
+        if (!additions.length) continue;
+        if (!await exists(path.join(vaultPath, 'skills', name, 'SKILL.md'))) {
+          throw new Error(`Skill not found in vault: ${name}`);
+        }
+        changes.push({ name, targets: additions });
+        device.installed[name] = [...sources, ...additions].sort();
+      }
+      if (changes.length) bumpDesiredGeneration(device);
+    }
+    if (!dryRun) await persistLocalReportedDevice(vaultPath, device, { saveDesired: changes.length > 0 });
+    return { sharing: device.sharing, changes, conflicts };
+  }
+  return dryRun ? configure() : withVaultReferences(vaultPath, configure);
+}
+
 function updateSkillAssignment(device, global, name, targets, wantsGlobal) {
   const changed = JSON.stringify(assignedTargets(device, name)) !== JSON.stringify(targets)
     || wantsGlobal !== global.has(name);
@@ -831,7 +911,7 @@ export async function installSkills(options) {
   return assignSkills(options, false);
 }
 
-async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNames, targets }, replace) {
+async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNames, targets, adoptionConflicts }, replace) {
   const names = [...new Set(skillNames)];
   for (const name of names) assertSafePathSegment(name, 'Skill name');
   return withVaultReferences(vaultPath, async () => {
@@ -841,7 +921,7 @@ async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillName
         throw new Error(`Skill not found in vault: ${name}`);
       }
     }
-    const device = await loadDevice(vaultPath, deviceId);
+    const device = adoptionConflicts ? await loadLocalDevice(vaultPath, deviceId) : await loadDevice(vaultPath, deviceId);
     if (!names.length) return device;
     const requestedTargets = targets?.length ? targets : Object.keys(device.targets);
     const requested = validateRequestedTargets(device, requestedTargets);
@@ -852,6 +932,11 @@ async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillName
       const selectedTargets = replace
         ? requested.selectedTargets
         : [...new Set([...previousTargets, ...requested.selectedTargets])].sort();
+      // Expand only the first adoption on this device. Later edits and uninstalls are explicit choices.
+      if (adoptionConflicts && device.sharing && !previousTargets.length && !global.has(name)) {
+        selectedTargets.push(...await sharedDestinations(device, name, selectedTargets, adoptionConflicts));
+        selectedTargets.sort();
+      }
       const nextGlobal = requested.wantsGlobalInstall || (!replace && global.has(name));
       if (updateSkillAssignment(device, global, name, selectedTargets, nextGlobal)) changed = true;
     }
@@ -1337,6 +1422,7 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
         deviceId,
         skillName: result.name,
         targets: [targetName],
+        adoptionConflicts: device.sharing ? conflicts : undefined,
       });
       replaceUnmanagedPaths.push(sourcePath);
       adopted.push({

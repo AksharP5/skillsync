@@ -386,6 +386,33 @@ SkillSync's own links and copies are never vendor skills. Adding a Git source wi
 
 Detected names must satisfy the vault's skill-name rules. An invalid name stops the scan before it replaces the last valid inventory. Correct the reported folder name or `SKILL.md` name, then scan again.
 
+## Share personal skills across agents
+
+By default, a new skill stays with the agent that adopts it. To share newly adopted skills across Claude, Codex and Antigravity on this device, use the target names from `skillsync status`.
+
+```bash
+skillsync share set --target claude,codex,antigravity
+skillsync share show
+```
+
+For example, after Claude creates `~/.claude/skills/notes/SKILL.md`, the next sync links the vault copy into Claude and Codex and writes a real copy for Antigravity. A target with auto-adoption off can receive skills but won't contribute local folders. Existing folders stay on their original baseline. Plugin and account-managed skills stay outside automatic adoption.
+
+To include skills already assigned to a group member, preview the additions first. Use `--exclude` for skills that should keep their individual assignments.
+
+```bash
+skillsync sync
+skillsync share set --target claude,codex,antigravity --include-existing --exclude local-notes --dry-run
+skillsync share set --target claude,codex,antigravity --include-existing --exclude local-notes
+```
+
+`--include-existing` fills missing assignments once. It leaves unassigned vault skills, global-only installs and unrelated targets alone. It skips occupied paths and reports the conflict. Codex also reads `~/.agents/skills`. A skill assigned there counts as available to Codex, including when that target adopts a new skill. Leave that folder out of the group to avoid installing twice.
+
+Sharing applies when SkillSync first adopts an unassigned skill on this device. Explicit installs and removals still work per target. For example, `skillsync uninstall notes --target codex` keeps that assignment off on later syncs. Running `--include-existing` again explicitly fills gaps, including previous removals, so review the preview and exclude any exceptions.
+
+Each `share set` replaces the group and exclusion list. Excluded skills can still be adopted by their original target. `skillsync share off` stops future sharing and leaves installations in place. Removing a target drops it from the group. Sharing turns off when fewer than two members remain.
+
+The group and exclusions stay in this device's private settings. Other devices see ordinary assignments and need no migration. An older client running on this same device can discard the setting when it saves local paths. Restart the background service after upgrading.
+
 ## Automatic skill adoption
 
 New targets automatically adopt new skills created inside their managed folder. For example, if Codex creates `~/.codex/skills/my-new-skill`, the next SkillSync run adds it to the vault, assigns it to Codex on that device, and replaces the standalone folder with a managed projection.
@@ -735,6 +762,9 @@ skillsync target add <name> <path> [--mode symlink|copy] [--scan-path path] [--n
 skillsync target remove <name>
 skillsync target auto-adopt <name> <on|off>
 skillsync auto-adopt [show|on|off]
+skillsync share show
+skillsync share set --target targets [--exclude skills] [--include-existing] [--dry-run]
+skillsync share off
 skillsync policy show
 skillsync policy set delete-unassigned-skills <on|off>
 skillsync scan [--json]
