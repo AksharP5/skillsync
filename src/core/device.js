@@ -4,8 +4,10 @@ import { hostname } from 'node:os';
 import path from 'node:path';
 
 import {
+  ANTIGRAVITY_TARGET_PATHS,
   assignedTargets,
   hasLegacyDeviceReport,
+  isAntigravityTargetSync,
   isGlobalInstallTarget,
   legacyReportedStateFromManifest,
   nextDesiredGeneration,
@@ -198,7 +200,7 @@ function normalizeLocalTargets(targets) {
     }
     normalized[name] = {
       path: target.path,
-      mode: target.mode,
+      mode: isAntigravityTargetSync(name, target.path) ? 'copy' : target.mode,
       ...(target.scan_path ? { scan_path: target.scan_path } : {}),
       auto_import: target.auto_import,
     };
@@ -239,10 +241,20 @@ function localPathStateRecord({ device_id, targets, detected }, { paths = [], au
   };
 }
 
+async function normalizeAntigravityTargetModes(targets) {
+  for (const [name, target] of Object.entries(targets)) {
+    if (target.mode !== 'copy' && await targetRequiresCopyMode(name, target.path)) {
+      target.mode = 'copy';
+    }
+  }
+}
+
 async function readLocalPathState(vaultPath, deviceId) {
   const statePath = await localPathStatePath(vaultPath, deviceId);
   if (!await exists(statePath)) return null;
-  return normalizeLocalPathState(await readJson(statePath), deviceId);
+  const state = normalizeLocalPathState(await readJson(statePath), deviceId);
+  await normalizeAntigravityTargetModes(state.targets);
+  return state;
 }
 
 // The shared report keeps only names; this device's private report marks plugin and account-sync skills.
@@ -304,6 +316,7 @@ export async function migrateLegacyLocalPathState({
       deviceId,
       { legacy: Boolean(legacy && !reported) },
     );
+    await normalizeAntigravityTargetModes(normalized.targets);
     return writeLocalPathState(vaultPath, { ...normalized, detected: {} }, normalized.instructions);
   });
 }
@@ -554,19 +567,34 @@ export async function configureGlobalInstructions({
   return saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
 }
 
+export async function targetRequiresCopyMode(name, targetPath) {
+  if (isAntigravityTargetSync(name, targetPath)) return true;
+  if (typeof targetPath !== 'string' || !targetPath) return false;
+  const canonical = await canonicalTargetRoot(expandHome(targetPath));
+  const antigravityRoots = await Promise.all(
+    ANTIGRAVITY_TARGET_PATHS.map((candidate) => canonicalTargetRoot(expandHome(candidate))),
+  );
+  return antigravityRoots.includes(canonical);
+}
+
 export async function addTarget({
   vaultPath,
   deviceId = defaultDeviceId(),
   name,
   targetPath,
-  mode = 'symlink',
+  mode,
   scanPath,
   autoImport,
 }) {
   assertSafePathSegment(name, 'Target name');
   if (isGlobalInstallTarget(name)) throw new Error(`Target name is reserved for device-global installs: ${name}`);
   if (!targetPath) throw new Error('Target path is required');
-  if (!['symlink', 'copy'].includes(mode)) throw new Error(`Unsupported target mode: ${mode}`);
+  const requiresCopy = await targetRequiresCopyMode(name, targetPath);
+  const resolvedMode = mode ?? (requiresCopy ? 'copy' : 'symlink');
+  if (!['symlink', 'copy'].includes(resolvedMode)) throw new Error(`Unsupported target mode: ${resolvedMode}`);
+  if (requiresCopy && resolvedMode !== 'copy') {
+    throw new Error(`Target ${name} requires copy mode because Antigravity blocks symlinks into the SkillSync vault`);
+  }
   await validateDirectoryPath(targetPath, 'Skill target');
   if (scanPath) await validateDirectoryPath(scanPath, 'Scan path');
   const inventoryRevision = await readInventoryRevision(vaultPath);
@@ -575,7 +603,7 @@ export async function addTarget({
   const previousTarget = Object.hasOwn(device.targets, name) ? device.targets[name] : undefined;
   const nextTarget = {
     path: targetPath,
-    mode,
+    mode: resolvedMode,
     ...(scanPath ? { scan_path: scanPath } : {}),
     auto_import: typeof autoImport === 'boolean'
       ? autoImport

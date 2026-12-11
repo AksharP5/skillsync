@@ -2,10 +2,22 @@ import { chmod, lstat, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { assertSafePathSegment, readJson, readOptionalFile, writeAtomic, writePrivateJson } from './fs.js';
+import { assertSafePathSegment, expandHome, readJson, readOptionalFile, writeAtomic, writePrivateJson } from './fs.js';
 import { beginInventoryUpdate, recordInventoryPublication } from './git.js';
 
 export const GLOBAL_INSTALL_TARGET = 'global';
+export const ANTIGRAVITY_TARGET_NAME = 'antigravity';
+export const ANTIGRAVITY_TARGET_PATHS = [
+  '~/.gemini/config/skills',
+  '~/.gemini/antigravity/skills',
+];
+
+export function isAntigravityTargetSync(name, targetPath) {
+  if (typeof name === 'string' && name.toLowerCase() === ANTIGRAVITY_TARGET_NAME) return true;
+  if (typeof targetPath !== 'string' || !targetPath) return false;
+  const resolved = path.resolve(expandHome(targetPath));
+  return ANTIGRAVITY_TARGET_PATHS.some((candidate) => path.resolve(expandHome(candidate)) === resolved);
+}
 
 export function isGlobalInstallTarget(target) {
   return target === GLOBAL_INSTALL_TARGET || target === '@global';
@@ -68,7 +80,7 @@ export function normalizeTargets(targets, { defaultAutoImport = true } = {}) {
     name,
     {
       path: target.path,
-      mode: target.mode || 'symlink',
+      mode: isAntigravityTargetSync(name, target.path) ? 'copy' : (target.mode || 'symlink'),
       ...(target.scan_path ? { scan_path: target.scan_path } : {}),
       auto_import: typeof target.auto_adopt === 'boolean'
         ? target.auto_adopt
