@@ -24,6 +24,7 @@ import {
   rollbackLinks,
   setDeviceAutoImport,
   setGlobalInstructionsProfile,
+  setSkillSharing,
   setSkillTargets,
   setTargetAutoImport,
   unassignSkills,
@@ -314,6 +315,22 @@ const commands = {
     },
   },
   'auto-adopt': { run: autoAdoptCommand, usage: 'skillsync auto-adopt [show|on|off]', optional: [oneOf('show', 'on', 'off', 'true', 'false')] },
+  share: {
+    run: shareCommand,
+    usage: 'skillsync share show|set|off',
+    default: 'show',
+    subcommands: {
+      show: {},
+      set: {
+        usage: 'skillsync share set --target targets [--exclude skills] [--include-existing] [--dry-run]',
+        options: {
+          '--target': targetList, '-t': targetList, '--exclude': listArgument('exclude', 'skill', skillNameArg),
+          '--include-existing': true, '--dry-run': true,
+        },
+      },
+      off: {},
+    },
+  },
   policy: {
     run: policyCommand,
     usage: 'skillsync policy show | skillsync policy set delete-unassigned-skills <on|off>',
@@ -744,6 +761,7 @@ async function status() {
   console.log(`Available skills: ${Object.keys(registry.skills).length}`);
   console.log(`Installed here: ${detectedCount} local detected, ${assignedSkillNames(device).size} SkillSync-managed`);
   console.log(`Targets: ${Object.keys(device.targets).join(', ') || 'none'}`);
+  if (device.sharing) printSharing(device.sharing);
 }
 
 function countDetectedSkills(device) {
@@ -1972,6 +1990,34 @@ function deviceAutoAdoptState(device) {
   if (values.every(Boolean)) return 'on';
   if (values.every((value) => !value)) return 'off';
   return 'mixed';
+}
+
+function printSharing(sharing) {
+  console.log(`Skill sharing: ${sharing ? sharing.targets.join(', ') : 'off'}`);
+  if (sharing?.exclude.length) console.log(`Excluded skills: ${sharing.exclude.join(', ')}`);
+}
+
+async function shareCommand({ subcommand, flags }) {
+  const { targets, exclude = [], '--include-existing': includeExisting, '--dry-run': dryRun } = flags;
+  if (subcommand === 'set' && !targets) throw new InputError(`Usage: ${commands.share.subcommands.set.usage}`);
+  const config = await configured({ initialize: false });
+  const options = { vaultPath: config.repoPath, deviceId: config.deviceId };
+  if (subcommand === 'show') {
+    const device = await loadLocalDevice(config.repoPath, config.deviceId, { ensure: false });
+    printSharing(device.sharing);
+    return;
+  }
+  const result = await setSkillSharing({
+    ...options,
+    sharing: subcommand === 'off' ? null : { targets, exclude },
+    includeExisting,
+    dryRun,
+  });
+  if (dryRun) console.log('Preview only. No settings or assignments changed.');
+  printSharing(result.sharing);
+  for (const conflict of result.conflicts) console.warn(`${conflict.name}: ${conflict.reason} ${conflict.path}`);
+  for (const change of result.changes) console.log(`${change.name} -> ${change.targets.join(', ')}`);
+  if (!dryRun && result.changes.length) await publishLocalChanges(config);
 }
 
 async function autoAdoptCommand({ args: [value = 'show'] }) {
