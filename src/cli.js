@@ -33,7 +33,12 @@ import {
   withoutLocalVendorSkills,
 } from './core/device.js';
 import { checkVault, checkVaultForPush } from './core/check.js';
-import { assignedTargets, isGlobalInstallTarget, skillAssignmentTargets } from './core/device-assignments.js';
+import {
+  ANTIGRAVITY_TARGET_PATHS,
+  assignedTargets,
+  isGlobalInstallTarget,
+  skillAssignmentTargets,
+} from './core/device-assignments.js';
 import {
   assignedSkillNames,
   matrixAssignmentChanges,
@@ -662,14 +667,24 @@ async function connect({ args: [repoArg], flags }) {
   console.log(`Connected ${repoPath} to ${repo}`);
 }
 
+async function detectedAntigravityTargetPath() {
+  for (const candidatePath of ANTIGRAVITY_TARGET_PATHS) {
+    const expanded = expandHome(candidatePath);
+    if (await exists(expanded) || await exists(path.dirname(expanded))) return candidatePath;
+  }
+  return null;
+}
+
 async function maybeAddDetectedTargets(repoPath, deviceId, yes) {
   const device = await loadLocalDevice(repoPath, deviceId);
+  const antigravityPath = await detectedAntigravityTargetPath();
   const candidates = [
     { name: 'hermes', path: '~/.hermes/skills/personal', scanPath: '~/.hermes/skills' },
     { name: 'claude', path: '~/.claude/skills' },
     { name: 'codex', path: '~/.codex/skills' },
     { name: 'opencode', path: importSourceForAgent('opencode').root },
     { name: 'grok', path: '~/agent-data/workflows' },
+    ...(antigravityPath ? [{ name: 'antigravity', path: antigravityPath }] : []),
   ];
   const detected = [];
   for (const candidate of candidates) {
@@ -697,7 +712,6 @@ async function maybeAddDetectedTargets(repoPath, deviceId, yes) {
       name: targetConfig.name,
       targetPath: targetConfig.path,
       scanPath: targetConfig.scanPath,
-      mode: 'symlink',
     });
   }
 }
@@ -1936,7 +1950,7 @@ async function target({ subcommand, args: [name, value], flags }) {
     await addTarget({
       ...targetOptions,
       targetPath: path.resolve(expandHome(value)),
-      mode: flags['--mode'] ?? 'symlink',
+      mode: flags['--mode'],
       scanPath: scanPath ? path.resolve(expandHome(scanPath)) : undefined,
       autoImport,
     });
@@ -2912,7 +2926,7 @@ async function targetsScreen(config) {
   });
   if (!choice || choice === 'back') return;
   if (choice === 'add') {
-    const name = await input({ message: 'Target name (codex, claude, opencode, hermes, grok, custom):' });
+    const name = await input({ message: 'Target name (codex, claude, opencode, hermes, grok, antigravity, custom):' });
     const targetPath = await input({ message: 'Target skill directory path:' });
     const scanPath = await input({ message: 'Optional scan path for existing skills:', default: '' });
     const autoAdopt = await confirm({
