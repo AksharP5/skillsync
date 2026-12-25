@@ -720,7 +720,7 @@ systemctl --user status skillsync.service --no-pager
 
 ## Upgrade
 
-SkillSync needs Node.js `^20.17.0 || ^22.13.0 || >=23.5.0`. Releases up to 0.14.0 accepted any Node.js 20 or newer, so check `node --version` on older devices before upgrading them. Upgrade one device at a time:
+SkillSync needs Node.js `^20.17.0 || ^22.13.0 || >=23.5.0`. Releases up to 0.14.0 accepted any Node.js 20 or newer, so check `node --version` on older devices before upgrading them. `skillsync --version` prints the installed release. Upgrade one device at a time:
 
 1. Stop the background service so an older daemon never writes alongside the new version and its locks: `systemctl --user stop skillsync.service` on Linux, or `launchctl bootout gui/$(id -u)/dev.skillsync.daemon` on macOS.
 2. Back up this device's private state, for example `cp -a ~/.skillsync/repo/.git/skillsync ~/skillsync-private-backup` for the default vault path.
