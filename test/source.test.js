@@ -1,11 +1,15 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, writeFile } from 'node:fs/promises';
+import { chmod, readdir, writeFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import path from 'node:path';
 
+import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { globalInstructionProviderPaths } from '../src/core/instructions.js';
+import { ensureVault } from '../src/core/registry.js';
 import {
   cloneUrlForSource,
   discoverSkillFolders,
@@ -51,6 +55,21 @@ test('OpenCode skill and instruction paths follow absolute XDG config paths and 
   assert.equal(importSourceForAgent('codex', { XDG_CONFIG_HOME: configHome }).root, '~/.codex/skills');
 });
 
+test('import looks for Codex skills in CODEX_HOME', async (t) => {
+  const home = await tempDir(t, 'skillsync-codex-home-');
+  const vaultPath = path.join(home, 'vault');
+  await initGitVault(vaultPath, path.join(home, 'remote.git'));
+  await ensureVault(vaultPath);
+  await writeCliConfig(home, vaultPath, 'local');
+  const codexHome = path.join(home, 'work', 'codex');
+  await makeSkill(path.join(codexHome, 'skills'), 'work-skill');
+  await makeSkill(path.join(home, '.codex', 'skills'), 'old-profile');
+  await publishGitVault(vaultPath, path.join(home, 'remote.git'), 'seed');
+  await runCli(home, ['import', 'codex'], { env: cliEnv(home, { CODEX_HOME: codexHome }) });
+  assert.deepEqual(await readdir(path.join(vaultPath, 'skills')), ['work-skill']);
+  assert.equal(importSourceForAgent('codex', { CODEX_HOME: path.join(homedir(), '.codex') }).root, '~/.codex/skills');
+});
+
 test('repository shorthand expands to HTTPS and explicit Git transports keep their URLs', () => {
   for (const repository of ['team/skill', 'example-org/Demo_2.0']) {
     for (const input of [repository, `https://github.com/${repository}`, `git@github.com:${repository}.git`]) {
@@ -70,10 +89,13 @@ test('repository shorthand expands to HTTPS and explicit Git transports keep the
   }
 });
 
-test('scp sources retain literal hashes in custom repository paths', () => {
-  assert.deepEqual(splitSourceRef('git@internal:repos/tools#v2.git#main'), {
-    source: 'git@internal:repos/tools#v2.git', ref: 'main',
-  });
+test('scp sources retain literal hashes in custom repository paths and in branch names', () => {
+  for (const [source, ref] of [
+    ['git@internal:repos/tools#v2.git', 'main'],
+    ['git@internal:repos/tools#v2.git', 'fix#42'],
+    ['git@internal:tools.git', 'fix#42'],
+    ['git@internal:repos/tools#v2', 'main'],
+  ]) assert.deepEqual(splitSourceRef(`${source}#${ref}`), { source, ref });
 });
 
 test('discovers skill folders and respects root SKILL.md stopping behavior', async () => {

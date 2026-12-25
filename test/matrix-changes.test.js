@@ -116,3 +116,13 @@ test('matrix columns align for wide letters, combining marks and control charact
     }
   }
 });
+
+test('matrix headers tell devices with a long shared prefix apart', () => {
+  const devices = ['workstation-development-east', 'workstation-development-west', 'a-long-but-different-name'].map((device_id) => ({
+    device_id, installed: {}, detected: {}, global_installed: device_id.endsWith('east') ? ['demo'] : [],
+  }));
+  const [header, , row] = renderSkillDeviceMatrix({ skills: ['demo'], devices }).split('\n');
+  const cells = (line) => line.split(' | ').map((cell) => cell.trim());
+  assert.deepEqual(cells(header), ['Skill', 'a-long-but-diff…', 'workstation-development-east', 'workstation-development-west']);
+  assert.deepEqual(cells(row), ['demo', '·', '✓', '·']);
+});
