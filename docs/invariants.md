@@ -116,7 +116,7 @@ The package manifest, the lockfile root and the locked prompt dependency must de
 
 ## Git recovery
 
-A rebase started by sync must leave the user on the original branch if conflict resolution fails and Git can abort. The previous implementation aborted when the resolver declined a conflict but left HEAD detached when it threw. Both cases now use Git's abort operation. The test verifies the exact branch, commit, index, conflicted file and unrelated autostashed local edit in an actual checkout. A separate test starts a rebase outside SkillSync and checks that sync preserves its staged resolution. [Sync-started rebase](../test/git.test.js) · [User-started rebase](../test/provider-regressions.test.js)
+A rebase started by sync must leave the user on the original branch if conflict resolution fails and Git can abort. The previous implementation aborted when the resolver declined a conflict but left HEAD detached when it threw. Both cases now use Git's abort operation. The test verifies the exact branch, commit, index, conflicted file and unrelated autostashed local edit in an actual checkout. A separate test starts a rebase outside SkillSync and checks that sync preserves its staged resolution. A local edit that conflicts with the pulled version also leaves the checkout as it was: the test compares the commit, index, edits, untracked files, stash list and live skills before and after two failed syncs. [Sync-started rebase](../test/git.test.js) · [Conflicting local edit](../test/autostash-conflict.test.js) · [User-started rebase](../test/provider-regressions.test.js)
 
 ## Historical coverage
 
