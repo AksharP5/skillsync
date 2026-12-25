@@ -2150,7 +2150,8 @@ async function syncCommand({ flags }) {
       return;
     }
     for (const operation of plan.operations) {
-      console.log(`${operation.change} ${operation.type}: ${operation.destination}`);
+      const action = operation.type === 'remove' ? 'remove' : `${operation.change} ${operation.type}`;
+      console.log(`${action}: ${operation.destination}`);
     }
     return;
   }
