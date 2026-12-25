@@ -696,7 +696,7 @@ skillsync installed --device workstation
 
 On the current device, `skillsync installed` shows when sync will switch a managed skill between copy and symlink mode. If a managed copy contains local edits, it reports them before suggesting a mode change.
 
-The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. It uses a macOS LaunchAgent or a Linux systemd user service.
+The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. A warning that lasts, such as a broken link or a skipped folder, is logged when it first appears. It uses a macOS LaunchAgent or a Linux systemd user service.
 
 `skillsync status` shows when this device last synced, any paths that sync skipped, and how long and why later syncs have been failing. `skillsync doctor` and the interactive menu also warn when syncs are failing.
 
