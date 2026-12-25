@@ -33,7 +33,8 @@ import {
   writePrivateJson,
 } from './fs.js';
 import {
-  gitPrivatePath, readInventoryRevision, withMatrixPublication, withVaultReferences, writeMatrixAssignmentBatch,
+  gitPrivatePath, readInventoryRevision, withMatrixPublication, withVaultContentCache, withVaultReferences,
+  writeMatrixAssignmentBatch,
 } from './git.js';
 import {
   addSkillToVault,
@@ -1290,7 +1291,11 @@ export async function markDeviceApplied({
   });
 }
 
-export async function managedProjections({ vaultPath, deviceId = defaultDeviceId() }) {
+export async function managedProjections(options) {
+  return withVaultContentCache(options.vaultPath, () => inspectManagedProjections(options));
+}
+
+async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId() }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const registry = await loadRegistry(vaultPath);
   const projections = [];

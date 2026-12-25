@@ -60,7 +60,7 @@ import {
   removePath,
   xdgConfigHome,
 } from './core/fs.js';
-import { assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run } from './core/git.js';
+import { assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run, withVaultContentCache } from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
   DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
@@ -2073,15 +2073,17 @@ async function syncCommand({ flags }) {
   const { '--dry-run': dryRun, '--no-pull': noPull, '--discard-local-changes': discardLocalChanges = false } = flags;
   const config = await configured({ initialize: !dryRun });
   if (dryRun) {
-    await checkVault(config.repoPath, { verifyRegistry: false });
-    const report = await inspectTargets({ vaultPath: config.repoPath, deviceId: config.deviceId });
-    printBrokenLinks(report.brokenLinks);
-    const plan = await planLinks({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      discardLocalChanges,
-      readOnly: true,
-      registry: await buildRegistry(config.repoPath),
+    const plan = await withVaultContentCache(config.repoPath, async () => {
+      await checkVault(config.repoPath, { verifyRegistry: false });
+      const report = await inspectTargets({ vaultPath: config.repoPath, deviceId: config.deviceId });
+      printBrokenLinks(report.brokenLinks);
+      return planLinks({
+        vaultPath: config.repoPath,
+        deviceId: config.deviceId,
+        discardLocalChanges,
+        readOnly: true,
+        registry: await buildRegistry(config.repoPath),
+      });
     });
     console.log('Dry run uses the current local vault and does not pull remote changes.');
     if (!plan.operations.length) {
@@ -2121,7 +2123,7 @@ async function syncCommand({ flags }) {
 
 async function scanCommand({ flags }) {
   const config = await configured({ initialize: false });
-  await checkVault(config.repoPath, { verifyRegistry: false });
+  await withVaultContentCache(config.repoPath, () => checkVault(config.repoPath, { verifyRegistry: false }));
   const report = await inspectTargets({
     vaultPath: config.repoPath,
     deviceId: config.deviceId,

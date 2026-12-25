@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 
+import { withContentCache } from './content-cache.js';
 import { assertSafePathSegment, exists, hashDirectory, pathInfo, readJson, writePrivateJson } from './fs.js';
 import { withDirectoryLease } from './lease.js';
 import { recoverMatrixAssignments, writeMatrixAssignments } from './matrix-assignment-transaction.js';
@@ -174,6 +175,11 @@ export async function gitPrivatePath(repoPath, ...segments) {
     await privateGitRoot(repoPath),
     ...segments.map((segment) => assertSafePathSegment(segment, 'Private Git path segment')),
   );
+}
+
+/** Lets checks and hashes inside `operation` skip vault and target files that have not changed. */
+export async function withVaultContentCache(vaultPath, operation) {
+  return withContentCache(await gitPrivatePath(vaultPath, 'content-cache.json'), operation);
 }
 
 async function vaultReferencesRoot(vaultPath) {

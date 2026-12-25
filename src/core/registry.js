@@ -9,7 +9,7 @@ import { checkSkillFolder } from './check.js';
 import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
-import { git, gitPrivatePath, hashSyncedDirectory, ignoredSkillPaths, withVaultReferences } from './git.js';
+import { git, gitPrivatePath, hashSyncedDirectory, ignoredSkillPaths, withVaultContentCache, withVaultReferences } from './git.js';
 import {
   assertSafePathSegment,
   copyDir,
@@ -374,13 +374,15 @@ export async function mergeRegistryConflict(vaultPath) {
 }
 
 export async function refreshChangedRegistryEntries(vaultPath) {
-  await ensureVault(vaultPath);
-  const before = await readJson(path.join(vaultPath, REGISTRY_FILE), emptyRegistry());
-  const after = await buildRegistry(vaultPath, before?.skills ?? {});
-  // An unchanged refresh is read-only. Before publishing, rebuild from current files
-  // under the same lease as add, delete and pull so a stale scan cannot replace them.
-  if (isDeepStrictEqual(before, after)) return after;
-  return withVaultReferences(vaultPath, () => updateRegistry(vaultPath));
+  return withVaultContentCache(vaultPath, async () => {
+    await ensureVault(vaultPath);
+    const before = await readJson(path.join(vaultPath, REGISTRY_FILE), emptyRegistry());
+    const after = await buildRegistry(vaultPath, before?.skills ?? {});
+    // An unchanged refresh is read-only. Before publishing, rebuild from current files
+    // under the same lease as add, delete and pull so a stale scan cannot replace them.
+    if (isDeepStrictEqual(before, after)) return after;
+    return withVaultReferences(vaultPath, () => updateRegistry(vaultPath));
+  });
 }
 
 export async function deleteSkillFromVault({ vaultPath, skillName, eligible }) {
