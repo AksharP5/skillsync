@@ -9,6 +9,7 @@ import {
   referencedSkillNames,
   scanTargets,
   sweepUnusedSkills,
+  withoutLateSkills,
 } from './device.js';
 import { checkVault, checkVaultForPush } from './check.js';
 import { forgetContent } from './content-cache.js';
@@ -391,8 +392,9 @@ async function sync({
           result.prunedSkills.push(...pruned);
         }
         await checkVault(vaultPath);
+        const detected = await withoutLateSkills({ vaultPath, device: scanned, seen: autoImport.seen });
         await markDeviceApplied({
-          vaultPath, deviceId, detected: scanned.detected, generation: preparedPlan.generation, inventoryRevision,
+          vaultPath, deviceId, detected, generation: preparedPlan.generation, inventoryRevision,
           blocked: result.blockedPaths.length > 0,
         });
       },
