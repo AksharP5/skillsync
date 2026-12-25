@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, mkdir, realpath } from 'node:fs/promises';
+import { chmod, cp, mkdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { withContentCache } from './content-cache.js';
@@ -343,16 +343,19 @@ async function assertEditsMerge(repoPath, resolvable) {
 }
 
 // A pull succeeds even when restoring the changes it stashed conflicts with what it pulled.
-// Git then keeps the stash. After resolving, leave it there, because it can hold staged edits that Git did
-// not restore. Otherwise put the checkout back, since agents read these files and would see conflict markers.
+// Git then keeps the stash. After resolving, only a stash with staged edits still holds something, because
+// Git does not restore those. Otherwise put the checkout back, since agents read these files and would see conflict markers.
 async function resolveAutostashConflicts(repoPath, resolveConflicts, { head, stash: previousStash }) {
   const paths = await conflictedPaths(repoPath);
   if (!paths.length) return;
+  const stash = await latestStash(repoPath);
   if (await resolveConflicts?.(paths)) {
     await git(['add', '--', ...paths], repoPath);
+    if (!stash || stash === previousStash) return;
+    const nothingStaged = await git(['diff', '--quiet', `${stash}^1`, `${stash}^2`], repoPath).then(() => true, () => false);
+    if (nothingStaged) await git(['stash', 'drop', '--quiet', 'stash@{0}'], repoPath);
     return;
   }
-  const stash = await latestStash(repoPath);
   // Only undo a pull whose own stash certainly holds everything that was here before it.
   if (!stash || stash === previousStash || !head || await revision(repoPath, `${stash}^1`) !== head) return;
   await git(['reset', '--hard', '--quiet', head], repoPath);
@@ -388,6 +391,8 @@ async function settleRebase(repoPath, resolveConflicts, failure) {
   }
 }
 
+const PULL_RECORD = 'pull.json';
+
 export async function pullRebase(repoPath, { beforePull, resolvable, resolveConflicts } = {}) {
   if (!await isGitRepo(repoPath)) return;
   return withVaultReferences(repoPath, async () => {
@@ -399,6 +404,7 @@ export async function pullRebase(repoPath, { beforePull, resolvable, resolveConf
       if (previousHead) await assertEditsMerge(repoPath, resolvable);
       const previousStash = await latestStash(repoPath);
       if (beforePull) await beforePull(previousHead);
+      await writePrivateJson(await gitPrivatePath(repoPath, PULL_RECORD), { head: previousHead });
       await networkGit(['pull', '--rebase', '--autostash'], repoPath).catch(async (error) => {
         if (!await rebaseInProgress(repoPath)) throw error;
         try {
@@ -419,6 +425,7 @@ export async function pullRebase(repoPath, { beforePull, resolvable, resolveConf
       failure = error;
       throw error;
     } finally {
+      await rm(await gitPrivatePath(repoPath, PULL_RECORD), { force: true });
       // A failed rebase can also have changed reports in the working tree.
       await recordInventoryPublication(repoPath).catch((error) => {
         if (!failure) throw error;
@@ -438,6 +445,44 @@ export async function assertNoGitConflicts(repoPath) {
     throw new Error(`Unresolved Git conflicts in ${repoPath}. Resolve them and stage the resolved files before syncing.`);
   }
   await assertNoGitRebase(repoPath);
+}
+
+// Git can outlive the sync that started it, so give it time to finish before undoing its rebase.
+const ORPHANED_PULL_MS = 120_000;
+
+// Aborting a rebase resets every tracked file, and agents can have edited some while it was paused.
+async function keepEditsMadeSince(repoPath, error) {
+  const conflicted = await conflictedPaths(repoPath);
+  const { stdout } = await git(['diff', '--name-only', '-z'], repoPath);
+  const edited = [...new Set(stdout.split('\0').filter(Boolean))].filter((file) => !conflicted.includes(file));
+  if (edited.length) {
+    throw new Error(`${error.message} These files were edited after a sync was interrupted: ${edited.join(', ')}.`);
+  }
+  // Git changed the conflicted files itself, so an edit to one cannot be told apart. Keep a copy of each.
+  const backup = await gitPrivatePath(repoPath, 'interrupted-pulls', randomUUID());
+  for (const file of conflicted) {
+    const source = path.join(repoPath, file);
+    if (await pathInfo(source)) await cp(source, path.join(backup, file), { verbatimSymlinks: true });
+  }
+}
+
+/** Undoes a rebase and resolves conflicts left by a sync that was killed during its pull. */
+export async function finishInterruptedPull(repoPath, resolveConflicts) {
+  await assertNoGitConflicts(repoPath).catch(async (error) => {
+    await withVaultReferences(repoPath, async () => {
+      if (await rebaseInProgress(repoPath)) {
+        // Without this record, the rebase belongs to the user.
+        const pull = await pathInfo(await gitPrivatePath(repoPath, PULL_RECORD));
+        if (!pull || Date.now() - pull.mtimeMs < ORPHANED_PULL_MS) throw error;
+        await keepEditsMadeSince(repoPath, error);
+        await git(['rebase', '--abort'], repoPath);
+      }
+      if (!(await git(['ls-files', '--unmerged'], repoPath)).stdout) return;
+      const paths = await conflictedPaths(repoPath);
+      if (!paths.length || !await resolveConflicts(paths)) throw error;
+      await git(['add', '--', ...paths], repoPath);
+    });
+  });
 }
 
 export async function push(repoPath) {

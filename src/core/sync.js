@@ -17,8 +17,8 @@ import { mergeDesiredStates } from './device-assignments.js';
 import { assertSafePathSegment, pathInfo, readJson, writeJson, writePrivateJson } from './fs.js';
 import {
   assertGitWorktreeRoot,
-  assertNoGitConflicts,
   commitAllIfChanged,
+  finishInterruptedPull,
   git,
   gitPrivatePath,
   hasLocalCommitsToPush,
@@ -193,6 +193,14 @@ async function preserveRemoteDeletionRemnants(vaultPath, pending) {
 
 const ASSIGNMENTS_FILE = /^devices\/([^/]+)\.json$/;
 
+const REPORT_FILE = /^(?:state|plugins\/state|plugins\/claude\/state)\/([^/]+)\.json$/;
+
+// Each device writes only its own report, and writes it again on every sync.
+function keepOwnersReport(vaultPath, file, deviceId) {
+  const side = REPORT_FILE.exec(file)[1] === deviceId ? '--theirs' : '--ours';
+  return git(['--literal-pathspecs', 'checkout', '--quiet', side, '--', file], vaultPath).then(() => true, () => false);
+}
+
 // Any device can change any device's assignments, so two of them can change the same file.
 async function mergeAssignmentsConflict(vaultPath, file) {
   const [base, ours, theirs] = await Promise.all([1, 2, 3].map((stage) => (
@@ -275,7 +283,20 @@ async function sync({
   relistPlugins = false,
   pluginCommands = {},
 } = {}) {
-  await assertNoGitConflicts(vaultPath);
+  const resolvable = (paths) => paths.every((file) => (
+    file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file) || REPORT_FILE.test(file)
+  ));
+  async function resolveConflicts(paths) {
+    if (!resolvable(paths)) return false;
+    for (const file of paths) {
+      if (ASSIGNMENTS_FILE.test(file) && !await mergeAssignmentsConflict(vaultPath, file)) return false;
+      if (REPORT_FILE.test(file) && !await keepOwnersReport(vaultPath, file, deviceId)) return false;
+    }
+    // The registry is generated from skill folders, so concurrent additions can be merged by rebuilding it.
+    if (paths.includes(REGISTRY_FILE)) await mergeRegistryConflict(vaultPath);
+    return true;
+  }
+  await finishInterruptedPull(vaultPath, resolveConflicts);
   await recoverPendingMatrixAssignments(vaultPath);
   if (deviceId) {
     await migrateLegacyLocalPathState({ vaultPath, deviceId });
@@ -303,16 +324,6 @@ async function sync({
     await preserveRemoteDeletionRemnants(vaultPath, pending);
     await rm(recoveryPath, { force: true });
     recovery = null;
-  }
-  const resolvable = (paths) => paths.every((file) => file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file));
-  async function resolveConflicts(paths) {
-    if (!resolvable(paths)) return false;
-    for (const file of paths) {
-      if (file !== REGISTRY_FILE && !await mergeAssignmentsConflict(vaultPath, file)) return false;
-    }
-    // The registry is generated from skill folders, so concurrent additions can be merged by rebuilding it.
-    if (paths.includes(REGISTRY_FILE)) await mergeRegistryConflict(vaultPath);
-    return true;
   }
   // Record cleanup intent before deleting any files, including when a later deletion fails.
   const sweptPath = await gitPrivatePath(vaultPath, 'swept-skills.json');
