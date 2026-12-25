@@ -302,6 +302,8 @@ If a local plugin inspection fails, `skillsync plugins status` identifies the la
 
 When an install fails, `skillsync sync`, the service log, and `skillsync plugins use` show why, and `skillsync plugins status` lists it as failed with the reason, for example a plugin that needs approval in `/plugin`. The service does not retry that install until the profile changes. Run `skillsync sync` or `skillsync plugins use` to retry it now. A sync that cannot reach Codex or Claude Code reports it and keeps syncing skills.
 
+If an agent CLI does not list its plugins within 30 seconds, for example because its plugin service is unreachable, sync reports the timeout, keeps the last plugin report, and finishes everything else. It then skips that agent's plugins for an hour, so later syncs do not wait again. Run `skillsync sync` to try sooner.
+
 To stop syncing a plugin:
 
 ```bash
