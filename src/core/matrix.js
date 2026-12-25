@@ -131,6 +131,8 @@ function deviceChunks(columns, skillWidth, maxWidth) {
   return chunks;
 }
 
+const DEVICE_WIDTH = 16;
+
 export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   const names = [...new Set(skills)].sort();
   const sortedDevices = [...devices].sort((a, b) => a.device_id.localeCompare(b.device_id));
@@ -140,9 +142,13 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   const tableWidth = Math.max(40, maxWidth);
   const deviceColumns = sortedDevices.map((device) => {
     const label = cellText(device.device_id);
+    // Shortened names must still tell devices apart.
+    const ambiguous = sortedDevices.some((other) => (
+      other !== device && padCell(cellText(other.device_id), DEVICE_WIDTH) === padCell(label, DEVICE_WIDTH)
+    ));
     return {
       label,
-      width: Math.min(16, Math.max(3, cellWidth(label))),
+      width: Math.min(ambiguous ? tableWidth - 8 : DEVICE_WIDTH, Math.max(3, cellWidth(label))),
       assigned: assignedSkillNames(device),
       detected: detectedSkillNames(device),
     };
