@@ -279,11 +279,22 @@ async function assertNoGitRebase(repoPath) {
   }
 }
 
+async function conflictedPaths(repoPath) {
+  const { stdout } = await git(['diff', '--name-only', '--diff-filter=U', '-z'], repoPath);
+  return stdout.split('\0').filter(Boolean);
+}
+
+// A pull succeeds even when restoring the changes it stashed conflicts with what it pulled.
+// Git then keeps the stash. Leave it there, because it can hold staged edits that Git did not restore.
+async function resolveAutostashConflicts(repoPath, resolveConflicts) {
+  const paths = await conflictedPaths(repoPath);
+  if (paths.length && await resolveConflicts?.(paths)) await git(['add', '--', ...paths], repoPath);
+}
+
 // Each successful continuation can expose conflicts in the next local commit.
 async function settleRebase(repoPath, resolveConflicts, failure) {
   while (await rebaseInProgress(repoPath)) {
-    const { stdout } = await git(['diff', '--name-only', '--diff-filter=U', '-z'], repoPath);
-    const paths = stdout.split('\0').filter(Boolean);
+    const paths = await conflictedPaths(repoPath);
     if (!paths.length || !resolveConflicts || !await resolveConflicts(paths)) {
       throw new Error([
         `Remote vault changes conflict with local commits${paths.length ? ` in ${paths.join(', ')}` : ''}.`,
@@ -318,6 +329,7 @@ export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}
           throw resolutionError;
         }
       });
+      await resolveAutostashConflicts(repoPath, resolveConflicts);
       await assertNoGitConflicts(repoPath);
       return previousHead.trim() || null;
     } catch (error) {

@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its older run. Every run on main has its own group and finishes.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Node ${{ matrix.node.label }} on ${{ matrix.os }}
@@ -18,12 +23,15 @@ jobs:
       matrix:
         os:
           - ubuntu-latest
-          - macos-latest
         node:
           - { label: "20", version: "20.17.0" }
           - { label: "22", version: "22.13.0" }
           - { label: "23.5.0", version: "23.5.0" }
           - { label: "24", version: "24" }
+        # GitHub runs five macOS jobs at a time across all of an account's repositories.
+        include:
+          - os: macos-latest
+            node: { label: "24", version: "24" }
 
     steps:
       - uses: actions/checkout@v7
