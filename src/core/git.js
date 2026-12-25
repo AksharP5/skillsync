@@ -273,11 +273,25 @@ async function assertNoGitRebase(repoPath) {
   }
 }
 
+async function conflictedPaths(repoPath) {
+  const { stdout } = await git(['diff', '--name-only', '--diff-filter=U', '-z'], repoPath);
+  return stdout.split('\0').filter(Boolean);
+}
+
+// A pull succeeds even when restoring the changes it stashed conflicts with what it pulled.
+// Git then keeps the stash, so nothing is lost when the user has to resolve the conflict.
+async function settleAutostash(repoPath, previousHead, resolveConflicts) {
+  const paths = await conflictedPaths(repoPath);
+  if (!paths.length || !await resolveConflicts?.(paths)) return;
+  await git(['add', '--', ...paths], repoPath);
+  const { stdout: latest } = await git(['log', '-1', '--walk-reflogs', '--format=%gs %P', 'refs/stash'], repoPath);
+  if (latest.startsWith(`autostash ${previousHead} `)) await git(['stash', 'drop', '--quiet'], repoPath);
+}
+
 // Each successful continuation can expose conflicts in the next local commit.
 async function settleRebase(repoPath, resolveConflicts, failure) {
   while (await rebaseInProgress(repoPath)) {
-    const { stdout } = await git(['diff', '--name-only', '--diff-filter=U', '-z'], repoPath);
-    const paths = stdout.split('\0').filter(Boolean);
+    const paths = await conflictedPaths(repoPath);
     if (!paths.length || !resolveConflicts || !await resolveConflicts(paths)) {
       throw new Error([
         `Remote vault changes conflict with local commits${paths.length ? ` in ${paths.join(', ')}` : ''}.`,
@@ -312,6 +326,7 @@ export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}
           throw resolutionError;
         }
       });
+      await settleAutostash(repoPath, previousHead.trim(), resolveConflicts);
       await assertNoGitConflicts(repoPath);
       return previousHead.trim() || null;
     } catch (error) {
