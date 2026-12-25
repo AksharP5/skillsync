@@ -98,6 +98,17 @@ ${hooks}` });
   return { edit: () => run('matrix', '--edit'), cli, git, manifests, remote, root, run, vaultPath };
 }
 
+test('opening the device list from the matrix does not sync a second time', async (t) => {
+  const { root, run } = await fixture(t, {
+    prompts: `const answers = ['matrix', 'edit', '', 'quit'];
+export async function select() { return answers.shift(); }
+`,
+    preload: ({ root }) => `process.env.GIT_TRACE = ${JSON.stringify(path.join(root, 'git-trace'))};`,
+  });
+  await run('ui');
+  assert.equal((await readFile(path.join(root, 'git-trace'), 'utf8')).match(/built-in: git pull /g).length, 1);
+});
+
 test('the Devices menu opens each selected device, including one named back, and Back returns to the main menu', async (t) => {
   const prompts = `import assert from 'node:assert/strict';
 const steps = [
