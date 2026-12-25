@@ -2,7 +2,7 @@ import { createReadStream, lstatSync, readdirSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
-import { readUnlessUnchanged } from './content-cache.js';
+import { forgetContent, readUnlessUnchanged } from './content-cache.js';
 import { assertSafePathSegment, pathInfo } from './fs.js';
 import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
 import { isPluginReportPath } from './plugins.js';
@@ -38,8 +38,8 @@ async function detectedSecret(filePath) {
 }
 
 async function contentProblems(filePath, size, parsesJson) {
-  // Opening a stream costs more than reading a typical skill file.
-  const content = parsesJson || size <= STREAM_BYTES ? await readFile(filePath) : null;
+  // Opening a stream costs more than reading a typical skill file. JSON is always checked whole.
+  const content = path.extname(filePath) === '.json' || size <= STREAM_BYTES ? await readFile(filePath) : null;
   const secret = content ? secretType(content.toString('latin1')) : await detectedSecret(filePath);
   const problems = secret ? [`Possible ${secret}`] : [];
   if (!parsesJson) return problems;
@@ -373,6 +373,7 @@ export async function checkPendingGitHistory(vaultPath) {
 }
 
 export async function checkVaultForPush(vaultPath) {
+  forgetContent();
   const vault = await checkVault(vaultPath);
   const history = await checkPendingGitHistory(vaultPath);
   return { ...vault, pendingCommits: history.commits };

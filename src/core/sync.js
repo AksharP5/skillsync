@@ -11,6 +11,7 @@ import {
   sweepUnusedSkills,
 } from './device.js';
 import { checkVault, checkVaultForPush } from './check.js';
+import { forgetContent } from './content-cache.js';
 import { assertSafePathSegment, pathInfo, readJson, writePrivateJson } from './fs.js';
 import {
   assertGitWorktreeRoot,
@@ -382,7 +383,10 @@ async function sync({
     // Reconciliation checked the vault before its last write, the device report. A clean
     // checkout already matches that check, so only new changes need another pass.
     const commitChanges = async () => {
-      if (await statusPorcelain(vaultPath)) await checkVault(vaultPath);
+      if (await statusPorcelain(vaultPath)) {
+        forgetContent();
+        await checkVault(vaultPath);
+      }
       return commitAllIfChanged(vaultPath, commitMessage);
     };
     committed = await commitChanges();

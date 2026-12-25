@@ -20,6 +20,7 @@ import {
   skillAssignmentTargets,
   writeDeviceState,
 } from './device-assignments.js';
+import { forgetContent } from './content-cache.js';
 import {
   assertSafePathSegment,
   exists,
@@ -1191,8 +1192,12 @@ export async function planLinks({
         sourceHash = sourceHashes.get(skillName);
       }
       const status = await projectionStatus(info, group.mode, source, destination, sourceHash);
-      if (status === 'drifted' && !discardLocalChanges) throw copyDriftError(destination);
       if (status === 'ok') continue;
+      if (info.ownedCopy && !discardLocalChanges) {
+        forgetContent();
+        const { drifted } = await copyState({ destination, marker: info.copyMarker, sourceHash });
+        if (drifted) throw copyDriftError(destination);
+      }
 
       const operation = {
         type: group.mode,
@@ -1608,6 +1613,7 @@ async function shouldRemoveProjection({
 }) {
   const info = await projectionInfo(destination, vaultPath);
   if (!info.ownedCopy) return info.ownedSymlink;
+  forgetContent();
   const { drifted } = await copyState({
     destination,
     marker: info.copyMarker,
