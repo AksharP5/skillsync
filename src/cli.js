@@ -5,6 +5,7 @@ import { homedir, platform } from 'node:os';
 import path from 'node:path';
 
 import { loadConfig, saveConfig, defaultRepoPath } from './core/config.js';
+import { releaseVersion } from './core/content-cache.js';
 import {
   addTarget,
   applyMatrixAssignments,
@@ -115,6 +116,7 @@ import {
   savePluginProfile,
   setPluginProfileAutoAdopt,
 } from './core/plugins.js';
+import { waitForLeases } from './core/lease.js';
 import { cloneSkillSource, discoverSkillFolders, importSourceForAgent, isRemoteSkillSource, selectDiscoveredSkills, supportedImportSources } from './core/source.js';
 import { bootstrapLaunchAgent, daemonInvocation, renderLaunchAgent, renderSystemdUserService } from './core/service.js';
 import { syncVault } from './core/sync.js';
@@ -141,6 +143,7 @@ const deviceOptions = { '--device': deviceIdArg, '-d': deviceIdArg };
 const targetOptions = { '--target': targetList, '-t': targetList, '--global': true, '-g': '--global' };
 const yesOptions = { '--yes': true, '-y': '--yes' };
 const conflictOptions = { '--conflict': oneOf('skip', 'use-vault', 'overwrite-vault', 'rename'), '--as': newSkillNameArg };
+const versionSpec = { run: version, usage: 'skillsync --version' };
 const instructionsSpec = {
   run: instructionsCommand,
   usage: 'skillsync instructions <status|profiles|import|use|use-device|fork|link|unlink|enable|disable>',
@@ -352,10 +355,18 @@ const commands = {
   doctor: { run: doctor },
   service: { run: service, usage: 'skillsync service install', subcommands: { install: {} } },
   daemon: { run: daemon, usage: 'skillsync daemon [--interval seconds]', options: { '--interval': text } },
+  version: versionSpec,
+  '--version': versionSpec,
+  '-v': versionSpec,
   help: { run: help },
   '--help': { run: help },
   '-h': { run: help },
 };
+
+// The daemon holds these for a few seconds in every cycle. It retries on its own, so only commands wait.
+if (args[0] !== 'daemon') {
+  waitForLeases({ waitMs: 60_000, onWait: (label) => console.error(`Waiting for another SkillSync ${label} to finish...`) });
+}
 
 runCommand(args).catch((error) => {
   console.error(`\nskillsync: ${error.message}`);
@@ -591,10 +602,13 @@ async function ensureVaultCheckout(repo, repoPath) {
   }
   await assertGitWorktreeRoot(repoPath);
   if (!existing) return;
-  const { stdout } = await git(['remote', 'get-url', 'origin'], repoPath);
+  // Git's insteadOf setting can turn the saved URL into a mirror, or a shorthand into the real one.
+  const urls = await Promise.all([
+    git(['config', '--get', 'remote.origin.url'], repoPath),
+    git(['remote', 'get-url', 'origin'], repoPath),
+  ]);
   const expected = githubRepoName(repo);
-  const actual = githubRepoName(stdout.trim());
-  if (!expected || !actual || expected.toLowerCase() !== actual.toLowerCase()) {
+  if (!expected || !urls.some(({ stdout }) => githubRepoName(stdout.trim())?.toLowerCase() === expected.toLowerCase())) {
     throw new Error(`Existing checkout at ${repoPath} is not the selected vault repository ${expected || repo}`);
   }
 }
@@ -701,7 +715,7 @@ async function maybeAddDetectedTargets(repoPath, deviceId, yes) {
   const candidates = [
     { name: 'hermes', path: '~/.hermes/skills/personal', scanPath: '~/.hermes/skills' },
     { name: 'claude', path: '~/.claude/skills' },
-    { name: 'codex', path: '~/.codex/skills' },
+    { name: 'codex', path: importSourceForAgent('codex').root },
     { name: 'opencode', path: importSourceForAgent('opencode').root },
     { name: 'grok', path: '~/agent-data/workflows' },
     ...(antigravityPath ? [{ name: 'antigravity', path: antigravityPath }] : []),
@@ -1583,10 +1597,16 @@ async function syncReportingBackups(config, backups) {
   }
 }
 
-function printInstructionSyncMessages(result, prefix = '') {
-  for (const conflict of result.instructionProviderConflicts || []) {
-    console.warn(`${prefix}Claude instructions differ and remain unmanaged: ${conflict}. Import or link that path explicitly to resolve it.`);
-  }
+function instructionConflictWarning(conflict) {
+  return `Claude instructions differ and remain unmanaged: ${conflict}. Import or link that path explicitly to resolve it.`;
+}
+
+function printInstructionSyncMessages(result) {
+  for (const conflict of result.instructionProviderConflicts || []) console.warn(instructionConflictWarning(conflict));
+  printInstructionSyncChanges(result);
+}
+
+function printInstructionSyncChanges(result, prefix = '') {
   for (const backup of result.instructionProviderBackups || []) {
     console.log(`${prefix}Preserved matching Claude instructions before linking: ${backup}.`);
   }
@@ -1995,8 +2015,9 @@ async function deviceCommand({ subcommand, args: [deviceId] }) {
   }
 }
 
-async function target({ subcommand, args: [name, value], flags }) {
-  const config = await configured();
+async function target({ subcommand, args: [name, value], flags, config: menuConfig }) {
+  // The menu passes the vault it is showing, since another terminal may have connected a different one.
+  const config = await configured({ config: menuConfig });
   const targetOptions = { vaultPath: config.repoPath, deviceId: config.deviceId, name };
   let message;
   if (subcommand === 'add') {
@@ -2100,10 +2121,12 @@ async function policyCommand({ subcommand, args: [, value] }) {
   }
 }
 
-function printBrokenLinks(links, prefix = '') {
-  for (const link of links) {
-    console.warn(`${prefix}Broken skill link [${link.target}]: ${link.path} -> ${link.destination}. Repair or remove the link.`);
-  }
+function brokenLinkWarning(link) {
+  return `Broken skill link [${link.target}]: ${link.path} -> ${link.destination}. Repair or remove the link.`;
+}
+
+function printBrokenLinks(links) {
+  for (const link of links) console.warn(brokenLinkWarning(link));
 }
 
 function printBlockedPaths(blockedPaths) {
@@ -2136,7 +2159,8 @@ async function syncCommand({ flags }) {
       return;
     }
     for (const operation of plan.operations) {
-      console.log(`${operation.change} ${operation.type}: ${operation.destination}`);
+      const action = operation.type === 'remove' ? 'remove' : `${operation.change} ${operation.type}`;
+      console.log(`${action}: ${operation.destination}`);
     }
     return;
   }
@@ -2240,20 +2264,23 @@ async function service() {
   const invocation = await daemonInvocation();
   if (platform() === 'darwin') {
     const plistDir = path.join(homedir(), 'Library', 'LaunchAgents');
+    const logPath = path.join(homedir(), 'Library', 'Logs', 'skillsync.log');
     await mkdir(plistDir, { recursive: true });
+    await mkdir(path.dirname(logPath), { recursive: true });
     const plistPath = path.join(plistDir, 'dev.skillsync.daemon.plist');
     const label = 'dev.skillsync.daemon';
     const plist = renderLaunchAgent({
       label,
       command: invocation.command,
       args: invocation.args,
+      logPath,
     });
     await writeFile(plistPath, plist);
     const domain = `gui/${process.getuid()}`;
     await run('launchctl', ['bootout', `${domain}/${label}`]).catch(() => {});
     await bootstrapLaunchAgent({ domain, plistPath });
     await run('launchctl', ['kickstart', '-k', `${domain}/${label}`]);
-    console.log(`Installed LaunchAgent: ${plistPath}`);
+    console.log(`Installed LaunchAgent: ${plistPath}\nLog: ${logPath}`);
     return;
   }
   const systemdDir = path.join(xdgConfigHome() ?? path.join(homedir(), '.config'), 'systemd', 'user');
@@ -2267,6 +2294,25 @@ async function service() {
   console.log(`Installed systemd user service: ${unitPath}`);
 }
 
+const STUCK_SYNC_MINUTES = 60;
+
+/**
+ * Kills this process when a sync never ends, so the service manager starts a fresh one. macOS can stop
+ * waking Node's file workers after millions of operations, and nothing in the process recovers from that:
+ * https://github.com/libuv/libuv/pull/5351
+ */
+function killWhenStuck() {
+  let minutes = 0;
+  // Counting ticks leaves out the time a laptop spends asleep.
+  return setInterval(() => {
+    minutes += 1;
+    if (minutes < STUCK_SYNC_MINUTES) return;
+    console.error(`[${new Date().toISOString()}] sync did not finish in ${STUCK_SYNC_MINUTES} minutes; stopping so the service can start again`);
+    // process.exit() waits for the stuck workers.
+    process.kill(process.pid, 'SIGKILL');
+  }, 60_000);
+}
+
 async function daemon({ flags }) {
   const intervalSeconds = Number(flags['--interval'] ?? '120');
   if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
@@ -2278,7 +2324,9 @@ async function daemon({ flags }) {
   }
   const initialConfig = await configured();
   console.log(`SkillSync daemon started for ${initialConfig.repoPath}; interval ${interval / 1000}s`);
+  let warned = new Set();
   while (true) {
+    const watchdog = killWhenStuck();
     try {
       const result = await withGitPathCache(async () => {
         const config = await configured();
@@ -2286,15 +2334,23 @@ async function daemon({ flags }) {
           vaultPath: config.repoPath, deviceId: config.deviceId, skipBlockedPaths: true, updatePlugins: true,
         });
       });
-      printBrokenLinks(result.brokenLinks, `[${new Date().toISOString()}] `);
-      for (const reason of result.blockedPaths) console.warn(`[${new Date().toISOString()}] skipped: ${reason}`);
+      const warnings = new Set([
+        ...result.brokenLinks.map(brokenLinkWarning),
+        ...result.blockedPaths.map((reason) => `skipped: ${reason}`),
+        ...result.autoImportConflicts.map((conflict) => (
+          `auto-adoption conflict for ${conflict.name} at ${conflict.path}${conflict.reason ? `: ${conflict.reason}` : ''}`
+        )),
+        ...result.instructionProviderConflicts.map(instructionConflictWarning),
+      ]);
+      // These last until someone acts, so logging them in every cycle would bury everything else.
+      for (const warning of warnings) {
+        if (!warned.has(warning)) console.warn(`[${new Date().toISOString()}] ${warning}`);
+      }
+      warned = warnings;
       for (const adopted of result.autoImported || []) {
         console.log(`[${new Date().toISOString()}] auto-adopted ${adopted.name} from ${adopted.target}`);
       }
-      for (const conflict of result.autoImportConflicts || []) {
-        console.warn(`[${new Date().toISOString()}] auto-adoption conflict for ${conflict.name} at ${conflict.path}${conflict.reason ? `: ${conflict.reason}` : ''}`);
-      }
-      printInstructionSyncMessages(result, `[${new Date().toISOString()}] `);
+      printInstructionSyncChanges(result, `[${new Date().toISOString()}] `);
       printPluginSyncMessages(result, `[${new Date().toISOString()}] `, { onlyChanged: true });
       if (result.prunedSkills?.length) {
         console.log(`[${new Date().toISOString()}] removed unused vault skills: ${result.prunedSkills.join(', ')}`);
@@ -2306,6 +2362,7 @@ async function daemon({ flags }) {
     } catch (error) {
       console.error(`[${new Date().toISOString()}] sync failed: ${error.message}`);
     }
+    clearInterval(watchdog);
     await new Promise((resolve) => setTimeout(resolve, interval));
   }
 }
@@ -3058,6 +3115,7 @@ async function targetsScreen(config) {
     });
     const { usage } = commands.target.subcommands.add;
     await target({
+      config,
       subcommand: 'add',
       args: [targetNameArg(name), pathArgument(promptPath(targetPath), `Usage: ${usage}`)],
       flags: {
@@ -3080,11 +3138,11 @@ async function targetsScreen(config) {
       ],
     });
     if (action === 'auto-adopt') {
-      await target({ subcommand: 'auto-adopt', args: [targetNameArg(name), targetConfig.auto_import ? 'off' : 'on'] });
+      await target({ config, subcommand: 'auto-adopt', args: [targetNameArg(name), targetConfig.auto_import ? 'off' : 'on'] });
     }
     if (action === 'remove'
       && await confirm({ message: `Remove target ${name}?`, default: false })) {
-      await target({ subcommand: 'remove', args: [targetNameArg(name)] });
+      await target({ config, subcommand: 'remove', args: [targetNameArg(name)] });
     }
   }
 }
@@ -3255,6 +3313,10 @@ async function instructionProfileSettingsScreen(config, device) {
     })) {
     await runCommand(['instructions', 'disable']);
   }
+}
+
+async function version() {
+  console.log(await releaseVersion());
 }
 
 function help() {

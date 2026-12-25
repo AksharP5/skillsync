@@ -816,7 +816,7 @@ export async function updatePlugins({
   };
   try {
     const root = await pluginUpdateRoot(vaultPath, agent);
-    const release = await acquireDirectoryLease(root, { label: `${provider.label} plugin update` })
+    const release = await acquireDirectoryLease(root, { label: `${provider.label} plugin update`, wait: false })
       .catch((error) => {
         if (/already (running|starting)/.test(error.message)) return null;
         throw error;

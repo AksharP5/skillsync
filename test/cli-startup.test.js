@@ -45,6 +45,12 @@ test('npm query matches the declared Node ranges across release boundaries and p
   assert.deepEqual(locations, ['', 'node_modules/@inquirer/prompts']);
 });
 
+test('the version command prints the installed release before setup', async (t) => {
+  const root = await tempDir(t, 'skillsync-version-');
+  const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  for (const arg of ['--version', '-v', 'version']) assert.equal((await runCli(root, [arg])).stdout, `${version}\n`);
+});
+
 async function fixture(t, prompts, options) {
   const root = await tempDir(t, 'skillsync-startup-');
   const preload = await writePromptPreload(root, prompts, options);
