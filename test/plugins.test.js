@@ -144,6 +144,42 @@ test('idle plugin sync preserves the report file while inspecting fresh inventor
   assert.notEqual((await stat(reportPath)).mtimeMs, timestamp.getTime());
 });
 
+test('sync waits for a hanging agent CLI once an hour unless a person asks for it', async (t) => {
+  const deviceId = 'vps';
+  const { vaultPath } = await seedAssignedProfile(t, [deviceId], { plugins: ['github@openai-curated'] });
+  const codex = fakeCodex(['github@openai-curated']);
+  const start = Date.parse('2026-01-01T00:00:00Z');
+  const minutes = (count) => start + count * 60_000;
+  await syncPlugins({ vaultPath, deviceId, now: start, ...codex });
+  const report = await readFile(pluginStatePath(vaultPath, deviceId), 'utf8');
+
+  let attempts = 0;
+  const hanging = {
+    commandAvailable: codex.commandAvailable,
+    async runCommand() {
+      attempts++;
+      throw new Error('codex timed out after 30000ms');
+    },
+  };
+  const sync = async (now, options) => {
+    attempts = 0;
+    const { available, errors, errorsChanged } = await syncPlugins({ vaultPath, deviceId, now, ...options });
+    return { attempts, available, errors, errorsChanged };
+  };
+  const timedOut = { available: false, errors: ['Codex plugin inspection timed out'] };
+  assert.deepEqual(await sync(minutes(2), hanging), { ...timedOut, attempts: 1, errorsChanged: true });
+  assert.deepEqual(await sync(minutes(4), hanging), { ...timedOut, attempts: 0, errorsChanged: false });
+  assert.deepEqual(await sync(minutes(61), hanging), { ...timedOut, attempts: 0, errorsChanged: false });
+  assert.deepEqual(await sync(minutes(63), hanging), { ...timedOut, attempts: 1, errorsChanged: false });
+  assert.deepEqual(await sync(minutes(65), { ...hanging, retryFailed: true }), { ...timedOut, attempts: 1, errorsChanged: false });
+  assert.equal(await readFile(pluginStatePath(vaultPath, deviceId), 'utf8'), report);
+
+  assert.deepEqual(await sync(minutes(67), { ...codex, retryFailed: true }), {
+    attempts: 0, available: true, errors: [], errorsChanged: true,
+  });
+  assert.equal((await sync(minutes(69), codex)).available, true);
+});
+
 test('Codex plugin inventory excludes disabled and product-managed plugins from imports', () => {
   const installed = normalizePluginList({
     installed: [
