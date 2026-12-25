@@ -13,7 +13,8 @@ import {
 } from './device.js';
 import { checkVault, checkVaultForPush } from './check.js';
 import { forgetContent } from './content-cache.js';
-import { assertSafePathSegment, pathInfo, readJson, writePrivateJson } from './fs.js';
+import { mergeDesiredStates } from './device-assignments.js';
+import { assertSafePathSegment, pathInfo, readJson, writeJson, writePrivateJson } from './fs.js';
 import {
   assertGitWorktreeRoot,
   assertNoGitConflicts,
@@ -182,6 +183,20 @@ async function preserveRemoteDeletionRemnants(vaultPath, pending) {
   }
 }
 
+const ASSIGNMENTS_FILE = /^devices\/([^/]+)\.json$/;
+
+// Any device can change any device's assignments, so two of them can change the same file.
+async function mergeAssignmentsConflict(vaultPath, file) {
+  const [base, ours, theirs] = await Promise.all([1, 2, 3].map((stage) => (
+    git(['show', `:${stage}:${file}`], vaultPath).then(({ stdout }) => JSON.parse(stdout)).catch(() => null)
+  )));
+  if (!ours || !theirs) return false;
+  const merged = mergeDesiredStates(base, ours, theirs, ASSIGNMENTS_FILE.exec(file)[1]);
+  if (!merged) return false;
+  await writeJson(path.join(vaultPath, file), merged);
+  return true;
+}
+
 const PLUGIN_RESULTS = [['plugins', 'codex'], ['claudePlugins', 'claude']];
 
 // A sync that rebases reconciles twice; keep what each pass reported.
@@ -281,11 +296,14 @@ async function sync({
     await rm(recoveryPath, { force: true });
     recovery = null;
   }
-  // The registry is generated from skill folders, so concurrent additions can be merged by rebuilding it.
-  const resolvable = (paths) => paths.every((file) => file === REGISTRY_FILE);
+  const resolvable = (paths) => paths.every((file) => file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file));
   async function resolveConflicts(paths) {
     if (!resolvable(paths)) return false;
-    await mergeRegistryConflict(vaultPath);
+    for (const file of paths) {
+      if (file !== REGISTRY_FILE && !await mergeAssignmentsConflict(vaultPath, file)) return false;
+    }
+    // The registry is generated from skill folders, so concurrent additions can be merged by rebuilding it.
+    if (paths.includes(REGISTRY_FILE)) await mergeRegistryConflict(vaultPath);
     return true;
   }
   // Record cleanup intent before deleting any files, including when a later deletion fails.

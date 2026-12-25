@@ -74,6 +74,23 @@ export function normalizeDesiredState(value, deviceId) {
   };
 }
 
+/** Merges two edits of one device's assignments. Returns null for a file written by an older release. */
+export function mergeDesiredStates(base, ours, theirs, deviceId) {
+  if ([base, ours, theirs].some((value) => value && (value.version !== 1 || hasLegacyDeviceReport(value)))) return null;
+  const [before, first, second] = [base, ours, theirs].map((value) => normalizeDesiredState(value, deviceId));
+  // What both sides have stays. What only one side has was added there, unless the other side removed it.
+  const mergeNames = (previous, left, right) => [...new Set([...left, ...right])]
+    .filter((name) => (left.includes(name) && right.includes(name)) || !previous.includes(name));
+  const skills = [...new Set([...Object.keys(first.installed), ...Object.keys(second.installed)])];
+  return normalizeDesiredState({
+    generation: nextDesiredGeneration(Math.max(first.generation, second.generation), deviceId),
+    installed: Object.fromEntries(skills.map((skillName) => [skillName, mergeNames(
+      ...[before, first, second].map((state) => assignedTargets(state, skillName)),
+    )])),
+    global_installed: mergeNames(before.global_installed, first.global_installed, second.global_installed),
+  }, deviceId);
+}
+
 export function normalizeTargets(targets, { defaultAutoImport = true } = {}) {
   if (!targets || typeof targets !== 'object') return {};
   return Object.fromEntries(Object.entries(targets).map(([name, target]) => [
