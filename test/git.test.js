@@ -466,7 +466,7 @@ for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, tr
 
     const status = async () => (await git(['status', '--porcelain'], local)).stdout;
     const edited = await status();
-    await assert.rejects(syncVault({ vaultPath: local }), /Your edits are back in place/);
+    await assert.rejects(syncVault({ vaultPath: local }), /Your edits are still in place/);
     assert.equal(await status(), edited);
     assert.equal(await readFile(path.join(local, notes), 'utf8'), 'Local instruction\n');
 

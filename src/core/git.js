@@ -321,6 +321,27 @@ async function conflictedPaths(repoPath) {
   return stdout.split('\0').filter(Boolean);
 }
 
+function editConflictError(repoPath, paths) {
+  return new Error(`Local edits in the vault conflict with changes from another device: ${paths.join(', ')}. `
+    + 'Your edits are still in place and nothing was synced. To combine them, commit your edits in '
+    + `${repoPath}, run git pull --rebase there and resolve the conflict. Then sync again.`);
+}
+
+// Agents read these files live, and a pull would show them conflict markers until it is undone.
+// So merge the edits in memory first. Anything this cannot answer, including Git before 2.38, is left to the pull.
+async function assertEditsMerge(repoPath, resolvable) {
+  const edits = await git(['stash', 'create'], repoPath).then(({ stdout }) => stdout.trim(), () => '');
+  if (!edits) return;
+  await networkGit(['fetch', '--quiet'], repoPath);
+  const behind = await git(['merge-base', '--is-ancestor', 'HEAD', '@{upstream}'], repoPath).then(() => true, () => false);
+  if (!behind) return;
+  const { stdout } = await git([
+    'merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', '@{upstream}', edits,
+  ], repoPath).catch((error) => error);
+  const [, ...paths] = (stdout ?? '').split('\0').filter(Boolean);
+  if (paths.length && !resolvable?.(paths)) throw editConflictError(repoPath, paths);
+}
+
 // A pull succeeds even when restoring the changes it stashed conflicts with what it pulled.
 // Git then keeps the stash. After resolving, leave it there, because it can hold staged edits that Git did
 // not restore. Otherwise put the checkout back, since agents read these files and would see conflict markers.
@@ -341,9 +362,7 @@ async function resolveAutostashConflicts(repoPath, resolveConflicts, { head, sta
     git(['diff', '--cached', '--quiet', `${stash}^2`, '--'], repoPath),
   ]).then(() => true, () => false);
   if (restored && await latestStash(repoPath) === stash) await git(['stash', 'drop', '--quiet', 'stash@{0}'], repoPath);
-  throw new Error(`Local edits in the vault conflict with changes from another device: ${paths.join(', ')}. `
-    + 'Your edits are back in place and nothing was synced. To combine them, commit your edits in '
-    + `${repoPath}, run git pull --rebase there and resolve the conflict. Then sync again.`);
+  throw editConflictError(repoPath, paths);
 }
 
 async function revision(repoPath, name) {
@@ -369,7 +388,7 @@ async function settleRebase(repoPath, resolveConflicts, failure) {
   }
 }
 
-export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}) {
+export async function pullRebase(repoPath, { beforePull, resolvable, resolveConflicts } = {}) {
   if (!await isGitRepo(repoPath)) return;
   return withVaultReferences(repoPath, async () => {
     await assertNoGitRebase(repoPath);
@@ -377,6 +396,7 @@ export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}
     let failure;
     try {
       const previousHead = await revision(repoPath, 'HEAD');
+      if (previousHead) await assertEditsMerge(repoPath, resolvable);
       const previousStash = await latestStash(repoPath);
       if (beforePull) await beforePull(previousHead);
       await networkGit(['pull', '--rebase', '--autostash'], repoPath).catch(async (error) => {
