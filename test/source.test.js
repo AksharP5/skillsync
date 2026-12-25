@@ -89,10 +89,13 @@ test('repository shorthand expands to HTTPS and explicit Git transports keep the
   }
 });
 
-test('scp sources retain literal hashes in custom repository paths', () => {
-  assert.deepEqual(splitSourceRef('git@internal:repos/tools#v2.git#main'), {
-    source: 'git@internal:repos/tools#v2.git', ref: 'main',
-  });
+test('scp sources retain literal hashes in custom repository paths and in branch names', () => {
+  for (const [source, ref] of [
+    ['git@internal:repos/tools#v2.git', 'main'],
+    ['git@internal:repos/tools#v2.git', 'fix#42'],
+    ['git@internal:tools.git', 'fix#42'],
+    ['git@internal:repos/tools#v2', 'main'],
+  ]) assert.deepEqual(splitSourceRef(`${source}#${ref}`), { source, ref });
 });
 
 test('discovers skill folders and respects root SKILL.md stopping behavior', async () => {

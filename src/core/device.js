@@ -1382,6 +1382,7 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
   const adopted = [];
   const conflicts = [];
   const replaceUnmanagedPaths = [];
+  const seen = new Map();
 
   for (const [targetName, targetConfig] of Object.entries(device.targets)) {
     if (!targetConfig.auto_import) continue;
@@ -1390,6 +1391,7 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
     const previousKeys = new Set(previous.map(detectedSkillKey));
     const scanRoot = path.resolve(expandHome(targetConfig.scan_path || targetConfig.path));
     const skills = await findLocalSkills(scanRoot, vaultPath);
+    seen.set(targetName, new Set(skills.map(detectedSkillKey)));
     const installRoot = path.resolve(expandHome(targetConfig.path));
     const canonicalScanRoot = await realpath(scanRoot).catch(() => scanRoot);
     const canonicalInstallRoot = await realpath(installRoot).catch(() => installRoot);
@@ -1451,7 +1453,22 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
     }
   }
 
-  return { adopted, conflicts, replaceUnmanagedPaths };
+  return { adopted, conflicts, replaceUnmanagedPaths, seen };
+}
+
+/** Leaves out skills created after auto-adoption looked, so the next sync still treats them as new. */
+export async function withoutLateSkills({ vaultPath, device, seen }) {
+  const detected = {};
+  for (const [targetName, skills] of Object.entries(device.detected)) {
+    const known = seen.get(targetName);
+    detected[targetName] = [];
+    for (const skill of skills) {
+      if (!known || known.has(detectedSkillKey(skill)) || await isManagedSkillPath({ vaultPath, device, targetName, skill })) {
+        detected[targetName].push(skill);
+      }
+    }
+  }
+  return detected;
 }
 
 export async function hasSymlinkBelowRoot(childPath, rootPath) {

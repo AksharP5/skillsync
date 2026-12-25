@@ -40,8 +40,11 @@ export function isRemoteSkillSource(source) {
 }
 
 export function splitSourceRef(rawSource) {
-  // An scp-style path on a custom host can contain a literal # in the repository name.
-  const hashIndex = /^git@(?!github\.com:)/i.test(rawSource) ? rawSource.lastIndexOf('#') : rawSource.indexOf('#');
+  // An scp-style path on a custom host can contain a literal # in the repository name, so look past its .git suffix.
+  const customHost = /^git@(?!github\.com:)/i.test(rawSource);
+  const suffixIndex = customHost ? rawSource.indexOf('.git#') : -1;
+  const lastHash = customHost ? rawSource.lastIndexOf('#') : rawSource.indexOf('#');
+  const hashIndex = suffixIndex === -1 ? lastHash : suffixIndex + '.git'.length;
   if (hashIndex === -1) return { source: rawSource, ref: undefined };
   return {
     source: rawSource.slice(0, hashIndex),
