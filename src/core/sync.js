@@ -194,6 +194,7 @@ function mergePluginResults(previous, next) {
 
 /**
  * `retryFailedPlugins` retries plugin installs that failed before, for a sync a person asked for.
+ * `skipBlockedPaths` syncs around occupied paths and edited copies and returns the reasons in `blockedPaths`.
  * `updatePlugins` runs the daily plugin update after the apply lock is released.
  * `pluginCommands` replaces `commandAvailable` and `runCommand` for the agent CLIs in tests.
  */
@@ -226,6 +227,7 @@ async function sync({
   pull = true,
   discardLocalChanges = false,
   replaceUnmanagedPaths = [],
+  skipBlockedPaths = false,
   retryFailedPlugins = false,
   pluginCommands = {},
 } = {}) {
@@ -297,6 +299,7 @@ async function sync({
   }
   const result = {
     autoImported: [],
+    blockedPaths: [],
     brokenLinks: [],
     restoredSkills: [],
     autoImportConflicts: [],
@@ -334,6 +337,7 @@ async function sync({
       vaultPath,
       deviceId,
       discardLocalChanges,
+      skipBlockedPaths,
       replaceUnmanagedPaths: [
         ...new Set([
           ...replaceUnmanagedPaths,
@@ -344,7 +348,8 @@ async function sync({
         const instructionProviders = await reconcileGlobalInstructionProviders({ vaultPath, deviceId });
         result.instructionProviderConflicts.push(...instructionProviders.conflicts);
         result.instructionProviderBackups.push(...(instructionProviders.backups || []));
-        const instructions = await applyGlobalInstructions({ vaultPath, deviceId });
+        const instructions = await applyGlobalInstructions({ vaultPath, deviceId, skipBlockedPaths });
+        result.blockedPaths = [...preparedPlan.blockedPaths, ...(instructions.blockedPaths || [])];
         result.prunedInstructionProfiles.push(...(instructions.prunedProfiles || []));
         // Agent CLI failures come back as errors; only invalid vault plugin files stop the apply.
         // A sync that rebases reconciles twice; only its first pass retries failed installs.
@@ -371,6 +376,7 @@ async function sync({
         await checkVault(vaultPath);
         await markDeviceApplied({
           vaultPath, deviceId, detected: scanned.detected, generation: preparedPlan.generation, inventoryRevision,
+          blocked: result.blockedPaths.length > 0,
         });
       },
     });

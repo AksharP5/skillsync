@@ -20,6 +20,7 @@ import {
   skillAssignmentTargets,
   writeDeviceState,
 } from './device-assignments.js';
+import { blockedPathError, blockedPathHandler } from './blocked-paths.js';
 import { forgetContent } from './content-cache.js';
 import {
   assertSafePathSegment,
@@ -1118,6 +1119,7 @@ export async function planLinks({
   discardLocalChanges = false,
   readOnly = false,
   replaceUnmanagedPaths = [],
+  skipBlockedPaths = false,
   device: providedDevice,
   registry: providedRegistry,
 }) {
@@ -1138,6 +1140,8 @@ export async function planLinks({
   const targetGroups = await groupTargetRoots(device.targets, desiredByTarget);
 
   const operations = [];
+  const blockedPaths = [];
+  const block = blockedPathHandler(skipBlockedPaths, blockedPaths);
   const sourceHashes = new Map();
   for (const group of targetGroups.values()) {
     const targetInfo = await stat(group.targetPath).catch((error) => {
@@ -1155,7 +1159,7 @@ export async function planLinks({
       const destination = path.join(group.targetPath, entry.name);
       if (!await shouldRemoveProjection({
         vaultPath, registry, destination, skillName: entry.name, discardLocalChanges,
-      })) continue;
+      }).catch(block)) continue;
       operations.push({
         type: 'remove',
         change: 'remove',
@@ -1170,13 +1174,15 @@ export async function planLinks({
       const destination = path.join(group.targetPath, skillName);
       const info = await projectionInfo(destination, vaultPath);
       if (info.resolved && !info.reachable && !info.ownedSymlink) {
-        throw new Error(`Refusing to overwrite unmanaged target path: ${destination} (broken link to ${info.resolved}). Repair or remove the link and retry.`);
+        block(blockedPathError(`Refusing to overwrite unmanaged target path: ${destination} (broken link to ${info.resolved}). Repair or remove the link and retry.`));
+        continue;
       }
       if (info.exists
         && !info.ownedSymlink
         && !info.ownedCopy
         && !approvedReplacements.has(canonicalTargetRoot(destination))) {
-        throw new Error(`Refusing to overwrite unmanaged target path: ${destination}`);
+        block(blockedPathError(`Refusing to overwrite unmanaged target path: ${destination}. Move or remove it and retry.`));
+        continue;
       }
       // Copy protection covers every deployed file, including Git-ignored local files.
       let sourceHash = registry.skills[skillName].hash;
@@ -1191,7 +1197,10 @@ export async function planLinks({
       if (info.ownedCopy && !discardLocalChanges) {
         forgetContent();
         const { drifted } = await copyState({ destination, marker: info.copyMarker, sourceHash });
-        if (drifted) throw copyDriftError(destination);
+        if (drifted) {
+          block(copyDriftError(destination));
+          continue;
+        }
       }
 
       const operation = {
@@ -1218,6 +1227,7 @@ export async function planLinks({
   return {
     generation: device.desired_generation,
     operations,
+    blockedPaths,
   };
 }
 
@@ -1276,7 +1286,7 @@ export async function rollbackLinks({
 }
 
 export async function markDeviceApplied({
-  vaultPath, deviceId = defaultDeviceId(), detected, generation, inventoryRevision,
+  vaultPath, deviceId = defaultDeviceId(), detected, generation, inventoryRevision, blocked = false,
 }) {
   return withVaultReferences(vaultPath, async () => {
     const currentRevision = await readInventoryRevision(vaultPath);
@@ -1284,7 +1294,8 @@ export async function markDeviceApplied({
       throw new Error('Device inventory changed during sync; retry');
     }
     const device = await loadLocalDevice(vaultPath, deviceId);
-    const appliedGeneration = generation ?? device.desired_generation;
+    // Other devices keep seeing changes as pending until every path has them.
+    const appliedGeneration = blocked ? device.applied_generation : generation ?? device.desired_generation;
     if (detected === undefined && device.applied_generation === appliedGeneration) return device;
     if (detected !== undefined) device.detected = detected;
     device.applied_generation = appliedGeneration;
@@ -1585,7 +1596,7 @@ function scanEntryInfo(filePath) {
 }
 
 function copyDriftError(destination) {
-  return new Error(`Managed copy has local changes: ${destination}. Review it or run skillsync sync --discard-local-changes.`);
+  return blockedPathError(`Managed copy has local changes: ${destination}. Review it or run skillsync sync --discard-local-changes.`);
 }
 
 async function copyState({ destination, marker, sourceHash }) {
