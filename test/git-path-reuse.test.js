@@ -10,7 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, loadLocalDevice, newDevice, saveDevice } from '../src/core/device.js';
-import { git, gitPrivatePath, withGitPrivatePathCache } from '../src/core/git.js';
+import { git, gitPrivatePath, withGitPathCache } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -26,7 +26,7 @@ test('sync reuses private paths while reading fresh state and resolving Git meta
   let resolutions = 0;
   const original = childProcess.spawn;
   const mock = t.mock.method(childProcess, 'spawn', (command, args, options) => {
-    if (command === 'git' && args.join(' ') === 'rev-parse --git-path skillsync') resolutions++;
+    if (command === 'git' && args.includes('--git-path')) resolutions++;
     return original(command, args, options);
   });
   syncBuiltinESMExports();
@@ -63,7 +63,7 @@ test('private path reuse keeps linked worktree metadata separate', async (t) => 
   await git(['worktree', 'add', '-b', 'linked', worktree], repo);
   const expected = await Promise.all([repo, worktree].map((cwd) => gitPrivatePath(cwd, 'transactions')));
   assert.notEqual(expected[0], expected[1]);
-  await withGitPrivatePathCache(async () => {
+  await withGitPathCache(async () => {
     for (let i = 0; i < 2; i++) {
       assert.deepEqual(await Promise.all([repo, worktree].map((cwd) => gitPrivatePath(cwd, 'transactions'))), expected);
     }
@@ -94,7 +94,7 @@ test('private Git paths preserve every character of the requested filename', asy
   const vault = await tempDir(t, 'skillsync-private-names-');
   await git(['init', '--quiet', vault]);
   const parent = path.join(vault, '.git', 'skillsync');
-  await withGitPrivatePathCache(async () => {
+  await withGitPathCache(async () => {
     for (const prefix of ['', ' ']) for (const suffix of ['', ' ', '\t', '\n']) {
       const name = `${prefix}café${suffix}`;
       assert.equal(await gitPrivatePath(vault, name), path.join(parent, name));

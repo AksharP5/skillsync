@@ -26,7 +26,7 @@ import {
   recoverPendingMatrixAssignments,
   pushWithPullRebaseRetry,
   statusPorcelain,
-  withGitPrivatePathCache,
+  withGitPathCache,
   withVaultContentCache,
   withVaultReferences,
 } from './git.js';
@@ -130,6 +130,8 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
   }
   if (!recovery.previous_head) return [...pending.values()];
   const { stdout: upstream } = await git(['rev-parse', '@{u}'], vaultPath);
+  // The checkout already had everything upstream has.
+  if (upstream.trim() === recovery.previous_head) return [...pending.values()];
   // Local commits are not evidence of remote deletion. Compare upstream to the shared base.
   const { stdout: base } = await git(['merge-base', recovery.previous_head, upstream.trim()], vaultPath);
   const { stdout: deleted } = await git([
@@ -196,7 +198,7 @@ function mergePluginResults(previous, next) {
  * `pluginCommands` replaces `commandAvailable` and `runCommand` for the agent CLIs in tests.
  */
 export function syncVault({ updatePlugins: runPluginUpdates = false, ...options } = {}) {
-  return withGitPrivatePathCache(async () => {
+  return withGitPathCache(async () => {
     if (await isGitRepo(options.vaultPath)) await assertGitWorktreeRoot(options.vaultPath);
     const syncOnce = () => withVaultContentCache(options.vaultPath, () => sync(options));
     const syncRoot = await gitPrivatePath(options.vaultPath, 'sync');

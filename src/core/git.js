@@ -9,10 +9,11 @@ import { assertSafePathSegment, exists, hashDirectory, pathInfo, readJson, write
 import { withDirectoryLease } from './lease.js';
 import { recoverMatrixAssignments, writeMatrixAssignments } from './matrix-assignment-transaction.js';
 
-const privatePathCache = new AsyncLocalStorage();
+const checkoutPaths = new AsyncLocalStorage();
 
-export function withGitPrivatePathCache(operation) {
-  return privatePathCache.run(new Map(), operation);
+/** Asks Git where a checkout and its metadata are once per operation instead of once per use. */
+export function withGitPathCache(operation) {
+  return checkoutPaths.getStore() ? operation() : checkoutPaths.run(new Map(), operation);
 }
 
 export function run(command, args, options = {}) {
@@ -121,9 +122,27 @@ export async function isGitRepo(repoPath) {
   return exists(path.join(repoPath, '.git'));
 }
 
+const NEXT_PATH = '--skillsync-next-path';
+
+async function resolveCheckout(repoPath) {
+  // Git echoes options it does not know, which marks where each path ends even if one contains a newline.
+  const { stdout } = await git(['rev-parse', '--show-toplevel', NEXT_PATH, '--absolute-git-dir', NEXT_PATH,
+    '--git-path', 'skillsync'], repoPath);
+  const [root, gitDir, privateRoot] = stdout.replace(/\n$/, '').split(`\n${NEXT_PATH}\n`);
+  // skillsync/ is not one of Git's shared paths, so linked worktrees each get their own.
+  return { root, gitDir, privateRoot: path.resolve(repoPath, privateRoot) };
+}
+
+async function checkoutOf(repoPath) {
+  const cache = checkoutPaths.getStore();
+  if (!cache) return resolveCheckout(repoPath);
+  // Path resolution drops "..", which can name another checkout through a symlink.
+  if (!cache.has(repoPath)) cache.set(repoPath, await resolveCheckout(repoPath));
+  return cache.get(repoPath);
+}
+
 export async function assertGitWorktreeRoot(repoPath) {
-  const { stdout } = await git(['rev-parse', '--show-toplevel'], repoPath);
-  const root = stdout.replace(/\n$/, '');
+  const { root } = await checkoutOf(repoPath);
   if (await realpath(repoPath) !== await realpath(root)) {
     throw new Error(`Vault path must be the Git worktree root. Git uses ${root} for ${repoPath}. Choose the checkout root when rerunning setup or connect.`);
   }
@@ -158,21 +177,10 @@ export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, 
   });
 }
 
-// skillsync/ is not one of Git's shared paths, so linked worktrees each get their own.
-async function privateGitRoot(repoPath) {
-  const cache = privatePathCache.getStore();
-  const key = path.resolve(repoPath);
-  if (cache?.has(key)) return cache.get(key);
-  const { stdout } = await git(['rev-parse', '--git-path', 'skillsync'], repoPath);
-  const root = path.resolve(repoPath, stdout.replace(/\n$/, ''));
-  cache?.set(key, root);
-  return root;
-}
-
 export async function gitPrivatePath(repoPath, ...segments) {
   if (!await isGitRepo(repoPath)) return null;
   return path.join(
-    await privateGitRoot(repoPath),
+    (await checkoutOf(repoPath)).privateRoot,
     ...segments.map((segment) => assertSafePathSegment(segment, 'Private Git path segment')),
   );
 }
@@ -265,8 +273,7 @@ export async function cloneRepo(repo, repoPath) {
 }
 
 async function rebaseInProgress(repoPath) {
-  const { stdout } = await git(['rev-parse', '--absolute-git-dir'], repoPath);
-  const gitDir = stdout.replace(/\n$/, '');
+  const { gitDir } = await checkoutOf(repoPath);
   for (const name of ['rebase-merge', 'rebase-apply']) {
     if (await exists(path.join(gitDir, name))) return true;
   }
@@ -407,8 +414,12 @@ export async function commitAllIfChanged(repoPath, message) {
   if (!await isGitRepo(repoPath)) return false;
   return withMatrixPublication(repoPath, async () => {
     const staged = await withVaultReferences(repoPath, async () => {
+      // Unmerged files always appear in the status, so a clean one leaves only a paused rebase to rule out.
+      if (!await statusPorcelain(repoPath)) {
+        await assertNoGitRebase(repoPath);
+        return false;
+      }
       await assertNoGitConflicts(repoPath);
-      if (!await statusPorcelain(repoPath)) return false;
       await git(['add', '-A'], repoPath);
       return Boolean(await statusPorcelain(repoPath));
     });
