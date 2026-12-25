@@ -61,7 +61,10 @@ import {
   removePath,
   xdgConfigHome,
 } from './core/fs.js';
-import { assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run, withGitPathCache, withVaultContentCache } from './core/git.js';
+import {
+  assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, ignoredSkillPaths, isGitRepo, push, run,
+  withGitPathCache, withVaultContentCache,
+} from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
   DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
@@ -2235,6 +2238,16 @@ async function rollbackCommand() {
   console.log('Rollback restores files only; it does not change assignments or target settings.');
 }
 
+const REGENERATED_FILES = /(^|\/)(node_modules|__pycache__|\.venv|venv|\.DS_Store)(\/|$)/;
+
+async function localOnlyFiles(vaultPath) {
+  return [...await ignoredSkillPaths(vaultPath)]
+    .map(([name, files]) => [name, files
+      .map((file) => path.posix.relative(`skills/${name}`, file))
+      .filter((file) => !REGENERATED_FILES.test(file))])
+    .filter(([, files]) => files.length);
+}
+
 async function doctor() {
   const gitOk = await commandExists('git');
   const ghOk = await commandExists('gh');
@@ -2254,6 +2267,10 @@ async function doctor() {
     console.log(`${repoOk ? '✓' : '✗'} vault git repo`);
     const result = await checkVault(config.repoPath);
     console.log(`✓ vault checked: ${result.skills} skills, ${result.files} files`);
+    for (const [name, files] of await localOnlyFiles(config.repoPath)) {
+      const more = files.length > 3 ? ` and ${files.length - 3} more` : '';
+      console.log(`- ${name}: Git ignores files that other devices will not get: ${files.slice(0, 3).join(', ')}${more}`);
+    }
     const health = await readSyncHealth(config.repoPath);
     if (health?.failing_since) {
       console.log(`✗ sync ${syncFailure(health)}`);

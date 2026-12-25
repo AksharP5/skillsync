@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
@@ -45,4 +46,24 @@ test('files a skill author committed despite .gitignore reach every device', asy
   assert.equal((await addSkillToVault({ vaultPath, sourcePath })).status, 'identical');
   await syncBoth();
   assert.equal(await received('fixtures', 'transcript [1].json'), '{"committed":true}\n');
+});
+
+test('doctor names ignored skill files that stay on this device, but not files that tools regenerate', async (t) => {
+  const home = await tempDir(t, 'skillsync-doctor-ignored-');
+  const vaultPath = path.join(home, 'vault');
+  await git(['init', '--quiet', vaultPath]);
+  await ensureVault(vaultPath);
+  await writeCliConfig(home, vaultPath, 'laptop');
+  const skillPath = await makeSkill(path.join(home, 'source'), 'captions', '# Captions\n');
+  await mkdir(path.join(skillPath, '__pycache__'));
+  await writeFile(path.join(skillPath, '.gitignore'), '*.json\n__pycache__\n');
+  await writeFile(path.join(skillPath, '__pycache__', 'run.pyc'), '');
+  for (const name of ['a', 'b', 'c', 'd']) await writeFile(path.join(skillPath, `${name}.json`), '{}\n');
+  await addSkillToVault({ vaultPath, sourcePath: skillPath });
+
+  // Doctor's exit code also depends on gh, which this test does not control.
+  const { stdout } = await runCli(home, ['doctor']).catch((error) => error);
+  assert.deepEqual(stdout.split('\n').filter((line) => line.startsWith('- ')), [
+    '- captions: Git ignores files that other devices will not get: a.json, b.json, c.json and 1 more',
+  ]);
 });
