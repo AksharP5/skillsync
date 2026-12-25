@@ -9,6 +9,7 @@ import { commandExists, gitPrivatePath, run, withVaultReferences } from './git.j
 import { acquireDirectoryLease } from './lease.js';
 
 const UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const TIMEOUT_RETRY_MS = 60 * 60 * 1000;
 
 const PROVIDERS = {
   codex: {
@@ -572,14 +573,18 @@ export async function inspectPlugins({
   try {
     return { available: true, ...await list(runCommand, { claudeConfigDir }), error: null };
   } catch (error) {
-    return {
-      available: false,
-      installed: [],
-      error: error.message.includes('timed out')
-        ? `${label} plugin inspection timed out`
-        : `Could not inspect ${label} plugins on this device`,
-    };
+    if (error.message.includes('timed out')) return timedOutInspection(agent);
+    return { available: false, installed: [], error: `Could not inspect ${label} plugins on this device` };
   }
+}
+
+function timedOutInspection(agent) {
+  return {
+    available: false,
+    installed: [],
+    error: `${pluginProvider(agent).label} plugin inspection timed out`,
+    timedOut: true,
+  };
 }
 
 // Claude Code refuses to run a marketplace-declared command without a person confirming it.
@@ -803,6 +808,7 @@ async function readLocalPluginState(filePath) {
   return {
     failed: isPlainObject(state?.failed) ? state.failed : {},
     warnings: Array.isArray(state?.warnings) ? state.warnings : [],
+    timed_out_at: typeof state?.timed_out_at === 'string' ? state.timed_out_at : null,
     // Keep reading failures recorded by clients that shared this file with the updater.
     update_failure: typeof state?.update_failure === 'string' ? state.update_failure : null,
   };
@@ -857,8 +863,10 @@ async function publishPluginReport(vaultPath, report, { repairOnly = false } = {
  * Installs the plugins missing from this device's assigned profile, then publishes the device's
  * report. Never uninstalls. Returns null without running the agent CLI when the device is unassigned.
  * An install that failed for the current profile is only retried when `retryFailed` is set, so the
- * daemon does not repeat it every cycle while a manual sync still can. Updates are not run here:
- * pass the returned `updateTargets` to `updatePlugins` once the apply lock is released.
+ * daemon does not repeat it every cycle while a manual sync still can. An inspection that timed out
+ * is likewise skipped for an hour, since each attempt holds the apply lock until it gives up.
+ * Updates are not run here: pass the returned `updateTargets` to `updatePlugins` once the apply
+ * lock is released.
  */
 export async function syncPlugins({
   vaultPath,
@@ -868,6 +876,7 @@ export async function syncPlugins({
   commandAvailable = commandExists,
   runCommand = run,
   claudeConfigDir,
+  now = Date.now(),
 } = {}) {
   const provider = pluginProvider(agent);
   const warnings = [];
@@ -892,10 +901,14 @@ export async function syncPlugins({
     warnings.push(error.message);
   }
 
-  let inspection = await inspectPlugins({ agent, commandAvailable, runCommand, claudeConfigDir });
-  warnings.push(...inspection.warnings || []);
   const localPath = await localPluginStatePath(vaultPath, agent);
   const local = await readLocalPluginState(localPath);
+  const sinceTimeout = now - Date.parse(local.timed_out_at);
+  const skipInspection = !retryFailed && sinceTimeout >= 0 && sinceTimeout < TIMEOUT_RETRY_MS;
+  let inspection = skipInspection
+    ? timedOutInspection(agent)
+    : await inspectPlugins({ agent, commandAvailable, runCommand, claudeConfigDir });
+  warnings.push(...inspection.warnings || []);
   if (profile) {
     const [assignments, states, removed] = await Promise.all([
       profile.auto_adopt ? listPluginAssignments(vaultPath, agent) : [],
@@ -933,14 +946,16 @@ export async function syncPlugins({
   if (ownReportUnreadable) warnings.push(rewrote);
 
   const inspectionErrors = inspection.error ? [inspection.error] : [];
+  const timedOutAt = skipInspection ? local.timed_out_at : new Date(now).toISOString();
   const nextLocal = {
     ...local,
     failed: Object.fromEntries(failed),
     warnings: [...new Set([...inspectionErrors, ...warnings])],
+    timed_out_at: inspection.timedOut ? timedOutAt : null,
   };
   // Lets the daemon log a problem once instead of every cycle.
-  const errorsChanged = !isDeepStrictEqual(nextLocal, local);
-  if (errorsChanged) await writePrivateJson(localPath, { version: 1, ...nextLocal });
+  const errorsChanged = !isDeepStrictEqual({ ...nextLocal, timed_out_at: null }, { ...local, timed_out_at: null });
+  if (!isDeepStrictEqual(nextLocal, local)) await writePrivateJson(localPath, { version: 1, ...nextLocal });
   const { available } = inspection;
   const report = pluginReport({ agent, deviceId, assignment, profile, inspection: available ? inspection : undefined });
   // Without a live inspection, only replace an unreadable report.
