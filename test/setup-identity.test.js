@@ -254,3 +254,12 @@ for (const command of ['setup', 'connect']) {
     });
   }
 }
+
+test('connect accepts its own checkout when Git rewrites the vault URL to a mirror', async (t) => {
+  const { vaultPath, configPath, cli, remote } = await fixture(t);
+  await writeFile(configPath, '{}');
+  await cli(['connect', 'test/skills', '--path', vaultPath], {
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://github.com/test/skills',
+  });
+  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, vaultPath);
+});
