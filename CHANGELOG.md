@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.0](https://github.com/AksharP5/skillsync/compare/v0.17.2...v0.18.0) (2026-12-25)
+
+
+### Features
+
+* name skill files that never reach other devices in doctor ([#407](https://github.com/AksharP5/skillsync/issues/407)) ([ce6398b](https://github.com/AksharP5/skillsync/commit/ce6398b56604026cf6a0c082e7071074f2062b80))
+* show one command's usage with --help ([#406](https://github.com/AksharP5/skillsync/issues/406)) ([63edaf9](https://github.com/AksharP5/skillsync/commit/63edaf9af8d6a373f1652765a8200f34c3bf8003))
+
+
+### Bug Fixes
+
+* finish merges that an interrupted sync left behind ([#405](https://github.com/AksharP5/skillsync/issues/405)) ([379348f](https://github.com/AksharP5/skillsync/commit/379348fd63577e78c781999cd279be8c8ea58905))
+* keep syncing when another device deletes a skill you added files to ([#404](https://github.com/AksharP5/skillsync/issues/404)) ([ede4ae4](https://github.com/AksharP5/skillsync/commit/ede4ae426a70eb06dbf2ae69192d19f628ee37e8))
+* merge skill assignments that two devices change at once ([#403](https://github.com/AksharP5/skillsync/issues/403)) ([7e54530](https://github.com/AksharP5/skillsync/commit/7e545303602c0493d3f7361e6fb28d72e49e418a))
+* sync files a skill's author committed despite .gitignore ([#401](https://github.com/AksharP5/skillsync/issues/401)) ([c82dd42](https://github.com/AksharP5/skillsync/commit/c82dd4277769854a1a8672257c568dcb29fb8981))
+
 ## [0.17.2](https://github.com/AksharP5/skillsync/compare/v0.17.1...v0.17.2) (2026-12-25)
 
 
