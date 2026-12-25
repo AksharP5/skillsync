@@ -196,7 +196,8 @@ function mergePluginResults(previous, next) {
 }
 
 /**
- * `retryFailedPlugins` lists plugins afresh and retries installs that failed before, for a sync a person asked for.
+ * `retryFailedPlugins` retries installs that failed before, for a sync a person asked for.
+ * `relistPlugins` asks the agents what is installed instead of trusting an earlier listing.
  * `skipBlockedPaths` syncs around occupied paths and edited copies and returns the reasons in `blockedPaths`.
  * `updatePlugins` runs the daily plugin update after the apply lock is released.
  * `pluginCommands` replaces `commandAvailable` and `runCommand` for the agent CLIs in tests.
@@ -248,6 +249,7 @@ async function sync({
   skipBlockedPaths = false,
   requiredSkills = [],
   retryFailedPlugins = false,
+  relistPlugins = false,
   pluginCommands = {},
 } = {}) {
   await assertNoGitConflicts(vaultPath);
@@ -372,12 +374,13 @@ async function sync({
         result.blockedPaths = [...preparedPlan.blockedPaths, ...(instructions.blockedPaths || [])];
         result.prunedInstructionProfiles.push(...(instructions.prunedProfiles || []));
         // Agent CLI failures come back as errors; only invalid vault plugin files stop the apply.
-        // A sync that rebases reconciles twice; only its first pass retries failed installs.
+        // A sync that rebases reconciles twice; only its first pass retries failed installs or relists.
         const retryFailed = retryFailedPlugins && !pluginsReconciled;
+        const reuseInventory = !relistPlugins || pluginsReconciled;
         pluginsReconciled = true;
         for (const [key, agent] of PLUGIN_RESULTS) {
           result[key] = mergePluginResults(result[key], await syncPlugins({
-            vaultPath, deviceId, agent, retryFailed, reuseInventory: true, ...pluginCommands,
+            vaultPath, deviceId, agent, retryFailed, reuseInventory, ...pluginCommands,
           }));
         }
         const inventoryRevision = await readInventoryRevision(vaultPath);

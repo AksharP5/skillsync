@@ -1234,7 +1234,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     await pullBeforeRemoteEdit(config, targetDeviceId);
     await requireKnownDevice(vaultPath, targetDeviceId);
     await assignPluginProfile({ ...pluginOptions, deviceId: targetDeviceId, profile });
-    const synced = await publishLocalChanges(config, [], { retryFailedPlugins: true });
+    const synced = await publishLocalChanges(config, [], { retryFailedPlugins: true, relistPlugins: true });
     const plugins = agent === 'claude' ? synced.claudePlugins : synced.plugins;
     if (targetDeviceId === deviceId) {
       if (plugins?.available && plugins.applied_profile === profile) {

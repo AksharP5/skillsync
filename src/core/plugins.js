@@ -985,7 +985,7 @@ export async function syncPlugins({
   const localPath = await localPluginStatePath(vaultPath, agent);
   const local = await readLocalPluginState(localPath);
   const sinceTimeout = now - Date.parse(local.timed_out_at);
-  const remembered = reuseInventory && !retryFailed && await commandAvailable(provider.command)
+  const remembered = reuseInventory && await commandAvailable(provider.command)
     ? await readInventory({ vaultPath, agent, claudeConfigDir, now })
     : null;
   const skipInspection = !retryFailed && sinceTimeout >= 0 && sinceTimeout < TIMEOUT_RETRY_MS;
@@ -1035,7 +1035,8 @@ export async function syncPlugins({
   if (ownReportUnreadable) warnings.push(rewrote);
 
   const inspectionErrors = inspection.error ? [inspection.error] : [];
-  const timedOutAt = skipInspection ? local.timed_out_at : new Date(now).toISOString();
+  // A manual sync gives up sooner than the slow listing that only the daemon runs, so it must not delay that one.
+  const timedOutAt = skipInspection || retryFailed ? local.timed_out_at : new Date(now).toISOString();
   const nextLocal = {
     ...local,
     failed: Object.fromEntries(failed),
