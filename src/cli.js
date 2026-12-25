@@ -1576,10 +1576,16 @@ async function syncReportingBackups(config, backups) {
   }
 }
 
-function printInstructionSyncMessages(result, prefix = '') {
-  for (const conflict of result.instructionProviderConflicts || []) {
-    console.warn(`${prefix}Claude instructions differ and remain unmanaged: ${conflict}. Import or link that path explicitly to resolve it.`);
-  }
+function instructionConflictWarning(conflict) {
+  return `Claude instructions differ and remain unmanaged: ${conflict}. Import or link that path explicitly to resolve it.`;
+}
+
+function printInstructionSyncMessages(result) {
+  for (const conflict of result.instructionProviderConflicts || []) console.warn(instructionConflictWarning(conflict));
+  printInstructionSyncChanges(result);
+}
+
+function printInstructionSyncChanges(result, prefix = '') {
   for (const backup of result.instructionProviderBackups || []) {
     console.log(`${prefix}Preserved matching Claude instructions before linking: ${backup}.`);
   }
@@ -2085,10 +2091,12 @@ async function policyCommand({ subcommand, args: [, value] }) {
   }
 }
 
-function printBrokenLinks(links, prefix = '') {
-  for (const link of links) {
-    console.warn(`${prefix}Broken skill link [${link.target}]: ${link.path} -> ${link.destination}. Repair or remove the link.`);
-  }
+function brokenLinkWarning(link) {
+  return `Broken skill link [${link.target}]: ${link.path} -> ${link.destination}. Repair or remove the link.`;
+}
+
+function printBrokenLinks(links) {
+  for (const link of links) console.warn(brokenLinkWarning(link));
 }
 
 function printBlockedPaths(blockedPaths) {
@@ -2263,6 +2271,7 @@ async function daemon({ flags }) {
   }
   const initialConfig = await configured();
   console.log(`SkillSync daemon started for ${initialConfig.repoPath}; interval ${interval / 1000}s`);
+  let warned = new Set();
   while (true) {
     try {
       const result = await withGitPathCache(async () => {
@@ -2271,15 +2280,23 @@ async function daemon({ flags }) {
           vaultPath: config.repoPath, deviceId: config.deviceId, skipBlockedPaths: true, updatePlugins: true,
         });
       });
-      printBrokenLinks(result.brokenLinks, `[${new Date().toISOString()}] `);
-      for (const reason of result.blockedPaths) console.warn(`[${new Date().toISOString()}] skipped: ${reason}`);
+      const warnings = new Set([
+        ...result.brokenLinks.map(brokenLinkWarning),
+        ...result.blockedPaths.map((reason) => `skipped: ${reason}`),
+        ...result.autoImportConflicts.map((conflict) => (
+          `auto-adoption conflict for ${conflict.name} at ${conflict.path}${conflict.reason ? `: ${conflict.reason}` : ''}`
+        )),
+        ...result.instructionProviderConflicts.map(instructionConflictWarning),
+      ]);
+      // These last until someone acts, so logging them in every cycle would bury everything else.
+      for (const warning of warnings) {
+        if (!warned.has(warning)) console.warn(`[${new Date().toISOString()}] ${warning}`);
+      }
+      warned = warnings;
       for (const adopted of result.autoImported || []) {
         console.log(`[${new Date().toISOString()}] auto-adopted ${adopted.name} from ${adopted.target}`);
       }
-      for (const conflict of result.autoImportConflicts || []) {
-        console.warn(`[${new Date().toISOString()}] auto-adoption conflict for ${conflict.name} at ${conflict.path}${conflict.reason ? `: ${conflict.reason}` : ''}`);
-      }
-      printInstructionSyncMessages(result, `[${new Date().toISOString()}] `);
+      printInstructionSyncChanges(result, `[${new Date().toISOString()}] `);
       printPluginSyncMessages(result, `[${new Date().toISOString()}] `, { onlyChanged: true });
       if (result.prunedSkills?.length) {
         console.log(`[${new Date().toISOString()}] removed unused vault skills: ${result.prunedSkills.join(', ')}`);
