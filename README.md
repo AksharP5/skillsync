@@ -623,7 +623,9 @@ If preserving those files fails, repair the reported storage or permission error
 
 If the filesystem cannot prove a folder's identity after an interrupted backup, sync keeps the recovery state and reports the affected folder. Move that folder outside the vault to preserve its contents, then run sync again. This can occur on filesystems that do not provide stable creation times.
 
-Sync stops if Git leaves unresolved conflicts, including conflicts while restoring local edits after a pull. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check.
+If an uncommitted edit in the vault conflicts with a pull, sync puts the checkout back as it was, names the conflicting files and stops. The edit stays in place and agents never read conflict markers. To combine the two versions, commit the edit in the vault, run `git pull --rebase` there, resolve the conflict and sync again.
+
+Sync also stops if it finds conflicts that Git left unresolved. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check.
 
 When two devices change the vault at the same time, sync rebases this device's commits onto the remote. Conflicts only in `registry.json`, such as two devices adding skills at once, are merged automatically. That includes registry changes left uncommitted by an earlier failed sync. Any other rebase conflict stops sync with the branch restored and the conflicting files listed; resolve them with `git pull --rebase` in the vault, finish with `git rebase --continue`, then sync again.
 
