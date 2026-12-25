@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.2](https://github.com/AksharP5/skillsync/compare/v0.16.1...v0.16.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* sync everything else when one folder is blocked ([#367](https://github.com/AksharP5/skillsync/issues/367)) ([03e91b6](https://github.com/AksharP5/skillsync/commit/03e91b687dbef0f86dfc5fe7d2c6c95abc3b3257))
+
 ## [0.16.1](https://github.com/AksharP5/skillsync/compare/v0.16.0...v0.16.1) (2026-12-25)
 
 
