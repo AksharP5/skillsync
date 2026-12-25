@@ -623,7 +623,7 @@ If preserving those files fails, repair the reported storage or permission error
 
 If the filesystem cannot prove a folder's identity after an interrupted backup, sync keeps the recovery state and reports the affected folder. Move that folder outside the vault to preserve its contents, then run sync again. This can occur on filesystems that do not provide stable creation times.
 
-If an uncommitted edit in the vault conflicts with a pull, sync names the conflicting files and stops. The edit stays in place and agents never read conflict markers. There are two exceptions: with Git older than 2.40, or when this device also has unpushed commits, sync has to pull first and then put the checkout back, so markers can appear for a moment. To combine the two versions, commit the edit in the vault, run `git pull --rebase` there, resolve the conflict and sync again.
+If an uncommitted edit in the vault conflicts with a pull, sync names the conflicting files and stops. The edit stays in place and agents never read conflict markers. There are two exceptions: with Git older than 2.38, or when this device also has unpushed commits, sync has to pull first and then put the checkout back, so markers can appear for a moment. To combine the two versions, commit the edit in the vault, run `git pull --rebase` there, resolve the conflict and sync again.
 
 Sync also stops if it finds conflicts that Git left unresolved. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check.
 

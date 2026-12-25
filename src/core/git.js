@@ -328,7 +328,7 @@ function editConflictError(repoPath, paths) {
 }
 
 // Agents read these files live, and a pull would show them conflict markers until it is undone.
-// So merge the edits in memory first. Anything this cannot answer, including Git before 2.40, is left to the pull.
+// So merge the edits in memory first. Anything this cannot answer, including Git before 2.38, is left to the pull.
 async function assertEditsMerge(repoPath, resolvable) {
   const edits = await git(['stash', 'create'], repoPath).then(({ stdout }) => stdout.trim(), () => '');
   if (!edits) return;
@@ -336,7 +336,7 @@ async function assertEditsMerge(repoPath, resolvable) {
   const behind = await git(['merge-base', '--is-ancestor', 'HEAD', '@{upstream}'], repoPath).then(() => true, () => false);
   if (!behind) return;
   const { stdout } = await git([
-    'merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', '--merge-base=HEAD', '@{upstream}', edits,
+    'merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', '@{upstream}', edits,
   ], repoPath).catch((error) => error);
   const [, ...paths] = (stdout ?? '').split('\0').filter(Boolean);
   if (paths.length && !resolvable?.(paths)) throw editConflictError(repoPath, paths);
