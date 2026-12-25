@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rename, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import { ensureDir, pathInfo, readJson, removePath, writePrivateJson } from './fs.js';
 
@@ -40,7 +41,35 @@ async function ownerIsRunning(owner) {
   return owner.pid !== process.pid || !owner.process || owner.process === processToken;
 }
 
-export async function acquireDirectoryLease(root, { label = 'apply', lockName = 'lock', recover } = {}) {
+const busy = (message, owner) => Object.assign(new Error(message), { code: 'SKILLSYNC_LEASE_BUSY', owner });
+
+let patience = { waitMs: 0 };
+
+/** Makes this process wait for leases that another process holds, instead of failing at once. */
+export function waitForLeases({ waitMs, onWait }) {
+  patience = { waitMs, onWait };
+}
+
+export async function acquireDirectoryLease(root, { label = 'apply', wait = true, ...options } = {}) {
+  const started = Date.now();
+  let announced = false;
+  while (true) {
+    try {
+      return await tryDirectoryLease(root, { label, ...options });
+    } catch (error) {
+      const waited = Date.now() - started;
+      // Waiting for this process would never end.
+      if (error.code !== 'SKILLSYNC_LEASE_BUSY' || !wait || waited >= patience.waitMs || error.owner?.pid === process.pid) throw error;
+      if (!announced && waited >= 1000) {
+        patience.onWait?.(label);
+        announced = true;
+      }
+    }
+    await sleep(200);
+  }
+}
+
+async function tryDirectoryLease(root, { label, lockName = 'lock', recover }) {
   await ensureDir(root);
   const lockPath = path.join(root, lockName);
   const id = randomUUID();
@@ -72,11 +101,11 @@ export async function acquireDirectoryLease(root, { label = 'apply', lockName = 
           })
           : null;
         if (await ownerIsRunning(owner)) {
-          throw Object.assign(new Error(`Another SkillSync ${label} is already running`), { code: 'SKILLSYNC_LEASE_BUSY' });
+          throw busy(`Another SkillSync ${label} is already running`, owner);
         }
         const lockInfo = await pathInfo(lockPath);
         if (!owner && lockInfo && Date.now() - lockInfo.mtimeMs < 60_000) {
-          throw Object.assign(new Error(`Another SkillSync ${label} is already starting`), { code: 'SKILLSYNC_LEASE_BUSY' });
+          throw busy(`Another SkillSync ${label} is already starting`);
         }
         await releaseLock(lockPath, previousOwner);
       }
@@ -95,7 +124,7 @@ export async function acquireDirectoryLease(root, { label = 'apply', lockName = 
         throw error;
       }
     }
-    throw Object.assign(new Error(`Could not acquire the SkillSync ${label} lock: ${lockPath}`), { code: 'SKILLSYNC_LEASE_BUSY' });
+    throw busy(`Could not acquire the SkillSync ${label} lock: ${lockPath}`);
   } finally {
     await removePath(pendingPath);
   }
