@@ -125,3 +125,24 @@ test('a failed lock acquisition never removes an existing writer lock', async (t
 
   assert.equal(await readFile(ownerPath, 'utf8'), contents);
 });
+
+test('a sync killed while copying a skill leaves nothing behind after the next one', async (t) => {
+  const { target, destination, options } = await fixture(t);
+  await rm(destination, { recursive: true });
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { applyFilesystemPlan } from ${JSON.stringify(new URL('../src/core/transaction.js', import.meta.url).href)};
+    const { rename } = fs;
+    fs.rename = (from, to) => to === ${JSON.stringify(destination)} ? process.kill(process.pid, 'SIGKILL') : rename(from, to);
+    syncBuiltinESMExports();
+    await applyFilesystemPlan(${JSON.stringify(options)});
+  `], { stdio: 'inherit' });
+  assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+  assert.equal((await readdir(target)).length, 1);
+
+  await applyFilesystemPlan({ ...options, operations: [] });
+  assert.deepEqual(await readdir(target), []);
+  await applyFilesystemPlan(options);
+  assert.deepEqual(await readdir(target), ['demo']);
+});

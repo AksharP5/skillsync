@@ -33,7 +33,7 @@ import {
   validateRequestedTargets,
   withoutLocalVendorSkills,
 } from './core/device.js';
-import { checkVault, checkVaultForPush } from './core/check.js';
+import { checkSkillFolder, checkVault, checkVaultForPush } from './core/check.js';
 import {
   ANTIGRAVITY_TARGET_PATHS,
   assignedTargets,
@@ -591,10 +591,13 @@ async function ensureVaultCheckout(repo, repoPath) {
   }
   await assertGitWorktreeRoot(repoPath);
   if (!existing) return;
-  const { stdout } = await git(['remote', 'get-url', 'origin'], repoPath);
+  // Git's insteadOf setting can turn the saved URL into a mirror, or a shorthand into the real one.
+  const urls = await Promise.all([
+    git(['config', '--get', 'remote.origin.url'], repoPath),
+    git(['remote', 'get-url', 'origin'], repoPath),
+  ]);
   const expected = githubRepoName(repo);
-  const actual = githubRepoName(stdout.trim());
-  if (!expected || !actual || expected.toLowerCase() !== actual.toLowerCase()) {
+  if (!expected || !urls.some(({ stdout }) => githubRepoName(stdout.trim())?.toLowerCase() === expected.toLowerCase())) {
     throw new Error(`Existing checkout at ${repoPath} is not the selected vault repository ${expected || repo}`);
   }
 }
@@ -701,7 +704,7 @@ async function maybeAddDetectedTargets(repoPath, deviceId, yes) {
   const candidates = [
     { name: 'hermes', path: '~/.hermes/skills/personal', scanPath: '~/.hermes/skills' },
     { name: 'claude', path: '~/.claude/skills' },
-    { name: 'codex', path: '~/.codex/skills' },
+    { name: 'codex', path: importSourceForAgent('codex').root },
     { name: 'opencode', path: importSourceForAgent('opencode').root },
     { name: 'grok', path: '~/agent-data/workflows' },
     ...(antigravityPath ? [{ name: 'antigravity', path: antigravityPath }] : []),
@@ -1878,6 +1881,12 @@ async function install({ args: [skillName], flags }) {
   await requireKnownDevice(config.repoPath, deviceId);
   await installSkill({ vaultPath: config.repoPath, deviceId, skillName, targets });
   await publishLocalChanges(config);
+  if (!Object.hasOwn((await loadRegistry(config.repoPath)).skills, skillName)) {
+    // Publishing pulled in a deletion from another device.
+    await uninstallSkill({ vaultPath: config.repoPath, deviceId, skillName });
+    await publishLocalChanges(config);
+    throw new Error(`${skillName} was not installed. Another device deleted it from the vault.`);
+  }
   console.log(deviceId === config.deviceId
     ? `Installed ${skillName} on this device.`
     : `Assigned ${skillName} to ${deviceId}; it will apply on that device's next sync.`);
@@ -2307,7 +2316,7 @@ function promptOption(value, flag, usage) {
 
 async function runUi() {
   if (!process.stdin.isTTY) return listSkills();
-  const { confirm, input } = await import('@inquirer/prompts');
+  const { confirm } = await import('@inquirer/prompts');
   let config = await loadConfig();
   try {
     config = await configured({ config });
@@ -2349,8 +2358,12 @@ async function runUi() {
       if (choice === 'targets') await targetsScreen(config);
       if (choice === 'settings') await settingsScreen(config);
       if (choice === 'add') {
-        const source = await input({ message: 'Skill folder path:' });
-        await runCommand(['add', promptPath(source)]);
+        const source = await promptMenu('input', {
+          message: 'Skill folder path:',
+          validate: (value) => isRemoteSkillSource(value)
+            || checkSkillFolder(expandHome(promptPath(value))).then(() => true, (error) => error.message),
+        });
+        if (source !== null) await runCommand(['add', promptPath(source)]);
       }
       if (choice === 'import-local') {
         const source = await chooseImportSource();
@@ -2677,12 +2690,14 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
   console.log(`\nUpdated from vault: ${updatedNames.join(', ')}.${skipped.length ? ` Skipped local-only: ${skipped.join(', ')}.` : ''}\n`);
 }
 
-async function devicesScreen(config) {
-  await syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: true,
-  });
+async function devicesScreen(config, { syncFirst = true } = {}) {
+  if (syncFirst) {
+    await syncVault({
+      vaultPath: config.repoPath,
+      deviceId: config.deviceId,
+      pull: true,
+    });
+  }
   const devices = await listDevices(config.repoPath);
   const back = Symbol('back');
   const choices = devices.map((device) => {
@@ -2715,7 +2730,7 @@ async function matrixScreen(config) {
     ],
   });
   if (action === 'edit-matrix') await matrixEditorScreen(config, { syncFirst: false });
-  if (action === 'edit') await devicesScreen(config);
+  if (action === 'edit') await devicesScreen(config, { syncFirst: false });
 }
 
 async function chooseTargetsForDevice(device, {
@@ -2964,6 +2979,10 @@ async function loadDeviceSkillChoices(vaultPath, deviceId, { toggle = false } = 
 async function deviceSkillsScreen(config, deviceId) {
   const { confirm } = await import('@inquirer/prompts');
   const { device, names, assigned, choices } = await loadDeviceSkillChoices(config.repoPath, deviceId, { toggle: true });
+  if (!choices.length) {
+    console.log('\nNo skills in vault yet. Use Add/import first.\n');
+    return;
+  }
   const selected = await promptMenu('checkbox', {
     message: `Skills assigned to ${device.display_name}`,
     pageSize: promptPageSize(names.length, { min: 10, max: 32, reservedRows: 5 }),
@@ -2995,6 +3014,10 @@ async function deviceSkillsScreen(config, deviceId) {
 
 async function deviceSkillDestinationsScreen(config, deviceId) {
   const { device, choices } = await loadDeviceSkillChoices(config.repoPath, deviceId);
+  if (!choices.length) {
+    console.log('\nNo skills in vault yet. Use Add/import first.\n');
+    return;
+  }
   const skillName = await promptMenu('select', {
     message: `Choose a skill for ${device.display_name}`,
     pageSize: promptPageSize(choices.length, { min: 10, max: 32 }),
@@ -3014,7 +3037,7 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
 }
 
 async function targetsScreen(config) {
-  const { confirm, input } = await import('@inquirer/prompts');
+  const { confirm } = await import('@inquirer/prompts');
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const choices = Object.entries(device.targets).map(([name, targetConfig]) => ({
     name: `${name}: ${targetConfig.path} (${targetConfig.mode})${targetConfig.scan_path ? ` scan ${targetConfig.scan_path}` : ''} [auto-adopt ${targetConfig.auto_import ? 'on' : 'off'}]`,
@@ -3030,9 +3053,12 @@ async function targetsScreen(config) {
   });
   if (!choice || choice === 'back') return;
   if (choice === 'add') {
-    const name = await input({ message: 'Target name (codex, claude, opencode, hermes, grok, antigravity, custom):' });
-    const targetPath = await input({ message: 'Target skill directory path:' });
-    const scanPath = await input({ message: 'Optional scan path for existing skills:', default: '' });
+    const name = await promptMenu('input', { message: 'Target name (codex, claude, opencode, hermes, grok, antigravity, custom):' });
+    if (name === null) return;
+    const targetPath = await promptMenu('input', { message: 'Target skill directory path:' });
+    if (targetPath === null) return;
+    const scanPath = await promptMenu('input', { message: 'Optional scan path for existing skills:', default: '' });
+    if (scanPath === null) return;
     const autoAdopt = await confirm({
       message: 'Automatically adopt new local skills created in this target?',
       default: true,
@@ -3137,7 +3163,7 @@ async function settingsScreen(config) {
 }
 
 async function instructionProfileSettingsScreen(config, device) {
-  const { confirm, input, select } = await import('@inquirer/prompts');
+  const { confirm } = await import('@inquirer/prompts');
   const profiles = await listGlobalInstructionProfiles(config.repoPath);
   const agents = device.instructions.agents;
   const unlinkablePaths = agents?.profile && (agents.paths || []).length > 1
@@ -3173,14 +3199,16 @@ async function instructionProfileSettingsScreen(config, device) {
     return;
   }
   if (choice === 'import') {
-    const sourcePath = await input({
+    const sourcePath = await promptMenu('input', {
       message: 'Existing global instructions path',
       default: agents?.path || DEFAULT_GLOBAL_INSTRUCTIONS_PATH,
     });
-    const name = await input({
+    if (sourcePath === null) return;
+    const name = await promptMenu('input', {
       message: 'Profile name',
       default: config.deviceId,
     });
+    if (name === null) return;
     const { usage } = instructionsSpec.subcommands.import;
     await instructionsCommand({
       subcommand: 'import',
@@ -3192,10 +3220,11 @@ async function instructionProfileSettingsScreen(config, device) {
     return;
   }
   if (choice === 'fork') {
-    const name = await input({
+    const name = await promptMenu('input', {
       message: 'New independent profile name',
       default: `${config.deviceId}-personal`,
     });
+    if (name === null) return;
     await instructionsCommand({ subcommand: 'fork', args: [instructionProfileArg(name)] });
     return;
   }
@@ -3207,21 +3236,23 @@ async function instructionProfileSettingsScreen(config, device) {
     if (await commandExists('agent')) candidates.unshift(DEFAULT_CURSOR_RULE_PATH);
     if (hasClaude) candidates.unshift(DEFAULT_CLAUDE_INSTRUCTIONS_PATH);
     const suggestedPath = candidates.find((candidate) => !linked.has(path.resolve(expandHome(candidate))));
-    const targetPath = await input({
+    const targetPath = await promptMenu('input', {
       message: 'Additional global instructions path',
       default: suggestedPath,
     });
+    if (targetPath === null) return;
     await runCommand(['instructions', 'link', promptPath(targetPath)]);
     return;
   }
   if (choice === 'unlink') {
-    const targetPath = await select({
+    const targetPath = await promptMenu('select', {
       message: 'Global instructions path to unlink',
       choices: unlinkablePaths.map((candidate) => ({
         name: candidate,
         value: candidate,
       })),
     });
+    if (targetPath === null) return;
     await runCommand(['instructions', 'unlink', promptPath(targetPath)]);
     return;
   }
