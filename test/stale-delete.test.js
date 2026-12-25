@@ -90,6 +90,24 @@ for (const interactive of [false, true]) {
   });
 }
 
+test('installing a skill another device just deleted fails and leaves no assignment', async (t) => {
+  const { root, a, b, clone, cli } = await fixture(t);
+  await cli('a', ['sync']);
+  await clone(b);
+  const target = path.join(root, 'b-codex');
+  await cli('b', ['target', 'add', 'codex', target, '--no-auto-adopt']);
+  await cli('b', ['sync']);
+  await cli('a', ['delete', 'demo', '--yes']);
+
+  await assert.rejects(cli('b', ['install', 'demo', '--target', 'codex']), (error) => {
+    assert.match(error.stderr, /demo was not installed\. Another device deleted it from the vault\./);
+    assert.doesNotMatch(error.stdout, /Installed/);
+    return true;
+  });
+  await cli('a', ['sync']);
+  for (const vaultPath of [a, b]) assert.deepEqual((await loadDevice(vaultPath, 'b')).installed, {});
+});
+
 test('delete stops before changing the skill or initializing metadata when pull fails', async (t) => {
   const { root, a, cli } = await fixture(t);
   await git(['remote', 'set-url', 'origin', path.join(root, 'missing.git')], a);
