@@ -5,6 +5,7 @@ import { homedir, platform } from 'node:os';
 import path from 'node:path';
 
 import { loadConfig, saveConfig, defaultRepoPath } from './core/config.js';
+import { releaseVersion } from './core/content-cache.js';
 import {
   addTarget,
   applyMatrixAssignments,
@@ -142,6 +143,7 @@ const deviceOptions = { '--device': deviceIdArg, '-d': deviceIdArg };
 const targetOptions = { '--target': targetList, '-t': targetList, '--global': true, '-g': '--global' };
 const yesOptions = { '--yes': true, '-y': '--yes' };
 const conflictOptions = { '--conflict': oneOf('skip', 'use-vault', 'overwrite-vault', 'rename'), '--as': newSkillNameArg };
+const versionSpec = { run: version, usage: 'skillsync --version' };
 const instructionsSpec = {
   run: instructionsCommand,
   usage: 'skillsync instructions <status|profiles|import|use|use-device|fork|link|unlink|enable|disable>',
@@ -353,6 +355,9 @@ const commands = {
   doctor: { run: doctor },
   service: { run: service, usage: 'skillsync service install', subcommands: { install: {} } },
   daemon: { run: daemon, usage: 'skillsync daemon [--interval seconds]', options: { '--interval': text } },
+  version: versionSpec,
+  '--version': versionSpec,
+  '-v': versionSpec,
   help: { run: help },
   '--help': { run: help },
   '-h': { run: help },
@@ -3289,6 +3294,10 @@ async function instructionProfileSettingsScreen(config, device) {
     })) {
     await runCommand(['instructions', 'disable']);
   }
+}
+
+async function version() {
+  console.log(await releaseVersion());
 }
 
 function help() {
