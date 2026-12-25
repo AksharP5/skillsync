@@ -11,6 +11,7 @@ import {
 } from 'node:fs/promises';
 import path from 'node:path';
 
+import { blockedPathError, blockedPathHandler } from './blocked-paths.js';
 import {
   configureGlobalInstructions,
   defaultDeviceId,
@@ -933,6 +934,7 @@ async function unlinkPath({
 async function applyInstructions({
   vaultPath,
   deviceId = defaultDeviceId(),
+  skipBlockedPaths = false,
 }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const agents = device.instructions.agents;
@@ -971,13 +973,16 @@ async function applyInstructions({
   }
 
   const source = (await requireProfile(vaultPath, selected)).source;
+  const blockedPaths = [];
+  const block = blockedPathHandler(skipBlockedPaths, blockedPaths);
   const updates = new Map();
   for (const targetPath of paths) {
     const destination = resolvedDestination(targetPath);
     const { info, profile, matches } = await inspectInstructionLink(destination, vaultPath, selected);
     if (matches) continue;
     if (info && !profile) {
-      throw new Error(`Refusing to overwrite unmanaged global instructions: ${destination}`);
+      block(blockedPathError(`Refusing to overwrite unmanaged global instructions: ${destination}. Import or link that path explicitly to resolve it.`));
+      continue;
     }
     const canonical = await canonicalDestination(targetPath);
     await assertOutsideVaultProfiles(vaultPath, canonical);
@@ -1008,6 +1013,7 @@ async function applyInstructions({
     source,
     paths,
     hash: await globalInstructionsHash(source),
+    blockedPaths,
     prunedProfiles: await sweepUnusedProfiles(vaultPath),
   };
 }

@@ -2071,6 +2071,12 @@ function printBrokenLinks(links, prefix = '') {
   }
 }
 
+function printBlockedPaths(blockedPaths) {
+  for (const reason of blockedPaths) console.warn(`Skipped: ${reason}`);
+  // Scripts must be able to tell a partial sync from a complete one.
+  if (blockedPaths.length) process.exitCode = 1;
+}
+
 async function syncCommand({ flags }) {
   const { '--dry-run': dryRun, '--no-pull': noPull, '--discard-local-changes': discardLocalChanges = false } = flags;
   const config = await configured({ initialize: !dryRun });
@@ -2083,11 +2089,13 @@ async function syncCommand({ flags }) {
         vaultPath: config.repoPath,
         deviceId: config.deviceId,
         discardLocalChanges,
+        skipBlockedPaths: true,
         readOnly: true,
         registry: await buildRegistry(config.repoPath),
       });
     });
     console.log('Dry run uses the current local vault and does not pull remote changes.');
+    printBlockedPaths(plan.blockedPaths);
     if (!plan.operations.length) {
       console.log('No skill projection changes.');
       return;
@@ -2102,6 +2110,7 @@ async function syncCommand({ flags }) {
     deviceId: config.deviceId,
     pull: !noPull,
     discardLocalChanges,
+    skipBlockedPaths: true,
     retryFailedPlugins: true,
     updatePlugins: true,
   });
@@ -2121,6 +2130,7 @@ async function syncCommand({ flags }) {
     console.log(`Kept vault skills another device started using: ${result.restoredSkills.join(', ')}.`);
   }
   console.log(result.pushed ? 'Synced and pushed changes.' : 'Synced. No local changes to push.');
+  printBlockedPaths(result.blockedPaths);
 }
 
 async function scanCommand({ flags }) {
@@ -2232,9 +2242,12 @@ async function daemon({ flags }) {
     try {
       const result = await withGitPathCache(async () => {
         const config = await configured();
-        return syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, updatePlugins: true });
+        return syncVault({
+          vaultPath: config.repoPath, deviceId: config.deviceId, skipBlockedPaths: true, updatePlugins: true,
+        });
       });
       printBrokenLinks(result.brokenLinks, `[${new Date().toISOString()}] `);
+      for (const reason of result.blockedPaths) console.warn(`[${new Date().toISOString()}] skipped: ${reason}`);
       for (const adopted of result.autoImported || []) {
         console.log(`[${new Date().toISOString()}] auto-adopted ${adopted.name} from ${adopted.target}`);
       }
