@@ -169,10 +169,13 @@ async function captureSnapshot(backupPath, metadata, operations) {
   }
 }
 
-async function replaceProjection(destination, stage) {
+// Named after the unique backup, so recovery can find what an interrupted copy left in a target.
+const stagedPath = (destination, id) => path.join(path.dirname(destination), `.skillsync-${id}.tmp`);
+
+async function replaceProjection(destination, id, stage) {
   await ensureDir(path.dirname(destination));
-  const temporary = path.join(path.dirname(destination), `.skillsync-${randomUUID()}.tmp`);
-  if (await pathInfo(temporary)) throw new Error(`Temporary projection path already exists: ${temporary}`);
+  const temporary = stagedPath(destination, id);
+  await removeProjectionPath(temporary);
   try {
     await stage(temporary);
     await removeProjectionPath(destination);
@@ -182,8 +185,8 @@ async function replaceProjection(destination, stage) {
   }
 }
 
-async function replaceWithCopy(source, destination, marker) {
-  return replaceProjection(destination, async (temporary) => {
+async function replaceWithCopy(source, destination, id, marker) {
+  return replaceProjection(destination, id, async (temporary) => {
     await cp(source, temporary, { recursive: true, force: true, dereference: false, verbatimSymlinks: true });
     if (marker !== undefined) {
       const mode = await makeDirectoryWritable(temporary);
@@ -196,8 +199,8 @@ async function replaceWithCopy(source, destination, marker) {
   });
 }
 
-async function replaceWithSymlink(source, destination, explicitLink = null) {
-  return replaceProjection(destination, async (temporary) => {
+async function replaceWithSymlink(source, destination, id, explicitLink = null) {
+  return replaceProjection(destination, id, async (temporary) => {
     const link = explicitLink || path.relative(
       await realpath(path.dirname(destination)),
       await realpath(source),
@@ -206,16 +209,16 @@ async function replaceWithSymlink(source, destination, explicitLink = null) {
   });
 }
 
-async function applyOperation(operation) {
+async function applyOperation(operation, id) {
   if (operation.type === 'remove') {
     await removeProjectionPath(operation.destination);
     return;
   }
   if (operation.type === 'copy') {
-    await replaceWithCopy(operation.source, operation.destination, operation.marker);
+    await replaceWithCopy(operation.source, operation.destination, id, operation.marker);
     return;
   }
-  await replaceWithSymlink(operation.source, operation.destination);
+  await replaceWithSymlink(operation.source, operation.destination, id);
 }
 
 async function preflightBackup(backupPath, manifest, deviceId, allowedRoots) {
@@ -274,18 +277,18 @@ async function restoreBackup(backupPath, manifest, deviceId, allowedRoots) {
       continue;
     }
     if (entry.type === 'symlink') {
-      await replaceWithSymlink('', entry.destination, entry.link);
+      await replaceWithSymlink('', entry.destination, manifest.id, entry.link);
       continue;
     }
     const stored = path.resolve(entry.stored || '');
     if (entry.type === 'file') {
-      await replaceProjection(entry.destination, async (temporary) => {
+      await replaceProjection(entry.destination, manifest.id, async (temporary) => {
         await copyFile(stored, temporary);
         await chmod(temporary, entry.mode);
       });
       continue;
     }
-    await replaceWithCopy(stored, entry.destination);
+    await replaceWithCopy(stored, entry.destination, manifest.id);
   }
 }
 
@@ -293,6 +296,11 @@ async function updateManifest(backupPath, manifest, state) {
   const updated = { ...manifest, state };
   await writePrivateJson(path.join(backupPath, 'manifest.json'), updated);
   return updated;
+}
+
+async function removeStaged(entries, id) {
+  const staged = new Set(entries.map(({ destination }) => stagedPath(destination, id)));
+  for (const file of staged) await removeProjectionPath(file);
 }
 
 async function recoverInterrupted(root, allowedRoots) {
@@ -310,11 +318,13 @@ async function recoverInterrupted(root, allowedRoots) {
     const snapshot = await readJson(path.join(snapshotPath, 'manifest.json'));
     // Rollback can use a historical target previously approved in the original backup.
     await restoreBackup(snapshotPath, snapshot, deviceId, normalizeRoots(manifest.roots));
+    for (const staged of [id, snapshotId]) await removeStaged(snapshot.entries, staged);
     await updateManifest(backupPath, manifest, 'applied');
     await removePath(markerPath);
     return;
   }
   await restoreBackup(backupPath, manifest, deviceId, allowedRoots);
+  await removeStaged(manifest.entries, id);
   await updateManifest(backupPath, manifest, 'recovered');
   await removePath(markerPath);
 }
@@ -384,7 +394,7 @@ export async function applyFilesystemPlan({
     let reconciling = false;
     try {
       for (const [index, operation] of plannedOperations.entries()) {
-        await applyOperation(operation);
+        await applyOperation(operation, manifest.id);
         if (fault) await fault(index, operation);
       }
       await updateManifest(backupPath, manifest, 'applied');
