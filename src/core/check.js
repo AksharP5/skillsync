@@ -13,6 +13,7 @@ const LOCAL_STATE_ENTRY = '.skillsync-local';
 const VAULT_DIRECTORIES = new Set(['skills', 'devices', 'state']);
 const OWNERSHIP_MARKER = '.skillsync-owned.json';
 const STREAM_BYTES = 1024 * 1024;
+const LINE_BYTES = 64 * 1024;
 const SECRET_PATTERNS = [
   ['private key', /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/],
   ['GitHub token', /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/],
@@ -51,36 +52,50 @@ async function contentProblems(filePath, size, parsesJson) {
   return problems;
 }
 
-function inspectAddedPatchLines(patch) {
-  const errors = [];
+/** Finds secrets in the lines a patch adds, without holding the patch in memory. */
+function addedLineInspector() {
+  const errors = new Set();
   let currentPath = null;
   let additionPrefix = null;
-  for (const line of patch.split(/\r?\n/)) {
+  let rest = '';
+  function inspectLine(line) {
     if (line.startsWith('diff --')) {
       currentPath = null;
       additionPrefix = null;
-      continue;
+      return;
     }
     if (!additionPrefix && line.startsWith('+++ ')) {
-      const candidate = line.slice(4);
+      const candidate = Buffer.from(line.slice(4), 'latin1').toString('utf8');
       currentPath = candidate === '/dev/null'
         ? null
         : candidate.replace(/^b\//, '');
-      continue;
+      return;
     }
     const hunk = /^(@{2,}) /.exec(line);
     if (hunk) {
       // Combined diffs carry one marker per parent. Scan lines added relative to every parent.
       additionPrefix = '+'.repeat(hunk[1].length - 1);
-      continue;
+      return;
     }
-    if (!additionPrefix || !line.startsWith(additionPrefix)) continue;
+    if (!additionPrefix || !line.startsWith(additionPrefix)) return;
     const detected = secretType(line.slice(additionPrefix.length));
-    if (detected) {
-      errors.push(`Possible ${detected} in an unpushed commit${currentPath ? `: ${currentPath}` : ''}`);
-    }
+    if (detected) errors.add(`Possible ${detected} in an unpushed commit${currentPath ? `: ${currentPath}` : ''}`);
   }
-  return [...new Set(errors)];
+  return {
+    write(chunk) {
+      const lines = (rest + chunk.toString('latin1')).split('\n');
+      rest = lines.pop();
+      for (const line of lines) inspectLine(line);
+      if (rest.length <= LINE_BYTES) return;
+      inspectLine(rest);
+      // Keep the start, which says what kind of line this is, and enough to match a secret split across chunks.
+      rest = `${rest.slice(0, 16)}\0${rest.slice(-512)}`;
+    },
+    end() {
+      inspectLine(rest);
+      return [...errors];
+    },
+  };
 }
 
 async function inspectTree(rootPath, {
@@ -327,7 +342,8 @@ export async function checkPendingGitHistory(vaultPath) {
   const { stdout: countOutput } = await git(['rev-list', '--count', revision], root);
   const commits = Number(countOutput.trim());
   if (!commits) return { commits: 0 };
-  const { stdout: patch } = await git([
+  const inspector = addedLineInspector();
+  await git([
     'log',
     '--full-history',
     '--format=',
@@ -340,8 +356,8 @@ export async function checkPendingGitHistory(vaultPath) {
     ...(upstream ? [revision] : ['--root', revision]),
     '--',
     '.',
-  ], root);
-  const errors = inspectAddedPatchLines(patch);
+  ], root, { onStdout: inspector.write });
+  const errors = inspector.end();
   const { stdout: changed } = upstream
     ? await git(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', `${upstream}...${head}`, '--'], root)
     : await git(['ls-tree', '-r', '--name-only', '-z', head], root);
