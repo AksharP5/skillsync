@@ -122,6 +122,18 @@ test('refuses a vault path that Git resolves to another worktree before changing
   assert.equal(await readFile(draft, 'utf8'), 'uncommitted notes\n');
 });
 
+test('setup adds the Codex skill folder that CODEX_HOME points to', async (t) => {
+  const { root, cli } = await fixture(t);
+  const codexHome = path.join(root, 'work', 'codex');
+  await mkdir(path.join(codexHome, 'skills'), { recursive: true });
+  const vaultPath = path.join(root, 'new checkout');
+  await cli(['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes'], {
+    CODEX_HOME: codexHome, GIT_ALLOW_PROTOCOL: 'file',
+  });
+  const { targets } = await loadLocalDevice(vaultPath, defaultDeviceId());
+  assert.equal(targets.codex.path, path.join(codexHome, 'skills'));
+});
+
 test('connect accepts linked worktrees and independent checkouts inside another repository', async (t) => {
   const { root, vaultPath, configPath, cli, git } = await fixture(t);
   const linked = path.join(root, 'linked worktree');
