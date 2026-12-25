@@ -385,7 +385,13 @@ async function runCommand([command = 'ui', ...rest]) {
   const subSpec = spec.subcommands && Object.hasOwn(spec.subcommands, subcommand) ? spec.subcommands[subcommand] : null;
   const end = (subSpec ?? spec).endOfOptions ? rest.indexOf('--') : -1;
   const helpTokens = end < 0 ? rest : rest.slice(0, end);
-  if (spec.run === help || helpTokens.includes('--help') || helpTokens.includes('-h')) return help();
+  if (spec.run === help) return help();
+  if (helpTokens.includes('--help') || helpTokens.includes('-h')) {
+    if (spec.run === runUi) return help();
+    return subSpec && rest[0] === subcommand
+      ? commandHelp({ [subcommand]: subSpec }, `skillsync ${command}`)
+      : commandHelp({ [command]: spec });
+  }
   if (spec.subcommands && !subSpec) throw new InputError(`Usage: ${spec.usage}`);
   const name = subSpec ? `skillsync ${command} ${subcommand}` : `skillsync ${command}`;
   const run = () => spec.run({
@@ -3319,18 +3325,19 @@ async function version() {
   console.log(await releaseVersion());
 }
 
+function usageLines(specs, prefix = 'skillsync') {
+  const isAlias = ([, spec], index, entries) => entries.findIndex(([, other]) => other === spec) < index;
+  return Object.entries(specs)
+    .filter((entry, ...rest) => !isAlias(entry, ...rest) && ![help, runUi].includes(entry[1].run))
+    .flatMap(([name, spec]) => (
+      spec.subcommands ? usageLines(spec.subcommands, `${prefix} ${name}`) : [spec.usage || `${prefix} ${name}`]
+    ));
+}
+
+function commandHelp(specs, prefix) {
+  console.log(`Usage:\n  ${usageLines(specs, prefix).join('\n  ')}\n\nRun skillsync help to list every command.`);
+}
+
 function help() {
-  const lines = ['skillsync                 Open TUI'];
-  function list(specs, prefix) {
-    const seen = new Set();
-    for (const [name, spec] of Object.entries(specs)) {
-      if (seen.has(spec) || spec.run === help || spec.run === runUi) continue;
-      seen.add(spec);
-      const command = `${prefix} ${name}`;
-      if (spec.subcommands) list(spec.subcommands, command);
-      else lines.push(spec.usage || command);
-    }
-  }
-  list(commands, 'skillsync');
-  console.log(`SkillSync\n\nUsage:\n  ${lines.join('\n  ')}\n`);
+  console.log(`SkillSync\n\nUsage:\n  ${['skillsync                 Open TUI', ...usageLines(commands)].join('\n  ')}\n`);
 }
