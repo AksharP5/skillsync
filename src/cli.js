@@ -34,7 +34,6 @@ import {
   withoutLocalVendorSkills,
 } from './core/device.js';
 import { checkVault, checkVaultForPush } from './core/check.js';
-import { waitForLeases } from './core/lease.js';
 import {
   ANTIGRAVITY_TARGET_PATHS,
   assignedTargets,
@@ -116,6 +115,7 @@ import {
   savePluginProfile,
   setPluginProfileAutoAdopt,
 } from './core/plugins.js';
+import { waitForLeases } from './core/lease.js';
 import { cloneSkillSource, discoverSkillFolders, importSourceForAgent, isRemoteSkillSource, selectDiscoveredSkills, supportedImportSources } from './core/source.js';
 import { bootstrapLaunchAgent, daemonInvocation, renderLaunchAgent, renderSystemdUserService } from './core/service.js';
 import { syncVault } from './core/sync.js';
