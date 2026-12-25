@@ -69,8 +69,9 @@ test('idle syncs reuse the plugin list until the agent, the profile or the day c
   await sync();
   assert.deepEqual(taken(), ['list', 'add', 'list']);
 
+  now += HOUR;
   await sync({ retryFailed: true });
-  assert.deepEqual(taken(), ['list']);
+  assert.deepEqual(taken(), []);
   now += 25 * HOUR;
   await sync();
   assert.deepEqual(taken(), ['list']);
@@ -78,15 +79,21 @@ test('idle syncs reuse the plugin list until the agent, the profile or the day c
 
 test('the service lets a slow plugin list finish after the sync and then uses it', async (t) => {
   const { vaultPath, codex, taken } = await setup(t, ['one@market']);
-  const sync = () => syncVault({
-    vaultPath, deviceId: 'local', pull: false, pushChanges: false, updatePlugins: true, pluginCommands: codex,
+  const sync = (options) => syncVault({
+    vaultPath, deviceId: 'local', pull: false, pushChanges: false, updatePlugins: true, pluginCommands: codex, ...options,
   });
   codex.listMs = 150_000;
+  // A sync a person runs gives up on the list. The service must still get it on its next cycle.
+  await sync({ retryFailedPlugins: true, updatePlugins: false });
+  assert.deepEqual(taken(), ['list']);
   assert.deepEqual((await sync()).plugins.errors, ['Codex plugin inspection timed out']);
   assert.deepEqual(taken(), ['list', 'list']);
 
   const { plugins } = await sync();
   assert.deepEqual(plugins.errors, []);
   assert.equal(plugins.applied_profile, 'shared');
+  assert.deepEqual(taken(), []);
+
+  assert.deepEqual((await sync({ retryFailedPlugins: true })).plugins.errors, []);
   assert.deepEqual(taken(), []);
 });
