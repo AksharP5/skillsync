@@ -591,10 +591,13 @@ async function ensureVaultCheckout(repo, repoPath) {
   }
   await assertGitWorktreeRoot(repoPath);
   if (!existing) return;
-  const { stdout } = await git(['remote', 'get-url', 'origin'], repoPath);
+  // Git's insteadOf setting can turn the saved URL into a mirror, or a shorthand into the real one.
+  const urls = await Promise.all([
+    git(['config', '--get', 'remote.origin.url'], repoPath),
+    git(['remote', 'get-url', 'origin'], repoPath),
+  ]);
   const expected = githubRepoName(repo);
-  const actual = githubRepoName(stdout.trim());
-  if (!expected || !actual || expected.toLowerCase() !== actual.toLowerCase()) {
+  if (!expected || !urls.some(({ stdout }) => githubRepoName(stdout.trim())?.toLowerCase() === expected.toLowerCase())) {
     throw new Error(`Existing checkout at ${repoPath} is not the selected vault repository ${expected || repo}`);
   }
 }
