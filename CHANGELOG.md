@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.2](https://github.com/AksharP5/skillsync/compare/v0.17.1...v0.17.2) (2026-12-25)
+
+
+### Bug Fixes
+
+* never show agents conflict markers while a conflict waits ([#399](https://github.com/AksharP5/skillsync/issues/399)) ([6ea6ca9](https://github.com/AksharP5/skillsync/commit/6ea6ca9ce686905561b8a13b0e976365fe51cca9))
+
 ## [0.17.1](https://github.com/AksharP5/skillsync/compare/v0.17.0...v0.17.1) (2026-12-25)
 
 
