@@ -32,7 +32,7 @@ import {
   writePrivateJson,
   xdgConfigHome,
 } from './fs.js';
-import { commandExists, git, gitPrivatePath, withGitPrivatePathCache, withVaultReferences } from './git.js';
+import { commandExists, git, gitPrivatePath, withGitPathCache, withVaultReferences } from './git.js';
 import { withDirectoryLease } from './lease.js';
 
 // Keep profile creation, assignment, projection and pruning serialized in this vault.
@@ -49,7 +49,7 @@ function instructionMutation(operation) {
 // Commands run outside sync's cache and resolve the same private Git paths many times.
 // The cache starts once the lease is held and ends with the call, so no cached path outlives a CLI prompt.
 function instructionCommand(operation) {
-  return instructionMutation((options) => withGitPrivatePathCache(() => operation(options)));
+  return instructionMutation((options) => withGitPathCache(() => operation(options)));
 }
 
 export const reconcileGlobalInstructionProviders = instructionMutation(reconcileProviders);

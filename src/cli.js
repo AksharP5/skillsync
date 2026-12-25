@@ -60,7 +60,7 @@ import {
   removePath,
   xdgConfigHome,
 } from './core/fs.js';
-import { assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run, withVaultContentCache } from './core/git.js';
+import { assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, isGitRepo, push, run, withGitPathCache, withVaultContentCache } from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
   DEFAULT_CLAUDE_INSTRUCTIONS_PATH,
@@ -376,10 +376,12 @@ async function runCommand([command = 'ui', ...rest]) {
   if (spec.run === help || helpTokens.includes('--help') || helpTokens.includes('-h')) return help();
   if (spec.subcommands && !subSpec) throw new InputError(`Usage: ${spec.usage}`);
   const name = subSpec ? `skillsync ${command} ${subcommand}` : `skillsync ${command}`;
-  return spec.run({
+  const run = () => spec.run({
     subcommand: subSpec ? subcommand : undefined,
     ...parseArguments(subSpec ?? spec, subSpec ? tail : rest, name),
   });
+  // The menu and daemon outlive the checkout paths they start with, so each of their syncs asks Git again.
+  return [runUi, daemon].includes(spec.run) ? run() : withGitPathCache(run);
 }
 
 function parseArguments(spec, tokens, name) {
@@ -2228,8 +2230,10 @@ async function daemon({ flags }) {
   console.log(`SkillSync daemon started for ${initialConfig.repoPath}; interval ${interval / 1000}s`);
   while (true) {
     try {
-      const config = await configured();
-      const result = await syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, updatePlugins: true });
+      const result = await withGitPathCache(async () => {
+        const config = await configured();
+        return syncVault({ vaultPath: config.repoPath, deviceId: config.deviceId, updatePlugins: true });
+      });
       printBrokenLinks(result.brokenLinks, `[${new Date().toISOString()}] `);
       for (const adopted of result.autoImported || []) {
         console.log(`[${new Date().toISOString()}] auto-adopted ${adopted.name} from ${adopted.target}`);
