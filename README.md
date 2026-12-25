@@ -611,7 +611,7 @@ skillsync sync
 
 Sync leaves `registry.json` untouched when its entries and metadata are unchanged.
 
-A Git checkout accepts one SkillSync sync at a time, through pull, local reconciliation, and push. A second sync reports that the first is running. Linked worktrees have their own locks, and optional agent plugin updates run after the sync lock is released.
+A Git checkout accepts one SkillSync sync at a time, through pull, local reconciliation, and push. A command that needs the vault while the background service or another terminal is syncing waits up to a minute for it, then reports that it is still running. Linked worktrees have their own locks, and optional agent plugin updates run after the sync lock is released.
 
 If another device pushes first, sync pulls its changes, validates and applies them locally, and updates the device report before retrying the push once. A second rejection stops sync with an error.
 

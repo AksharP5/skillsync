@@ -34,6 +34,7 @@ import {
   withoutLocalVendorSkills,
 } from './core/device.js';
 import { checkVault, checkVaultForPush } from './core/check.js';
+import { waitForLeases } from './core/lease.js';
 import {
   ANTIGRAVITY_TARGET_PATHS,
   assignedTargets,
@@ -356,6 +357,11 @@ const commands = {
   '--help': { run: help },
   '-h': { run: help },
 };
+
+// The daemon holds these for a few seconds in every cycle. It retries on its own, so only commands wait.
+if (args[0] !== 'daemon') {
+  waitForLeases({ waitMs: 60_000, onWait: (label) => console.error(`Waiting for another SkillSync ${label} to finish...`) });
+}
 
 runCommand(args).catch((error) => {
   console.error(`\nskillsync: ${error.message}`);
