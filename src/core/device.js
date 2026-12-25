@@ -1120,6 +1120,7 @@ export async function planLinks({
   readOnly = false,
   replaceUnmanagedPaths = [],
   skipBlockedPaths = false,
+  requiredSkills = [],
   device: providedDevice,
   registry: providedRegistry,
 }) {
@@ -1141,7 +1142,8 @@ export async function planLinks({
 
   const operations = [];
   const blockedPaths = [];
-  const block = blockedPathHandler(skipBlockedPaths, blockedPaths);
+  const required = new Set(requiredSkills);
+  const blockFor = (skillName) => blockedPathHandler(skipBlockedPaths && !required.has(skillName), blockedPaths);
   const sourceHashes = new Map();
   for (const group of targetGroups.values()) {
     const targetInfo = await stat(group.targetPath).catch((error) => {
@@ -1159,7 +1161,7 @@ export async function planLinks({
       const destination = path.join(group.targetPath, entry.name);
       if (!await shouldRemoveProjection({
         vaultPath, registry, destination, skillName: entry.name, discardLocalChanges,
-      }).catch(block)) continue;
+      }).catch(blockFor(entry.name))) continue;
       operations.push({
         type: 'remove',
         change: 'remove',
@@ -1170,6 +1172,7 @@ export async function planLinks({
     }
 
     for (const skillName of group.desired) {
+      const block = blockFor(skillName);
       const source = path.join(vaultPath, 'skills', skillName);
       const destination = path.join(group.targetPath, skillName);
       const info = await projectionInfo(destination, vaultPath);
