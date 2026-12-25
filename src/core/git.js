@@ -392,10 +392,10 @@ export async function pullRebase(repoPath, { beforePull, resolvable, resolveConf
   if (!await isGitRepo(repoPath)) return;
   return withVaultReferences(repoPath, async () => {
     await assertNoGitRebase(repoPath);
-    await assertEditsMerge(repoPath, resolvable);
     await beginInventoryUpdate(repoPath);
     let failure;
     try {
+      await assertEditsMerge(repoPath, resolvable);
       const previousHead = await revision(repoPath, 'HEAD');
       const previousStash = await latestStash(repoPath);
       if (beforePull) await beforePull(previousHead);
