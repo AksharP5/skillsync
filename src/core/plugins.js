@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readdir, rm } from 'node:fs/promises';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -10,6 +10,11 @@ import { acquireDirectoryLease } from './lease.js';
 
 const UPDATE_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const TIMEOUT_RETRY_MS = 60 * 60 * 1000;
+const INVENTORY_REUSE_MS = 24 * 60 * 60 * 1000;
+const RECENT_INVENTORY_MS = 5 * 60 * 1000;
+const INSPECTION_TIMEOUT_MS = 30_000;
+// Codex downloads its whole plugin catalog when its own cache is old, which can take minutes.
+const SLOW_INSPECTION_TIMEOUT_MS = 5 * 60 * 1000;
 
 const PROVIDERS = {
   codex: {
@@ -21,6 +26,7 @@ const PROVIDERS = {
     // Runtime plugins that Codex bundles and updates itself.
     unmanagedMarketplaces: new Set(['openai-bundled', 'openai-primary-runtime']),
     list: listCodexPlugins,
+    inventoryInputs: codexInventoryInputs,
     installMissing: installCodexPlugins,
     update: null,
   },
@@ -33,6 +39,7 @@ const PROVIDERS = {
     // Claude lists built-ins and local skill folders as user plugins, but neither is portable.
     unmanagedMarketplaces: new Set(['builtin', 'skills-dir']),
     list: listClaudePlugins,
+    inventoryInputs: claudeInventoryInputs,
     installMissing: installClaudePlugins,
     update: updateClaudePlugins,
   },
@@ -536,19 +543,15 @@ export async function removePluginFromProfile({ vaultPath, deviceId, selector, a
   return { profile: profile.name, installedOn };
 }
 
-async function listCodexPlugins(runCommand) {
-  const { stdout } = await runCommand(
-    'codex',
-    ['plugin', 'list', '--json'],
-    { timeoutMs: 30_000 },
-  );
+async function listCodexPlugins(runCommand, { timeoutMs }) {
+  const { stdout } = await runCommand('codex', ['plugin', 'list', '--json'], { timeoutMs });
   return { installed: normalizePluginList(JSON.parse(stdout)) };
 }
 
-async function listClaudePlugins(runCommand, { claudeConfigDir = defaultClaudeConfigDir() } = {}) {
+async function listClaudePlugins(runCommand, { claudeConfigDir = defaultClaudeConfigDir(), timeoutMs }) {
   const [plugins, marketplaces, checkouts] = await Promise.all([
-    runCommand('claude', ['plugin', 'list', '--json'], { timeoutMs: 30_000 }),
-    runCommand('claude', ['plugin', 'marketplace', 'list', '--json'], { timeoutMs: 30_000 }),
+    runCommand('claude', ['plugin', 'list', '--json'], { timeoutMs }),
+    runCommand('claude', ['plugin', 'marketplace', 'list', '--json'], { timeoutMs }),
     // The list commands omit sparse checkouts. A failed read cannot establish portability.
     readJson(path.join(claudeConfigDir, 'plugins', 'known_marketplaces.json'), {}),
   ]);
@@ -560,18 +563,80 @@ function defaultClaudeConfigDir() {
   return process.env.CLAUDE_CONFIG_DIR || path.join(homedir(), '.claude');
 }
 
+// Listing reports unreadable files, so a fingerprint only needs to change with them.
+const contentsOf = (file) => readFile(file, 'utf8').catch((error) => error.code);
+
+// The files each CLI rewrites when a person installs, removes, enables or disables a plugin.
+async function codexInventoryInputs() {
+  const home = process.env.CODEX_HOME || path.join(homedir(), '.codex');
+  const cache = path.join(home, 'plugins', 'cache');
+  const names = (directory) => readdir(directory).then((entries) => entries.sort(), () => []);
+  return [
+    await contentsOf(path.join(home, 'config.toml')),
+    ...await Promise.all((await names(cache)).map(async (name) => [name, await names(path.join(cache, name))])),
+  ];
+}
+
+async function claudeInventoryInputs({ claudeConfigDir = defaultClaudeConfigDir() }) {
+  const files = ['settings.json', 'plugins/installed_plugins.json', 'plugins/known_marketplaces.json'];
+  const contents = await Promise.all(files.map((file) => contentsOf(path.join(claudeConfigDir, file))));
+  // Claude Code refreshes these times without changing which plugins are installed.
+  return contents.map((content) => content.replace(/"lastUpdated": *"[^"]*"/g, ''));
+}
+
+async function inventoryFingerprint(agent, options) {
+  const inputs = await pluginProvider(agent).inventoryInputs(options);
+  return createHash('sha256').update(JSON.stringify(inputs)).digest('hex');
+}
+
+async function inventoryPath(vaultPath, agent) {
+  const localPath = await localPluginStatePath(vaultPath, agent);
+  return path.join(path.dirname(localPath), `${path.basename(localPath, '.json')}-inventory.json`);
+}
+
+async function readInventory({ vaultPath, agent, claudeConfigDir, now }) {
+  const stored = await readJson(await inventoryPath(vaultPath, agent), null).catch(() => null);
+  const age = now - Date.parse(stored?.inspected_at);
+  if (stored?.version !== 1 || !Array.isArray(stored.installed) || !(age >= 0 && age < INVENTORY_REUSE_MS)) return null;
+  if (stored.fingerprint !== await inventoryFingerprint(agent, { claudeConfigDir })) return null;
+  const { installed, marketplaces, warnings } = stored;
+  return { inspection: { available: true, installed, marketplaces, warnings, error: null }, age };
+}
+
+async function inspectAndRemember({ vaultPath, agent, claudeConfigDir, now, ...options }) {
+  // Taken first, so a change made during a slow listing is noticed next time.
+  const fingerprint = await inventoryFingerprint(agent, { claudeConfigDir });
+  const inspection = await inspectPlugins({ agent, claudeConfigDir, ...options });
+  if (inspection.available) {
+    const { installed, marketplaces, warnings } = inspection;
+    await writePrivateJson(await inventoryPath(vaultPath, agent), {
+      version: 1, inspected_at: new Date(now).toISOString(), fingerprint, installed, marketplaces, warnings,
+    });
+  }
+  return inspection;
+}
+
+/**
+ * Lists plugins with a limit long enough for Codex to refresh its catalog, for the next sync to use.
+ * Call it without the sync lock, after `syncPlugins` returned `timedOut`.
+ */
+export async function inspectSlowPlugins(options) {
+  await inspectAndRemember({ now: Date.now(), ...options, timeoutMs: SLOW_INSPECTION_TIMEOUT_MS });
+}
+
 export async function inspectPlugins({
   agent = 'codex',
   commandAvailable = commandExists,
   runCommand = run,
   claudeConfigDir,
+  timeoutMs = INSPECTION_TIMEOUT_MS,
 } = {}) {
   const { label, command, list } = pluginProvider(agent);
   if (!await commandAvailable(command)) {
     return { available: false, installed: [], error: `${label} CLI is not installed` };
   }
   try {
-    return { available: true, ...await list(runCommand, { claudeConfigDir }), error: null };
+    return { available: true, ...await list(runCommand, { claudeConfigDir, timeoutMs }), error: null };
   } catch (error) {
     if (error.message.includes('timed out')) return timedOutInspection(agent);
     return { available: false, installed: [], error: `Could not inspect ${label} plugins on this device` };
@@ -859,12 +924,27 @@ async function publishPluginReport(vaultPath, report, { repairOnly = false } = {
   });
 }
 
+// Failures recorded for the profile as it is now. A changed profile is a new request.
+function currentFailures(profile, failed) {
+  const profileHash = profile ? pluginProfileHash(profile) : null;
+  return new Map(Object.entries(failed)
+    .filter(([selector, failure]) => failure?.profile_hash === profileHash && profile?.plugins.includes(selector)));
+}
+
+function installable(profile, inspection, failures, retryFailed) {
+  const installed = new Set(inspection.installed.map((plugin) => plugin.selector));
+  const failed = currentFailures(profile, failures);
+  return profile.plugins.filter((selector) => !installed.has(selector) && (retryFailed || !failed.has(selector)));
+}
+
 /**
  * Installs the plugins missing from this device's assigned profile, then publishes the device's
  * report. Never uninstalls. Returns null without running the agent CLI when the device is unassigned.
  * An install that failed for the current profile is only retried when `retryFailed` is set, so the
  * daemon does not repeat it every cycle while a manual sync still can. An inspection that timed out
  * is likewise skipped for an hour, since each attempt holds the apply lock until it gives up.
+ * With `reuseInventory`, an earlier listing stands in for up to a day while the agent's plugin files
+ * are unchanged, because listing costs far more than the rest of an idle sync.
  * Updates are not run here: pass the returned `updateTargets` to `updatePlugins` once the apply
  * lock is released.
  */
@@ -873,6 +953,7 @@ export async function syncPlugins({
   deviceId,
   agent = 'codex',
   retryFailed = false,
+  reuseInventory = false,
   commandAvailable = commandExists,
   runCommand = run,
   claudeConfigDir,
@@ -904,18 +985,22 @@ export async function syncPlugins({
   const localPath = await localPluginStatePath(vaultPath, agent);
   const local = await readLocalPluginState(localPath);
   const sinceTimeout = now - Date.parse(local.timed_out_at);
+  const remembered = reuseInventory && !retryFailed && await commandAvailable(provider.command)
+    ? await readInventory({ vaultPath, agent, claudeConfigDir, now })
+    : null;
   const skipInspection = !retryFailed && sinceTimeout >= 0 && sinceTimeout < TIMEOUT_RETRY_MS;
-  let inspection = skipInspection
+  const inspect = () => (skipInspection
     ? timedOutInspection(agent)
-    : await inspectPlugins({ agent, commandAvailable, runCommand, claudeConfigDir });
-  warnings.push(...inspection.warnings || []);
+    : inspectAndRemember({ vaultPath, agent, commandAvailable, runCommand, claudeConfigDir, now }));
+  let inspection = remembered?.inspection ?? await inspect();
   if (profile) {
+    const storedProfile = profile;
     const [assignments, states, removed] = await Promise.all([
       profile.auto_adopt ? listPluginAssignments(vaultPath, agent) : [],
       profile.auto_adopt ? listPluginStates(vaultPath, agent, warnings) : [],
       loadRemovedPlugins(vaultPath, profile.name, agent),
     ]);
-    profile = effectivePluginProfile(profile, {
+    const withInventory = () => effectivePluginProfile(storedProfile, {
       assignments,
       states,
       deviceId,
@@ -923,15 +1008,19 @@ export async function syncPlugins({
       marketplaces: inspection.marketplaces,
       removed,
     });
+    profile = withInventory();
+    // Look again before installing what an older listing did not have.
+    if (remembered?.age >= RECENT_INVENTORY_MS && installable(profile, inspection, local.failed, retryFailed).length) {
+      inspection = await inspect();
+      profile = withInventory();
+    }
   }
+  warnings.push(...inspection.warnings || []);
   const profileHash = profile ? pluginProfileHash(profile) : null;
-  const failed = new Map(Object.entries(local.failed)
-    .filter(([selector, failure]) => failure?.profile_hash === profileHash && profile?.plugins.includes(selector)));
+  const failed = currentFailures(profile, local.failed);
   const installErrors = [];
   if (profile && inspection.available) {
-    const installed = new Set(inspection.installed.map((plugin) => plugin.selector));
-    const missing = profile.plugins
-      .filter((selector) => !installed.has(selector) && (retryFailed || !failed.has(selector)));
+    const missing = installable(profile, inspection, local.failed, retryFailed);
     if (missing.length) {
       const failures = await provider.installMissing({ missing, profile, inspection, runCommand });
       for (const selector of missing) failed.delete(selector);
@@ -939,7 +1028,7 @@ export async function syncPlugins({
         failed.set(selector, { profile_hash: profileHash, reason });
         installErrors.push(`Could not install ${selector}; ${reason}`);
       }
-      inspection = await inspectPlugins({ agent, commandAvailable, runCommand, claudeConfigDir });
+      inspection = await inspectAndRemember({ vaultPath, agent, commandAvailable, runCommand, claudeConfigDir, now });
     }
   }
   for (const plugin of inspection.installed) failed.delete(plugin.selector);
@@ -965,6 +1054,7 @@ export async function syncPlugins({
     available,
     errors: [...new Set([...inspectionErrors, ...installErrors, ...warnings])],
     failed: nextLocal.failed,
+    timedOut: Boolean(inspection.timedOut) && !skipInspection,
     errorsChanged,
     ...(available && provider.update && profile && {
       updateTargets: claudePluginUpdateTargets(profile, inspection),

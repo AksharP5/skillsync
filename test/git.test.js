@@ -464,10 +464,15 @@ for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, tr
     await writeFile(path.join(local, notes), 'Local instruction\n');
     if (staged) await git(['add', notes], local);
 
-    await assert.rejects(
-      syncVault({ vaultPath: local }),
-      /Unresolved Git conflicts/,
-    );
+    const status = async () => (await git(['status', '--porcelain'], local)).stdout;
+    const edited = await status();
+    await assert.rejects(syncVault({ vaultPath: local }), /Your edits are back in place/);
+    assert.equal(await status(), edited);
+    assert.equal(await readFile(path.join(local, notes), 'utf8'), 'Local instruction\n');
+
+    // A pull made outside sync can still leave its conflict in the checkout.
+    await git(['pull', '--rebase', '--autostash'], local);
+    await assert.rejects(syncVault({ vaultPath: local }), /Unresolved Git conflicts/);
     const conflicts = (await git(['ls-files', '--unmerged'], local)).stdout;
     assert.ok(conflicts.includes(notes));
     const conflictedContent = await readFile(path.join(local, notes), 'utf8');
