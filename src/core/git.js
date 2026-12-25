@@ -395,8 +395,8 @@ export async function pullRebase(repoPath, { beforePull, resolvable, resolveConf
     await beginInventoryUpdate(repoPath);
     let failure;
     try {
-      await assertEditsMerge(repoPath, resolvable);
       const previousHead = await revision(repoPath, 'HEAD');
+      if (previousHead) await assertEditsMerge(repoPath, resolvable);
       const previousStash = await latestStash(repoPath);
       if (beforePull) await beforePull(previousHead);
       await networkGit(['pull', '--rebase', '--autostash'], repoPath).catch(async (error) => {
