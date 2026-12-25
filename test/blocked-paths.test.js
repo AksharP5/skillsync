@@ -1,7 +1,7 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
@@ -98,4 +98,21 @@ test('a replaced instructions file does not keep skills from syncing', async (t)
   assert.equal(await readFile(replaced, 'utf8'), '# Mine\n');
   assert.equal(await readFile(kept, 'utf8'), '# Shared\n');
   assert.equal(await readFile(skill('gamma'), 'utf8'), '# gamma\n');
+});
+
+test('a link placed inside a managed copy counts as a local edit', async (t) => {
+  const { root, vaultPath, options, skill } = await setup(t, { mode: 'copy' });
+  const mine = path.join(root, 'mine.md');
+  await writeFile(mine, '# alpha\n');
+  await rm(skill('alpha'));
+  await symlink(mine, skill('alpha'));
+  for (const name of ['alpha', 'beta']) {
+    await writeFile(path.join(vaultPath, 'skills', name, 'SKILL.md'), `# new ${name}\n`);
+  }
+
+  const { blockedPaths } = await syncVault({ ...options, skipBlockedPaths: true });
+  assert.equal(blockedPaths.length, 1);
+  assert.match(blockedPaths[0], /Managed copy has local changes: .*alpha/);
+  assert.equal(await readlink(skill('alpha')), mine);
+  assert.equal(await readFile(skill('beta'), 'utf8'), '# new beta\n');
 });
