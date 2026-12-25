@@ -914,10 +914,11 @@ async function unlinkPath({
   const stillLinked = await reachesInstructionEntry(remainingDestinations, await canonicalDestination(destination));
   const applied = agents?.applied_profile;
   const { profile: owned } = await inspectInstructionLink(destination, vaultPath);
-  const detached = !stillLinked && Boolean(applied) && owned === applied;
+  // While another path blocks a switch, the paths already switched show the selected profile.
+  const detached = !stillLinked && Boolean(owned) && [applied, agents?.profile].includes(owned);
   if (detached) {
-    await requireProfile(vaultPath, applied);
-    const content = await projectedInstructionsContent(vaultPath, applied, destination);
+    await requireProfile(vaultPath, owned);
+    const content = await projectedInstructionsContent(vaultPath, owned, destination);
     await writeAtomic(destination, content);
   } else if (!stillLinked && owned) {
     throw new Error(`Refusing to unlink a different global instructions profile: ${destination}`);
@@ -1005,7 +1006,8 @@ async function applyInstructions({
     vaultPath,
     deviceId,
     targetPaths: paths,
-    appliedProfile: selected,
+    // Until every path shows the new profile, other devices must see the switch as pending.
+    appliedProfile: blockedPaths.length ? agents.applied_profile : selected,
   });
   return {
     enabled: true,
