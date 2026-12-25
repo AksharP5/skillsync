@@ -615,6 +615,8 @@ A Git checkout accepts one SkillSync sync at a time, through pull, local reconci
 
 If another device pushes first, sync pulls its changes, validates and applies them locally, and updates the device report before retrying the push once. A second rejection stops sync with an error.
 
+If the connection to the remote goes quiet for about a minute, for example after a laptop sleeps, the sync fails and the next one retries. To use other limits, set `core.sshCommand` or `http.lowSpeedLimit` and `http.lowSpeedTime` in Git, or the matching `GIT_` environment variables. SkillSync then leaves them alone.
+
 When a remote deletion leaves local cache files in a skill folder, sync moves those remnants into Git's private `skillsync/deleted-skills/` directory before validating the vault and removing stale projections. These backups stay on this device and are never synced.
 
 If preserving those files fails, repair the reported storage or permission error and run sync again. Sync records each pull's starting Git revision privately and saves the identities of pending remnant folders before moving them. Retries retain unfinished backups across later pulls without moving a new folder created at a completed backup's old name.
@@ -693,6 +695,8 @@ skillsync installed --device workstation
 On the current device, `skillsync installed` shows when sync will switch a managed skill between copy and symlink mode. If a managed copy contains local edits, it reports them before suggesting a mode change.
 
 The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. It uses a macOS LaunchAgent or a Linux systemd user service.
+
+`skillsync status` shows when this device last synced, any paths that sync skipped, and how long and why later syncs have been failing. `skillsync doctor` and the interactive menu also warn when syncs are failing.
 
 For a custom interval, run `skillsync daemon --interval <seconds>`. The value must be positive and no greater than 2147483.647 seconds, Node's maximum timer delay. Larger values are rejected instead of overflowing into a rapid sync loop.
 

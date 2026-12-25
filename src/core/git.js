@@ -114,6 +114,25 @@ export async function git(args, cwd, { env, ...options } = {}) {
   });
 }
 
+const STALL_SECONDS = 60;
+
+// Git waits forever on a connection that died without closing, such as after a laptop sleeps, and the
+// sync lock stays held meanwhile. Git and SSH end the operation themselves, so a rebase is never cut short.
+async function networkGit(args, cwd) {
+  const { stdout } = await git(['config', '--get-regexp', '^(core\\.sshcommand|http\\.lowspeed(limit|time))$'], cwd)
+    .catch(() => ({ stdout: '' }));
+  const configured = (key) => stdout.split('\n').some((line) => line.startsWith(key));
+  const env = {};
+  if (!process.env.GIT_SSH_COMMAND && !process.env.GIT_SSH && !configured('core.sshcommand')) {
+    env.GIT_SSH_COMMAND = `ssh -o ConnectTimeout=${STALL_SECONDS} -o ServerAliveInterval=15 -o ServerAliveCountMax=${STALL_SECONDS / 15}`;
+  }
+  if (!configured('http.lowspeed')) {
+    env.GIT_HTTP_LOW_SPEED_LIMIT = process.env.GIT_HTTP_LOW_SPEED_LIMIT ?? '1';
+    env.GIT_HTTP_LOW_SPEED_TIME = process.env.GIT_HTTP_LOW_SPEED_TIME ?? String(STALL_SECONDS);
+  }
+  return git(args, cwd, { env });
+}
+
 export async function gh(args, cwd, options = {}) {
   return run('gh', args, { cwd, ...options });
 }
@@ -323,7 +342,7 @@ export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}
     try {
       const { stdout: previousHead } = await git(['rev-parse', '--revs-only', 'HEAD'], repoPath);
       if (beforePull) await beforePull(previousHead.trim() || null);
-      await git(['pull', '--rebase', '--autostash'], repoPath).catch(async (error) => {
+      await networkGit(['pull', '--rebase', '--autostash'], repoPath).catch(async (error) => {
         if (!await rebaseInProgress(repoPath)) throw error;
         try {
           await settleRebase(repoPath, resolveConflicts, error);
@@ -366,7 +385,7 @@ export async function assertNoGitConflicts(repoPath) {
 
 export async function push(repoPath) {
   if (!await isGitRepo(repoPath)) return;
-  await git(['push'], repoPath);
+  await networkGit(['push'], repoPath);
 }
 
 export function isPushRejectedBecauseRemoteHasWork(error) {
