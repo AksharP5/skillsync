@@ -1980,8 +1980,9 @@ async function deviceCommand({ subcommand, args: [deviceId] }) {
   }
 }
 
-async function target({ subcommand, args: [name, value], flags }) {
-  const config = await configured();
+async function target({ subcommand, args: [name, value], flags, config: menuConfig }) {
+  // The menu passes the vault it is showing, since another terminal may have connected a different one.
+  const config = await configured({ config: menuConfig });
   const targetOptions = { vaultPath: config.repoPath, deviceId: config.deviceId, name };
   let message;
   if (subcommand === 'add') {
@@ -3038,6 +3039,7 @@ async function targetsScreen(config) {
     });
     const { usage } = commands.target.subcommands.add;
     await target({
+      config,
       subcommand: 'add',
       args: [targetNameArg(name), pathArgument(promptPath(targetPath), `Usage: ${usage}`)],
       flags: {
@@ -3060,11 +3062,11 @@ async function targetsScreen(config) {
       ],
     });
     if (action === 'auto-adopt') {
-      await target({ subcommand: 'auto-adopt', args: [targetNameArg(name), targetConfig.auto_import ? 'off' : 'on'] });
+      await target({ config, subcommand: 'auto-adopt', args: [targetNameArg(name), targetConfig.auto_import ? 'off' : 'on'] });
     }
     if (action === 'remove'
       && await confirm({ message: `Remove target ${name}?`, default: false })) {
-      await target({ subcommand: 'remove', args: [targetNameArg(name)] });
+      await target({ config, subcommand: 'remove', args: [targetNameArg(name)] });
     }
   }
 }
