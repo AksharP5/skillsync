@@ -719,6 +719,8 @@ tail ~/Library/Logs/skillsync.log
 
 Verify it on Linux:
 
+Add `--help` to a command, as in `skillsync target --help`, to see only its options.
+
 ```bash
 systemctl --user status skillsync.service --no-pager
 journalctl --user -u skillsync.service -n 20

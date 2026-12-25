@@ -337,8 +337,16 @@ test('help and missing-operand usage advertise supported setup, instruction, and
   for (const command of ['skillsync status', 'skillsync doctor', 'skillsync target remove <name>']) {
     assert.ok(commands.includes(command), command);
   }
-  for (const args of [['uninstall', '--help'], ['install', '-h'], ['delete', 'demo', '--yes', '-h'], ['target', 'remove', '--help']]) {
-    assert.equal((await run(args)).stdout, help, args.join(' '));
+  for (const [args, prefix] of [
+    [['uninstall', '--help'], 'skillsync uninstall '],
+    [['install', '-h'], 'skillsync install '],
+    [['delete', 'demo', '--yes', '-h'], 'skillsync delete '],
+    [['target', 'remove', '--help'], 'skillsync target remove '],
+    [['target', '--help'], 'skillsync target '],
+    [['plugin', '--agent', 'claude', '--help'], 'skillsync plugins '],
+  ]) {
+    const shown = (await run(args)).stdout.split('\n').filter((line) => line.startsWith('  ')).map((line) => line.trim());
+    assert.deepEqual(shown, commands.filter((line) => line.startsWith(prefix)), args.join(' '));
   }
   await assert.rejects(run(['add']), (error) => {
     assert.equal(error.code, 1);

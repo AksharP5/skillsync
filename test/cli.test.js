@@ -163,9 +163,8 @@ test('single-skill commands keep literal names separate from options and deletio
   for (const name of names) await makeSkill(path.join(vault, 'skills'), name);
   await rebuildRegistry(vault);
 
-  const help = (await runCli(home, ['help'])).stdout;
   for (const [command, option] of [['install', '--global'], ['uninstall', '--global'], ['delete', '--yes']]) {
-    assert.equal((await runCli(home, [command, '--help', '--', '--help'])).stdout, help);
+    assert.match((await runCli(home, [command, '--help', '--', '--help'])).stdout, new RegExp(`^Usage:\\n  skillsync ${command} `));
     await assert.rejects(runCli(home, [command, '--', '--help', option]), /Unexpected argument/);
   }
 
