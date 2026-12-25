@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { seedSharedPluginProfile } from '../test-support/plugin-profile.js';
 import { writeNamedSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, autoImportNewLocalSkills, loadLocalDevice, migrateLegacyLocalPathState, scanTargets } from '../src/core/device.js';
@@ -173,6 +174,7 @@ for (const autoImport of [false, true]) {
       adopted: [],
       conflicts: [],
       replaceUnmanagedPaths: [],
+      seen: new Map(),
     });
     await assert.rejects(() => scanTargets(options), /Detected skill name/);
   });
@@ -236,4 +238,28 @@ test('a new skill that fails the content check is skipped without blocking the s
     assert.equal((await lstat(path.join(target, name))).isDirectory(), true);
   }
   assert.deepEqual((await syncVault(syncOptions)).autoImportConflicts, []);
+});
+
+test('a skill created while a sync is running is adopted by the next one', async (t) => {
+  const root = await tempDir(t, 'skillsync-adoption-late-');
+  const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
+  const targetPath = path.join(root, 'skills');
+  await mkdir(targetPath);
+  await addTarget({ ...options, name: 'codex', targetPath });
+  await scanTargets(options);
+  await seedSharedPluginProfile(options.vaultPath, ['local'], { plugins: [] });
+  await writeNamedSkill(path.join(targetPath, 'early'), 'early');
+  // Sync asks about the agent's CLI after looking for new skills and before saving what it found.
+  const commandAvailable = async () => {
+    await writeNamedSkill(path.join(targetPath, 'late'), 'late');
+    return false;
+  };
+  const adopt = async (pluginCommands) => (
+    await syncVault({ ...options, pull: false, pushChanges: false, pluginCommands })
+  ).autoImported.map(({ name }) => name);
+
+  assert.deepEqual(await adopt({ commandAvailable }), ['early']);
+  const unavailable = { commandAvailable: async () => false };
+  assert.deepEqual(await adopt(unavailable), ['late']);
+  assert.deepEqual(await adopt(unavailable), []);
 });

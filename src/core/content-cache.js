@@ -11,7 +11,7 @@ const SETTLED_MS = 60_000;
 const activeCache = new AsyncLocalStorage();
 
 // Another release may check or hash the same bytes differently.
-async function releaseVersion() {
+export async function releaseVersion() {
   return JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')).version;
 }
 

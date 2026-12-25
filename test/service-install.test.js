@@ -51,3 +51,20 @@ for (const mode of ['absolute', 'unset', 'empty', 'relative']) {
     ]);
   });
 }
+
+test('service install on macOS keeps the daemon log in the user Library', {
+  skip: process.platform !== 'darwin',
+}, async (t) => {
+  const home = await tempDir(t, 'skillsync-service-install-');
+  const bin = path.join(home, 'bin');
+  await mkdir(bin);
+  await writeFile(path.join(bin, 'launchctl'), '#!/bin/sh\n', { mode: 0o755 });
+  const { stdout } = await execFileAsync(process.execPath, [cli, 'service', 'install'], {
+    cwd: home, env: { ...process.env, HOME: home, PATH: `${bin}${path.delimiter}${path.dirname(process.execPath)}` },
+  });
+  const logPath = path.join(home, 'Library/Logs/skillsync.log');
+  assert.ok(stdout.includes(`Log: ${logPath}`));
+  await writeFile(logPath, '');
+  const plist = await readFile(path.join(home, 'Library/LaunchAgents/dev.skillsync.daemon.plist'), 'utf8');
+  assert.equal(plist.split(`<string>${logPath}</string>`).length, 3);
+});
