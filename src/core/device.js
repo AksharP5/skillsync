@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { access, lstat, mkdir, readlink, readdir, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
@@ -574,11 +574,8 @@ export async function configureGlobalInstructions({
 export async function targetRequiresCopyMode(name, targetPath) {
   if (isAntigravityTargetSync(name, targetPath)) return true;
   if (typeof targetPath !== 'string' || !targetPath) return false;
-  const canonical = await canonicalTargetRoot(expandHome(targetPath));
-  const antigravityRoots = await Promise.all(
-    ANTIGRAVITY_TARGET_PATHS.map((candidate) => canonicalTargetRoot(expandHome(candidate))),
-  );
-  return antigravityRoots.includes(canonical);
+  const canonical = canonicalTargetRoot(expandHome(targetPath));
+  return ANTIGRAVITY_TARGET_PATHS.some((candidate) => canonicalTargetRoot(expandHome(candidate)) === canonical);
 }
 
 export async function addTarget({
@@ -700,11 +697,11 @@ async function removeOwnedTargetProjections({ vaultPath, device, name, afterAppl
     plan: async () => {
       const registry = await loadRegistry(vaultPath);
       const operations = [];
-      const canonicalPath = await canonicalTargetRoot(targetPath);
+      const canonicalPath = canonicalTargetRoot(targetPath);
       const sharedTargets = new Set();
       for (const [targetName, target] of Object.entries(device.targets)) {
         if (targetName !== name
-          && await canonicalTargetRoot(expandHome(target.path)) === canonicalPath) {
+          && canonicalTargetRoot(expandHome(target.path)) === canonicalPath) {
           sharedTargets.add(targetName);
         }
       }
@@ -807,7 +804,7 @@ async function sharedDestinations(device, name, sources, conflicts) {
     if (sources.includes(target)) continue;
     if (target === 'codex') {
       const alternate = path.join(expandHome('~/.agents/skills'), name, 'SKILL.md');
-      if (viaAgents || (await scanEntryInfo(alternate))?.isFile()) continue;
+      if (viaAgents || scanEntryInfo(alternate)?.isFile()) continue;
     }
     const destination = path.join(expandHome(device.targets[target].path), name);
     if (await pathInfo(destination)) {
@@ -1089,7 +1086,7 @@ async function groupTargetRoots(targets, desiredByTarget = new Map()) {
   const targetGroups = new Map();
   for (const [targetName, targetConfig] of Object.entries(targets)) {
     const targetPath = path.resolve(expandHome(targetConfig.path));
-    const canonicalPath = await canonicalTargetRoot(targetPath);
+    const canonicalPath = canonicalTargetRoot(targetPath);
     const existing = targetGroups.get(canonicalPath);
     if (existing && existing.mode !== targetConfig.mode) {
       throw new Error(`Targets sharing ${targetPath} must use the same projection mode`);
@@ -1125,9 +1122,7 @@ export async function planLinks({
 }) {
   const device = providedDevice || await loadLocalDevice(vaultPath, deviceId, { ensure: !readOnly });
   const registry = providedRegistry || await loadRegistry(vaultPath);
-  const approvedReplacements = new Set(await Promise.all(
-    replaceUnmanagedPaths.map((targetPath) => canonicalTargetRoot(targetPath)),
-  ));
+  const approvedReplacements = new Set(replaceUnmanagedPaths.map(canonicalTargetRoot));
   const desiredByTarget = new Map();
   for (const [skillName, targets] of Object.entries(device.installed)) {
     assertSafePathSegment(skillName, 'Skill name');
@@ -1179,7 +1174,7 @@ export async function planLinks({
       if (info.exists
         && !info.ownedSymlink
         && !info.ownedCopy
-        && !approvedReplacements.has(await canonicalTargetRoot(destination))) {
+        && !approvedReplacements.has(canonicalTargetRoot(destination))) {
         throw new Error(`Refusing to overwrite unmanaged target path: ${destination}`);
       }
       // Copy protection covers every deployed file, including Git-ignored local files.
@@ -1221,12 +1216,14 @@ export async function planLinks({
   };
 }
 
-async function canonicalTargetRoot(targetPath) {
+// Planning and scanning resolve a few paths for every skill in every target. Synchronous calls
+// avoid a thread pool round trip for each one.
+function canonicalTargetRoot(targetPath) {
   const suffix = [];
   let current = path.resolve(targetPath);
   while (true) {
     try {
-      return path.join(await realpath(current), ...suffix);
+      return path.join(realpathSync.native(current), ...suffix);
     } catch (error) {
       if (error.code !== 'ENOENT') throw error;
       const parent = path.dirname(current);
@@ -1471,11 +1468,7 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
   const scanRoot = expandHome(target.scan_path || target.path);
   const detectedPath = path.resolve(scanRoot, skill.path || '.');
   if (path.basename(detectedPath) !== skill.name) return false;
-  const [detectedParent, targetRoot] = await Promise.all([
-    realpathOrResolve(path.dirname(detectedPath)),
-    realpathOrResolve(expandHome(target.path)),
-  ]);
-  if (detectedParent !== targetRoot) return false;
+  if (realpathOrResolve(path.dirname(detectedPath)) !== realpathOrResolve(expandHome(target.path))) return false;
   const info = await projectionInfo(detectedPath, vaultPath);
   return info.ownedSymlink || info.ownedCopy;
 }
@@ -1525,16 +1518,16 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
     await reportBrokenLink(root);
     return [];
   }
-  const vaultSkills = await realpathOrResolve(path.join(vaultPath, 'skills'));
+  const vaultSkills = realpathOrResolve(path.join(vaultPath, 'skills'));
   const ancestors = new Set();
   const skills = [];
 
   // `vendor` is inherited from the nearest plugin bundle or Claude sync bucket above `current`.
   async function walk(current, vendor) {
-    const canonical = await realpathOrResolve(current);
+    const canonical = realpathOrResolve(current);
     if (ancestors.has(canonical)) return;
 
-    const markerInfo = await scanEntryInfo(path.join(current, 'SKILL.md'));
+    const markerInfo = scanEntryInfo(path.join(current, 'SKILL.md'));
     if (markerInfo?.isFile()) {
       const linked = path.dirname(canonical) === vaultSkills;
       const marker = !linked && (await lstat(current)).isDirectory()
@@ -1565,7 +1558,7 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
       if (entry.isDirectory()) {
         await walk(child, childVendor);
       } else if (entry.isSymbolicLink()) {
-        const info = await scanEntryInfo(child);
+        const info = scanEntryInfo(child);
         if (!info) await reportBrokenLink(child);
         if (info?.isDirectory()) await walk(child, childVendor);
       }
@@ -1577,11 +1570,13 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
   return skills.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
 }
 
-async function scanEntryInfo(filePath) {
-  return stat(filePath).catch((error) => {
+function scanEntryInfo(filePath) {
+  try {
+    return statSync(filePath);
+  } catch (error) {
     if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
     throw error;
-  });
+  }
 }
 
 function copyDriftError(destination) {
@@ -1617,32 +1612,38 @@ async function shouldRemoveProjection({
   return true;
 }
 
-async function realpathOrResolve(targetPath) {
+function realpathOrResolve(targetPath) {
   try {
-    return await realpath(targetPath);
+    return realpathSync.native(targetPath);
   } catch (error) {
     if (error.code === 'ENOENT') return path.resolve(targetPath);
     throw error;
   }
 }
 
-async function symlinkInfo(targetPath, vaultPath) {
+function reachablePath(targetPath) {
   try {
-    const linked = await readlink(targetPath);
-    const canonical = await realpath(targetPath).catch((error) => {
-      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
-      throw error;
-    });
+    return realpathSync.native(targetPath);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
+function symlinkInfo(targetPath, vaultPath) {
+  try {
+    const linked = readlinkSync(targetPath);
+    const canonical = reachablePath(targetPath);
     // A dangling link resolves from the folder that really holds it. Older versions wrote
     // links relative to the configured alias instead, so either reading counts as owned.
     const candidates = canonical
       ? [canonical]
       : [
-        path.resolve(await realpathOrResolve(path.dirname(targetPath)), linked),
+        path.resolve(realpathOrResolve(path.dirname(targetPath)), linked),
         path.resolve(path.dirname(targetPath), linked),
       ];
     const vaultSkills = path.resolve(vaultPath, 'skills');
-    const canonicalVaultSkills = await realpathOrResolve(vaultSkills);
+    const canonicalVaultSkills = realpathOrResolve(vaultSkills);
     const insideVault = (candidate) => [vaultSkills, canonicalVaultSkills]
       .some((root) => candidate.startsWith(root + path.sep));
     return {
@@ -1666,12 +1667,12 @@ async function projectionStatus(info, mode, source, destination, sourceHash) {
   }
   if (!info.ownedSymlink) return 'unmanaged';
   if (mode !== 'symlink') return 'wrong-mode';
-  return info.reachable && info.resolved === await realpathOrResolve(source) ? 'ok' : 'wrong-source';
+  return info.reachable && info.resolved === realpathOrResolve(source) ? 'ok' : 'wrong-source';
 }
 
 async function projectionInfo(targetPath, vaultPath) {
   const info = await pathInfo(targetPath);
-  const link = info?.isSymbolicLink() ? await symlinkInfo(targetPath, vaultPath) : null;
+  const link = info?.isSymbolicLink() ? symlinkInfo(targetPath, vaultPath) : null;
   const copyMarker = info?.isDirectory() ? await ownedCopyMarker(targetPath, vaultPath) : null;
   return {
     exists: Boolean(info),

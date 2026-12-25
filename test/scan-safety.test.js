@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import fs, { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,7 +11,6 @@ import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkills, loadDevice, loadLocalDevice, planLinks, saveDevice, scanTargets } from '../src/core/device.js';
 import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
-import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 const exec = promisify(execFile);
 const deviceModule = new URL('../src/core/device.js', import.meta.url).href;
@@ -65,10 +65,13 @@ for (const throughSymlink of [false, true]) {
     if (throughSymlink) await symlink(source, pending, 'dir');
 
     const error = Object.assign(new Error('Cannot resolve the skill directory'), { code: 'EIO' });
-    await scopedMock(t, 'realpath', (realpath, file, ...args) => {
+    const { native } = realpathSync;
+    const mocked = t.mock.method(realpathSync, 'native', (file) => {
       if (file === pending) throw error;
-      return realpath(file, ...args);
-    }, () => assert.rejects(scanTargets(options), (failure) => failure === error));
+      return native(file);
+    });
+    await assert.rejects(scanTargets(options), (failure) => failure === error);
+    mocked.mock.restore();
     assert.deepEqual(await readFile(report), before);
     const retry = await scanTargets(options);
     assert.deepEqual(retry.detected.codex.map((skill) => skill.name), ['pending', 'seen']);
