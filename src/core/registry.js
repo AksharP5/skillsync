@@ -9,7 +9,9 @@ import { checkSkillFolder } from './check.js';
 import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
-import { git, gitPrivatePath, hashSyncedDirectory, ignoredSkillPaths, withVaultContentCache, withVaultReferences } from './git.js';
+import {
+  git, gitPrivatePath, hashSyncedDirectory, ignoredSkillPaths, isGitRepo, withVaultContentCache, withVaultReferences,
+} from './git.js';
 import { forgetContent } from './content-cache.js';
 import {
   assertSafePathSegment,
@@ -190,6 +192,20 @@ export async function addSkillToVault(options) {
   return withVaultReferences(options.vaultPath, () => importSkill(options));
 }
 
+// An author can commit a file that the skill's own .gitignore matches. Track it here too, or
+// the next commit leaves it out and other devices get the skill without it.
+async function trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName }) {
+  if (!await isGitRepo(vaultPath)) return;
+  const { stdout } = await git(['ls-files', '--cached', '--ignored', '--exclude-standard', '-z'], sourcePath)
+    .catch(() => ({ stdout: '' })); // The source is not in a Git checkout.
+  const files = [];
+  for (const file of stdout.split('\0').filter(Boolean)) {
+    const relative = path.posix.join('skills', skillName, file);
+    if (await pathInfo(path.join(vaultPath, relative))) files.push(relative);
+  }
+  if (files.length) await git(['--literal-pathspecs', 'add', '--force', '--', ...files], vaultPath);
+}
+
 async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
   forgetContent();
   const comparison = await compareSkillToVault({ vaultPath, sourcePath, name });
@@ -197,6 +213,7 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
     throw new Error(`Skill already exists in vault with different content: ${comparison.name}`);
   }
   if (comparison.status === 'identical') {
+    await trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName: comparison.name });
     await updateSkillEntry(vaultPath, comparison.name);
     return { name: comparison.name, path: comparison.path, status: 'identical' };
   }
@@ -206,6 +223,7 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
     sourcePath,
     originalName: comparison.status === 'different' ? 'original' : null,
   }, async () => {
+    await trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName: comparison.name });
     const registry = await loadRegistry(vaultPath);
     registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name);
     await saveRegistry(vaultPath, registry);
