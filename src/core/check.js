@@ -286,6 +286,10 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
           errors.push(`Registry entry is missing or invalid: ${name}`);
           continue;
         }
+        if (ignoredPaths.get(name)?.includes(`skills/${name}/SKILL.md`)) {
+          errors.push(`Git ignores skills/${name}/SKILL.md, so other devices would get a broken skill. `
+            + `To find the ignore rule, run git check-ignore -v skills/${name}/SKILL.md in ${root}`);
+        }
         if (!unsafeTree) {
           const legacy = typeof entry.hash === 'string' && entry.hash.startsWith('sha256:');
           const hash = await hashSyncedDirectory(root, path.posix.join('skills', name), ignoredPaths.get(name) ?? [], { legacy });
