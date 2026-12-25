@@ -37,6 +37,10 @@ test('sync recovers when a failed sync and another device both add registry entr
   await writeSkill(targetPath, 'alpha', '# Installed by another tool\n');
   await writeSkill(path.join(vaultPath, 'skills'), 'local-skill');
   await assert.rejects(syncVault(local), /Refusing to overwrite unmanaged target path/);
+  const staged = path.join(vaultPath, 'staged.md');
+  await writeFile(staged, 'only in the index\n');
+  await git(['add', 'staged.md'], vaultPath);
+  await writeFile(staged, 'in the working tree\n');
   await writeSkill(path.join(other, 'skills'), 'other-skill');
   await syncVault({ vaultPath: other });
 
@@ -49,5 +53,7 @@ test('sync recovers when a failed sync and another device both add registry entr
   assert.deepEqual(Object.keys(published.skills), ['alpha', 'local-skill', 'other-skill']);
   assert.equal(await readFile(path.join(vaultPath, 'skills', 'other-skill', 'SKILL.md'), 'utf8'), '# other-skill\n');
   assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
-  assert.equal((await git(['stash', 'list', '--format=%gs'], vaultPath)).stdout, 'On main: mine\n');
+  // Git does not restore staged edits from its stash, so the only copy of this one must stay there.
+  assert.match((await git(['stash', 'list', '--format=%gs'], vaultPath)).stdout, /^autostash\nOn main: mine\n$/);
+  assert.equal((await git(['show', 'stash@{0}^2:staged.md'], vaultPath)).stdout, 'only in the index\n');
 });

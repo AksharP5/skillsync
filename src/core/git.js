@@ -279,13 +279,10 @@ async function conflictedPaths(repoPath) {
 }
 
 // A pull succeeds even when restoring the changes it stashed conflicts with what it pulled.
-// Git then keeps the stash, so nothing is lost when the user has to resolve the conflict.
-async function settleAutostash(repoPath, previousHead, resolveConflicts) {
+// Git then keeps the stash. Leave it there, because it can hold staged edits that Git did not restore.
+async function resolveAutostashConflicts(repoPath, resolveConflicts) {
   const paths = await conflictedPaths(repoPath);
-  if (!paths.length || !await resolveConflicts?.(paths)) return;
-  await git(['add', '--', ...paths], repoPath);
-  const { stdout: latest } = await git(['log', '-1', '--walk-reflogs', '--format=%gs %P', 'refs/stash'], repoPath);
-  if (latest.startsWith(`autostash ${previousHead} `)) await git(['stash', 'drop', '--quiet'], repoPath);
+  if (paths.length && await resolveConflicts?.(paths)) await git(['add', '--', ...paths], repoPath);
 }
 
 // Each successful continuation can expose conflicts in the next local commit.
@@ -326,7 +323,7 @@ export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}
           throw resolutionError;
         }
       });
-      await settleAutostash(repoPath, previousHead.trim(), resolveConflicts);
+      await resolveAutostashConflicts(repoPath, resolveConflicts);
       await assertNoGitConflicts(repoPath);
       return previousHead.trim() || null;
     } catch (error) {
