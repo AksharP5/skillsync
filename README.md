@@ -700,6 +700,8 @@ The background service syncs when it starts and then checks every 120 seconds. I
 
 `skillsync status` shows when this device last synced, any paths that sync skipped, and how long and why later syncs have been failing. `skillsync doctor` and the interactive menu also warn when syncs are failing.
 
+If a sync has not finished after an hour, the service logs that, stops and is started again by macOS or systemd. A macOS bug can otherwise leave a Node.js process that has run for weeks waiting on its files forever.
+
 For a custom interval, run `skillsync daemon --interval <seconds>`. The value must be positive and no greater than 2147483.647 seconds, Node's maximum timer delay. Larger values are rejected instead of overflowing into a rapid sync loop.
 
 Registry hashes exclude untracked files ignored by Git, including filenames with Unicode characters, so local generated files do not cause repeated sync commits across devices. Tracked files still count even when an ignore rule matches them. Copy-mode overwrite protection continues to check every deployed file, including ignored files. The first sync after upgrading may correct an existing hash once; upgrade every device to prevent older versions from restoring it.
