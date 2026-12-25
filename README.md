@@ -627,7 +627,7 @@ If an uncommitted edit in the vault conflicts with a pull, sync names the confli
 
 Sync also stops if it finds conflicts that Git left unresolved. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check.
 
-When two devices change the vault at the same time, sync rebases this device's commits onto the remote. Conflicts only in `registry.json`, such as two devices adding skills at once, are merged automatically. That includes registry changes left uncommitted by an earlier failed sync. Any other rebase conflict stops sync with the branch restored and the conflicting files listed; resolve them with `git pull --rebase` in the vault, finish with `git rebase --continue`, then sync again.
+When two devices change the vault at the same time, sync rebases this device's commits onto the remote. Conflicts only in `registry.json` or `devices/`, such as two devices adding skills at once or both changing one device's assignments, are merged automatically. A merged device keeps every skill that either side assigned and drops every skill that either side unassigned. That includes changes left uncommitted by an earlier failed sync. Any other rebase conflict stops sync with the branch restored and the conflicting files listed; resolve them with `git pull --rebase` in the vault, finish with `git rebase --continue`, then sync again.
 
 Preview local skill projection changes without pulling or writing:
 
