@@ -45,7 +45,7 @@ test('LaunchAgent plist decoding preserves the label, arguments and PATH', (t) =
     const command = `${directory}/skillsync`;
     const label = `dev.${value}.daemon`;
     const pathValue = `/local/${value}bin`;
-    const input = renderLaunchAgent({ label, command, args: [value, 'daemon'], pathValue });
+    const input = renderLaunchAgent({ label, command, args: [value, 'daemon'], pathValue, logPath: `${directory}/skillsync.log` });
     const result = spawnSync(parser, args, { input, encoding: 'utf8' });
     if (result.error?.code === 'ENOENT' && process.platform !== 'darwin') return t.skip('No system plist parser');
     assert.ifError(result.error);
@@ -53,14 +53,16 @@ test('LaunchAgent plist decoding preserves the label, arguments and PATH', (t) =
     const plist = JSON.parse(result.stdout);
     assert.equal(plist.Label, label);
     assert.deepEqual(plist.ProgramArguments, [command, value, 'daemon']);
+    assert.equal(plist.StandardOutPath, `${directory}/skillsync.log`);
+    assert.equal(plist.StandardErrorPath, `${directory}/skillsync.log`);
     assert.equal(plist.EnvironmentVariables.PATH, [directory, pathValue, '/usr/bin', '/bin', '/usr/sbin', '/sbin'].join(path.delimiter));
   }
 });
 
 test('LaunchAgent rendering rejects characters XML 1.0 cannot represent in any string field', () => {
   for (const value of ['\0', '\b', '\v', '\f', '\x1f', '\ud800', '\udfff', '\ufffe', '\uffff']) {
-    for (const fields of [{ label: value }, { command: `/bin/${value}` }, { args: [value] }, { pathValue: `/opt/${value}` }]) {
-      assert.throws(() => renderLaunchAgent({ label: 'dev.skillsync', command: '/bin/node', pathValue: '/bin', ...fields }),
+    for (const fields of [{ label: value }, { command: `/bin/${value}` }, { args: [value] }, { pathValue: `/opt/${value}` }, { logPath: `/logs/${value}` }]) {
+      assert.throws(() => renderLaunchAgent({ label: 'dev.skillsync', command: '/bin/node', pathValue: '/bin', logPath: '/logs/skillsync.log', ...fields }),
         /cannot appear in a LaunchAgent property list/);
     }
   }
@@ -93,7 +95,7 @@ test('both service formats launch the stable CLI and put its directory first on 
   const command = directory + '/skillsync';
   for (const pathValue of ['/usr/bin:/bin', directory + ':/usr/bin:/bin', '/usr/bin:' + directory + ':/bin:' + directory]) {
     const invocation = { command, args: ['daemon'], pathValue };
-    const plist = renderLaunchAgent({ label: 'dev.skillsync.daemon', ...invocation });
+    const plist = renderLaunchAgent({ label: 'dev.skillsync.daemon', logPath: '/logs/skillsync.log', ...invocation });
     const unit = renderSystemdUserService(invocation);
     const environment = directory + ':/usr/bin:/bin:/usr/sbin:/sbin';
     assert.ok(plist.includes(`<string>${command}</string><string>daemon</string>`));
