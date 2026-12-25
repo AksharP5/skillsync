@@ -70,6 +70,16 @@ Consider a sorted sequence of regular files with distinct UTF-8 relative paths c
 
 The old format omitted the byte count. For example, one file named `a` with contents `x\0b\0y` and two files named `a` and `b` containing `x` and `y` respectively yield identical legacy input bytes. Existing unchanged registry entries can retain that hash for compatibility. [Counterexample family](../test/directory-hash-framing.test.js)
 
+## Reusing results for unchanged files
+
+Let a remembered result be a check or hash computed from a set of files, stored with each file's relative name, device, inode, size, modification time and change time. The names and stats are taken before the read starts. A result is stored only if every change time is more than one minute older than the start of the read.
+
+Assume a write leaves the file's change time less than one minute behind the clock, and that the clock does not move back past a stored change time. Ordinary writes set it at once. Linux can delay it for writes through a memory map until it saves the page, about 35 seconds with the default settings. A write before the read is part of the bytes read. A write after the read started has a later change time than the stored one, so the next comparison differs and the files are read again. Equal names and stats therefore mean equal contents, and the remembered result is the one a new read would give. Restoring a modification time does not hide an edit because the change time still advances. Git relies on the same evidence to decide what to stage.
+
+The assumption can fail, for example on a filesystem that never updates change times for mapped writes, or if a folder is swapped for another and back during a read. So remembered results only decide that there is nothing to do. SkillSync forgets all of them and reads the files again before it commits, pushes, or replaces or removes a local skill or managed copy. A wrong result can delay noticing an edit but cannot publish or overwrite one. [Wrong results](../test/content-cache.test.js)
+
+The record is keyed to the SkillSync version, so changed checks or hash formats start empty. An unreadable record counts as empty. `skillsync check` and `skillsync doctor` do not use it. [Edits, renames, links and damaged records](../test/content-cache.test.js)
+
 ## Skill source classifications
 
 Each registered name starts as `unknown`. A member of the normalized `hyperframes` pack starts as `curated` if its name contains `hyperframes` or is `motion-graphics`, `product-launch-video` or `website-to-video`. Then each source list overwrites the registered names it contains, in `Object.entries(sources)` order after JSON parsing. After any prefix of those entries, each name holds its default or the normalized label of the last matching entry in that prefix. The aliases `user`, `mine` and `personal` normalize to `curated`, and `third-party` to `third_party`. `curated`, `generated`, `bundled`, `third_party` and `unknown` retain their spelling. Every other label becomes `unknown`. The old order let the default override a configured `unknown` for `hyperframes`.

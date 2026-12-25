@@ -1,7 +1,10 @@
-import { chmod, cp, link, lstat, mkdir, open, readFile, readdir, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstatSync, readdirSync, statSync } from 'node:fs';
+import { chmod, cp, link, lstat, mkdir, open, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
+
+import { readUnlessUnchanged } from './content-cache.js';
 
 const RESERVED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -143,53 +146,69 @@ export async function readSkillName(skillDir) {
   return slugifySkillName(folder) || folder;
 }
 
-async function walk(dirPath, root, files) {
-  const entries = await readdir(dirPath, { withFileTypes: true });
-  for (const entry of entries) {
+function listFiles(dirPath, prefix = '', files = []) {
+  // Synchronous metadata calls avoid a thread pool round trip for every file in a large vault.
+  for (const entry of readdirSync(dirPath + path.sep + prefix, { withFileTypes: true })) {
     if (entry.name === '.git' || entry.name === '.DS_Store') continue;
-    const fullPath = path.join(dirPath, entry.name);
-    if (entry.isDirectory()) {
-      await walk(fullPath, root, files);
-    } else if (entry.isFile() || entry.isSymbolicLink()) {
-      files.push(path.relative(root, fullPath));
-    }
+    const relativePath = prefix + entry.name;
+    if (entry.isDirectory()) listFiles(dirPath, relativePath + path.sep, files);
+    else if (entry.isFile() || entry.isSymbolicLink()) files.push(relativePath);
+  }
+  return files;
+}
+
+function statContent(filePath) {
+  const link = lstatSync(filePath, { bigint: true });
+  if (!link.isSymbolicLink()) return { info: link };
+  try {
+    return { link, info: statSync(filePath, { bigint: true }) };
+  } catch {
+    return { link, info: null };
   }
 }
 
 export async function hashDirectory(dirPath, { exclude = [], includeExecutableBits = false, legacy = false } = {}) {
-  const hash = createHash('sha256');
   const excluded = new Set(exclude.map((relativePath) => relativePath.split(path.sep).join(path.posix.sep)));
-  const files = [];
-  await walk(dirPath, dirPath, files);
-  for (const relativePath of files.sort()) {
-    if (excluded.has(relativePath.split(path.sep).join(path.posix.sep))) continue;
+  const files = listFiles(dirPath).sort()
+    .filter((relativePath) => !excluded.has(relativePath.split(path.sep).join(path.posix.sep)))
+    .map((relativePath) => ({ relativePath, ...statContent(dirPath + path.sep + relativePath) }));
+  const algorithm = `${includeExecutableBits ? 'sha256-exec' : 'sha256'}${legacy ? '' : '-v2'}`;
+  const stats = files.flatMap(({ relativePath, link, info }) => (
+    link ? [[relativePath, link], [relativePath, info]] : [[relativePath, info]]
+  ));
+  const digest = await readUnlessUnchanged(algorithm, dirPath, stats, () => (
+    hashFiles(dirPath, files, { includeExecutableBits, legacy })
+  ));
+  return `${algorithm}:${digest}`;
+}
+
+async function hashFiles(dirPath, files, { includeExecutableBits, legacy }) {
+  const hash = createHash('sha256');
+  for (const { relativePath, info } of files) {
     const filePath = path.join(dirPath, relativePath);
     hash.update(relativePath);
     hash.update('\0');
     // A link to a directory or a missing path has no file content to hash; hash where it points instead.
-    let info = await lstat(filePath);
-    if (info.isSymbolicLink()) {
-      info = await stat(filePath).catch(() => null);
-      if (!info?.isFile()) {
-        hash.update(`symlink\0${await readlink(filePath)}\0`);
-        continue;
-      }
+    if (!info?.isFile()) {
+      hash.update(`symlink\0${await readlink(filePath)}\0`);
+      continue;
     }
-    if (includeExecutableBits) hash.update(`${info.mode & 0o111}\0`);
-    if (info.size > 1024 * 1024) {
+    if (includeExecutableBits) hash.update(`${Number(info.mode) & 0o111}\0`);
+    const size = Number(info.size);
+    if (size > 1024 * 1024) {
       const file = await open(filePath, 'r');
       try {
-        if (!legacy) hash.update(`${info.size}\0`);
+        if (!legacy) hash.update(`${size}\0`);
         const buffer = Buffer.allocUnsafe(1024 * 1024);
         let length = 0;
         // Stop after an excess chunk even if another process keeps appending.
-        while (length <= info.size) {
+        while (length <= size) {
           const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
           if (!bytesRead) break;
           hash.update(buffer.subarray(0, bytesRead));
           length += bytesRead;
         }
-        if (length !== info.size) throw new Error(`File changed while hashing: ${filePath}`);
+        if (length !== size) throw new Error(`File changed while hashing: ${filePath}`);
       } finally {
         await file.close();
       }
@@ -200,5 +219,5 @@ export async function hashDirectory(dirPath, { exclude = [], includeExecutableBi
     }
     hash.update('\0');
   }
-  return `${includeExecutableBits ? 'sha256-exec' : 'sha256'}${legacy ? '' : '-v2'}:${hash.digest('hex')}`;
+  return hash.digest('hex');
 }

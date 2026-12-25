@@ -17,14 +17,12 @@ for (const layout of ['regular', 'symlinked']) for (const change of ['grow', 'sh
     const bytes = Buffer.alloc(1024 * 1024 + 1, 7);
     if (layout === 'symlinked') await fs.symlink('../payload.bin', file);
     await fs.writeFile(file, bytes);
-    const method = layout === 'regular' ? 'lstat' : 'stat';
-    await scopedMock(t, method, async (inspect, ...args) => {
-      const result = await inspect(...args);
+    await scopedMock(t, 'open', async (open, ...args) => {
       if (args[0] === file) {
         if (change === 'grow') await fs.appendFile(file, 'x');
         else await fs.truncate(file, bytes.length - 1);
       }
-      return result;
+      return open(...args);
     }, () => assert.rejects(hashDirectory(directory), /File changed while hashing/));
     assert.equal((await fs.stat(file)).size, bytes.length + (change === 'grow' ? 1 : -1));
     await fs.writeFile(file, bytes);

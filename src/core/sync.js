@@ -11,6 +11,7 @@ import {
   sweepUnusedSkills,
 } from './device.js';
 import { checkVault, checkVaultForPush } from './check.js';
+import { forgetContent } from './content-cache.js';
 import { assertSafePathSegment, pathInfo, readJson, writePrivateJson } from './fs.js';
 import {
   assertGitWorktreeRoot,
@@ -26,6 +27,7 @@ import {
   pushWithPullRebaseRetry,
   statusPorcelain,
   withGitPrivatePathCache,
+  withVaultContentCache,
   withVaultReferences,
 } from './git.js';
 import {
@@ -196,10 +198,11 @@ function mergePluginResults(previous, next) {
 export function syncVault({ updatePlugins: runPluginUpdates = false, ...options } = {}) {
   return withGitPrivatePathCache(async () => {
     if (await isGitRepo(options.vaultPath)) await assertGitWorktreeRoot(options.vaultPath);
+    const syncOnce = () => withVaultContentCache(options.vaultPath, () => sync(options));
     const syncRoot = await gitPrivatePath(options.vaultPath, 'sync');
     const result = syncRoot
-      ? await withDirectoryLease(syncRoot, { label: 'sync' }, () => sync(options))
-      : await sync(options);
+      ? await withDirectoryLease(syncRoot, { label: 'sync' }, syncOnce)
+      : await syncOnce();
     // Agent updates can take minutes. The Git and projection work is already complete.
     if (runPluginUpdates && options.deviceId) {
       for (const [key, agent] of PLUGIN_RESULTS) {
@@ -380,7 +383,10 @@ async function sync({
     // Reconciliation checked the vault before its last write, the device report. A clean
     // checkout already matches that check, so only new changes need another pass.
     const commitChanges = async () => {
-      if (await statusPorcelain(vaultPath)) await checkVault(vaultPath);
+      if (await statusPorcelain(vaultPath)) {
+        forgetContent();
+        await checkVault(vaultPath);
+      }
       return commitAllIfChanged(vaultPath, commitMessage);
     };
     committed = await commitChanges();

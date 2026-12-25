@@ -62,11 +62,13 @@ for (const [writer, update] of [
       const competingWrite = () => operation === 'import'
         ? addSkillToVault({ vaultPath, sourcePath, name: 'second' })
         : deleteSkillFromVault({ vaultPath, skillName: 'first' });
+      let reads = 0;
       let competed = false;
       let retry = false;
       await scopedMock(t, 'readFile', async (read, file, ...args) => {
         const bytes = await read(file, ...args);
-        if (!competed && file === changed) {
+        // The skill check reads the file before the hash does.
+        if (file === changed && ++reads === 2) {
           competed = true;
           await competingWrite().catch((error) => {
             if (error.code !== 'SKILLSYNC_LEASE_BUSY') throw error;

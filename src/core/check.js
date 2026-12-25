@@ -1,7 +1,8 @@
-import { createReadStream } from 'node:fs';
+import { createReadStream, lstatSync, readdirSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
+import { forgetContent, readUnlessUnchanged } from './content-cache.js';
 import { assertSafePathSegment, pathInfo } from './fs.js';
 import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
 import { isPluginReportPath } from './plugins.js';
@@ -11,6 +12,7 @@ const GIT_ENTRY = '.git';
 const LOCAL_STATE_ENTRY = '.skillsync-local';
 const VAULT_DIRECTORIES = new Set(['skills', 'devices', 'state']);
 const OWNERSHIP_MARKER = '.skillsync-owned.json';
+const STREAM_BYTES = 1024 * 1024;
 const SECRET_PATTERNS = [
   ['private key', /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/],
   ['GitHub token', /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/],
@@ -25,13 +27,28 @@ function secretType(text) {
 
 async function detectedSecret(filePath) {
   let tail = '';
-  for await (const chunk of createReadStream(filePath)) {
-    const text = tail + chunk.toString('utf8');
+  for await (const chunk of createReadStream(filePath, { highWaterMark: STREAM_BYTES })) {
+    // The patterns are ASCII, so decoding one byte per character finds the same matches faster.
+    const text = tail + chunk.toString('latin1');
     const detected = secretType(text);
     if (detected) return detected;
     tail = text.slice(-512);
   }
   return null;
+}
+
+async function contentProblems(filePath, size, parsesJson) {
+  // Opening a stream costs more than reading a typical skill file. JSON is always checked whole.
+  const content = path.extname(filePath) === '.json' || size <= STREAM_BYTES ? await readFile(filePath) : null;
+  const secret = content ? secretType(content.toString('latin1')) : await detectedSecret(filePath);
+  const problems = secret ? [`Possible ${secret}`] : [];
+  if (!parsesJson) return problems;
+  try {
+    JSON.parse(content.toString('utf8'));
+  } catch {
+    problems.push('Invalid JSON');
+  }
+  return problems;
 }
 
 function inspectAddedPatchLines(patch) {
@@ -76,8 +93,8 @@ async function inspectTree(rootPath, {
   const files = [];
   const directories = captureDirectories && new Map();
 
-  async function walk(current, relative = '') {
-    const info = await pathInfo(current);
+  function walk(current, relative = '') {
+    const info = lstatSync(current, { bigint: true, throwIfNoEntry: false });
     if (!info) {
       errors.push(`Missing path: ${relative || current}`);
       return;
@@ -91,7 +108,7 @@ async function inspectTree(rootPath, {
         errors.push(`Reserved file name: ${relative}`);
         return;
       }
-      files.push({ path: current, relative });
+      files.push({ path: current, relative, info });
       return;
     }
     if (!info.isDirectory()) {
@@ -99,34 +116,27 @@ async function inspectTree(rootPath, {
       return;
     }
 
-    const entries = await readdir(current, { withFileTypes: true });
+    const entries = readdirSync(current, { withFileTypes: true });
     // Preserve the listing order used by vault-specific diagnostics.
     if (captureDirectories?.has(relative)) directories.set(relative, entries.slice());
     for (const entry of entries.sort((left, right) => left.name.localeCompare(right.name))) {
       if (!relative && ignoreRootEntries.has(entry.name)) continue;
-      const childRelative = relative
-        ? path.posix.join(relative, entry.name)
-        : entry.name;
+      const childRelative = relative ? `${relative}/${entry.name}` : entry.name;
       if (entry.name === '.git') {
         errors.push(`Nested Git metadata is not allowed: ${childRelative}`);
         continue;
       }
-      await walk(path.join(current, entry.name), childRelative);
+      walk(current + path.sep + entry.name, childRelative);
     }
   }
 
-  await walk(rootPath);
-  for (const file of files) {
-    const json = path.extname(file.path) === '.json';
-    const content = json ? await readFile(file.path, 'utf8') : null;
-    const secret = json ? secretType(content) : await detectedSecret(file.path);
-    if (secret) errors.push(`Possible ${secret}: ${file.relative}`);
-    if (!json || untrustedJson(file.relative)) continue;
-    try {
-      JSON.parse(content);
-    } catch {
-      errors.push(`Invalid JSON: ${file.relative}`);
-    }
+  walk(rootPath);
+  for (const { path: filePath, relative, info } of files) {
+    const parsesJson = path.extname(filePath) === '.json' && !untrustedJson(relative);
+    const problems = await readUnlessUnchanged(parsesJson ? 'json' : 'file', filePath, [['', info]], () => (
+      contentProblems(filePath, info.size, parsesJson)
+    ));
+    errors.push(...problems.map((problem) => `${problem}: ${relative}`));
   }
   return { errors, files, directories };
 }
@@ -363,6 +373,7 @@ export async function checkPendingGitHistory(vaultPath) {
 }
 
 export async function checkVaultForPush(vaultPath) {
+  forgetContent();
   const vault = await checkVault(vaultPath);
   const history = await checkPendingGitHistory(vaultPath);
   return { ...vault, pendingCommits: history.commits };

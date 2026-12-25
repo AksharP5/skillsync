@@ -20,6 +20,7 @@ import {
   skillAssignmentTargets,
   writeDeviceState,
 } from './device-assignments.js';
+import { forgetContent } from './content-cache.js';
 import {
   assertSafePathSegment,
   exists,
@@ -33,7 +34,8 @@ import {
   writePrivateJson,
 } from './fs.js';
 import {
-  gitPrivatePath, readInventoryRevision, withMatrixPublication, withVaultReferences, writeMatrixAssignmentBatch,
+  gitPrivatePath, readInventoryRevision, withMatrixPublication, withVaultContentCache, withVaultReferences,
+  writeMatrixAssignmentBatch,
 } from './git.js';
 import {
   addSkillToVault,
@@ -1190,8 +1192,12 @@ export async function planLinks({
         sourceHash = sourceHashes.get(skillName);
       }
       const status = await projectionStatus(info, group.mode, source, destination, sourceHash);
-      if (status === 'drifted' && !discardLocalChanges) throw copyDriftError(destination);
       if (status === 'ok') continue;
+      if (info.ownedCopy && !discardLocalChanges) {
+        forgetContent();
+        const { drifted } = await copyState({ destination, marker: info.copyMarker, sourceHash });
+        if (drifted) throw copyDriftError(destination);
+      }
 
       const operation = {
         type: group.mode,
@@ -1290,7 +1296,11 @@ export async function markDeviceApplied({
   });
 }
 
-export async function managedProjections({ vaultPath, deviceId = defaultDeviceId() }) {
+export async function managedProjections(options) {
+  return withVaultContentCache(options.vaultPath, () => inspectManagedProjections(options));
+}
+
+async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId() }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const registry = await loadRegistry(vaultPath);
   const projections = [];
@@ -1603,6 +1613,7 @@ async function shouldRemoveProjection({
 }) {
   const info = await projectionInfo(destination, vaultPath);
   if (!info.ownedCopy) return info.ownedSymlink;
+  forgetContent();
   const { drifted } = await copyState({
     destination,
     marker: info.copyMarker,
