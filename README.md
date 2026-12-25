@@ -710,13 +710,17 @@ Verify it on macOS:
 
 ```bash
 launchctl print gui/$(id -u)/dev.skillsync.daemon
+tail ~/Library/Logs/skillsync.log
 ```
 
 Verify it on Linux:
 
 ```bash
 systemctl --user status skillsync.service --no-pager
+journalctl --user -u skillsync.service -n 20
 ```
+
+A macOS service installed by 0.16.2 or older keeps no log. Run `skillsync service install` again to add one.
 
 ## Upgrade
 

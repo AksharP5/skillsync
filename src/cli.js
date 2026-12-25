@@ -2225,20 +2225,23 @@ async function service() {
   const invocation = await daemonInvocation();
   if (platform() === 'darwin') {
     const plistDir = path.join(homedir(), 'Library', 'LaunchAgents');
+    const logPath = path.join(homedir(), 'Library', 'Logs', 'skillsync.log');
     await mkdir(plistDir, { recursive: true });
+    await mkdir(path.dirname(logPath), { recursive: true });
     const plistPath = path.join(plistDir, 'dev.skillsync.daemon.plist');
     const label = 'dev.skillsync.daemon';
     const plist = renderLaunchAgent({
       label,
       command: invocation.command,
       args: invocation.args,
+      logPath,
     });
     await writeFile(plistPath, plist);
     const domain = `gui/${process.getuid()}`;
     await run('launchctl', ['bootout', `${domain}/${label}`]).catch(() => {});
     await bootstrapLaunchAgent({ domain, plistPath });
     await run('launchctl', ['kickstart', '-k', `${domain}/${label}`]);
-    console.log(`Installed LaunchAgent: ${plistPath}`);
+    console.log(`Installed LaunchAgent: ${plistPath}\nLog: ${logPath}`);
     return;
   }
   const systemdDir = path.join(xdgConfigHome() ?? path.join(homedir(), '.config'), 'systemd', 'user');
