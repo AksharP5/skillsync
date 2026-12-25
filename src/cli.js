@@ -701,7 +701,7 @@ async function maybeAddDetectedTargets(repoPath, deviceId, yes) {
   const candidates = [
     { name: 'hermes', path: '~/.hermes/skills/personal', scanPath: '~/.hermes/skills' },
     { name: 'claude', path: '~/.claude/skills' },
-    { name: 'codex', path: '~/.codex/skills' },
+    { name: 'codex', path: importSourceForAgent('codex').root },
     { name: 'opencode', path: importSourceForAgent('opencode').root },
     { name: 'grok', path: '~/agent-data/workflows' },
     ...(antigravityPath ? [{ name: 'antigravity', path: antigravityPath }] : []),
