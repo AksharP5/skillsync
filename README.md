@@ -623,7 +623,9 @@ If preserving those files fails, repair the reported storage or permission error
 
 If the filesystem cannot prove a folder's identity after an interrupted backup, sync keeps the recovery state and reports the affected folder. Move that folder outside the vault to preserve its contents, then run sync again. This can occur on filesystems that do not provide stable creation times.
 
-Sync stops if Git leaves unresolved conflicts, including conflicts while restoring local edits after a pull. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check.
+If an uncommitted edit in the vault conflicts with a pull, sync puts the checkout back as it was, names the conflicting files and stops. The edit stays in place and agents never read conflict markers. To combine the two versions, commit the edit in the vault, run `git pull --rebase` there, resolve the conflict and sync again.
+
+Sync also stops if it finds conflicts that Git left unresolved. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check.
 
 When two devices change the vault at the same time, sync rebases this device's commits onto the remote. Conflicts only in `registry.json`, such as two devices adding skills at once, are merged automatically. That includes registry changes left uncommitted by an earlier failed sync. Any other rebase conflict stops sync with the branch restored and the conflicting files listed; resolve them with `git pull --rebase` in the vault, finish with `git rebase --continue`, then sync again.
 
@@ -701,6 +703,8 @@ The background service syncs when it starts and then checks every 120 seconds. I
 For a custom interval, run `skillsync daemon --interval <seconds>`. The value must be positive and no greater than 2147483.647 seconds, Node's maximum timer delay. Larger values are rejected instead of overflowing into a rapid sync loop.
 
 Registry hashes exclude untracked files ignored by Git, including filenames with Unicode characters, so local generated files do not cause repeated sync commits across devices. Tracked files still count even when an ignore rule matches them. Copy-mode overwrite protection continues to check every deployed file, including ignored files. The first sync after upgrading may correct an existing hash once; upgrade every device to prevent older versions from restoring it.
+
+A skill's `SKILL.md` must not be ignored. Sync stops before publishing a skill like that, because other devices would receive a folder without it.
 
 Verify it on macOS:
 

@@ -1,7 +1,7 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
@@ -10,7 +10,10 @@ import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { installSkill, loadDevice, uninstallSkill } from '../src/core/device.js';
-import { importGlobalInstructionsProfile } from '../src/core/instructions.js';
+import {
+  assignGlobalInstructionsProfile, globalInstructionsVaultPath, importGlobalInstructionsProfile,
+  listGlobalInstructionProfiles, removeGlobalInstructionsPath,
+} from '../src/core/instructions.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -115,4 +118,31 @@ test('a link placed inside a managed copy counts as a local edit', async (t) => 
   assert.match(blockedPaths[0], /Managed copy has local changes: .*alpha/);
   assert.equal(await readlink(skill('alpha')), mine);
   assert.equal(await readFile(skill('beta'), 'utf8'), '# new beta\n');
+});
+
+test('switching instructions stays pending, and keeps the old profile, until every path shows the new one', async (t) => {
+  const { root, vaultPath, options } = await setup(t);
+  const [source, kept, replaced] = ['source.md', 'kept/AGENTS.md', 'replaced/AGENTS.md'].map((name) => path.join(root, name));
+  await writeFile(source, '# Old\n');
+  await importGlobalInstructionsProfile({ ...options, profile: 'old', sourcePath: source, targetPaths: [kept, replaced] });
+  await syncVault(options);
+  await rm(replaced);
+  await writeFile(replaced, '# Mine\n');
+  const next = globalInstructionsVaultPath(vaultPath, 'new');
+  await mkdir(path.dirname(next), { recursive: true });
+  await writeFile(next, '# New\n');
+  await assignGlobalInstructionsProfile({ ...options, profile: 'new' });
+
+  await syncVault({ ...options, skipBlockedPaths: true });
+  assert.equal(await readFile(kept, 'utf8'), '# New\n');
+  const { instructions } = await loadDevice(vaultPath, options.deviceId);
+  assert.deepEqual([instructions.agents.profile, instructions.agents.applied_profile], ['new', 'old']);
+  assert.deepEqual((await listGlobalInstructionProfiles(vaultPath)).map(({ id }) => id).sort(), ['new', 'old']);
+
+  // A path that already switched can still be given up.
+  await removeGlobalInstructionsPath({ ...options, targetPath: kept });
+  assert.equal((await lstat(kept)).isFile(), true);
+  await rm(replaced);
+  await syncVault(options);
+  assert.equal((await loadDevice(vaultPath, options.deviceId)).instructions.agents.applied_profile, 'new');
 });
