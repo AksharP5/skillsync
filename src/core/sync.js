@@ -282,8 +282,9 @@ async function sync({
     recovery = null;
   }
   // The registry is generated from skill folders, so concurrent additions can be merged by rebuilding it.
+  const resolvable = (paths) => paths.every((file) => file === REGISTRY_FILE);
   async function resolveConflicts(paths) {
-    if (paths.some((file) => file !== REGISTRY_FILE)) return false;
+    if (!resolvable(paths)) return false;
     await mergeRegistryConflict(vaultPath);
     return true;
   }
@@ -338,7 +339,7 @@ async function sync({
     result.prunedInstructionProfiles = result.prunedInstructionProfiles.filter((profile) => !restored.includes(profile));
   }
   if (pull && await isGitRepo(vaultPath)) {
-    await pullRebase(vaultPath, { beforePull, resolveConflicts });
+    await pullRebase(vaultPath, { beforePull, resolvable, resolveConflicts });
     await afterPull();
     await restoreSweptItems();
   }
