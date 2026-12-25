@@ -2676,12 +2676,14 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
   console.log(`\nUpdated from vault: ${updatedNames.join(', ')}.${skipped.length ? ` Skipped local-only: ${skipped.join(', ')}.` : ''}\n`);
 }
 
-async function devicesScreen(config) {
-  await syncVault({
-    vaultPath: config.repoPath,
-    deviceId: config.deviceId,
-    pull: true,
-  });
+async function devicesScreen(config, { syncFirst = true } = {}) {
+  if (syncFirst) {
+    await syncVault({
+      vaultPath: config.repoPath,
+      deviceId: config.deviceId,
+      pull: true,
+    });
+  }
   const devices = await listDevices(config.repoPath);
   const back = Symbol('back');
   const choices = devices.map((device) => {
@@ -2714,7 +2716,7 @@ async function matrixScreen(config) {
     ],
   });
   if (action === 'edit-matrix') await matrixEditorScreen(config, { syncFirst: false });
-  if (action === 'edit') await devicesScreen(config);
+  if (action === 'edit') await devicesScreen(config, { syncFirst: false });
 }
 
 async function chooseTargetsForDevice(device, {
