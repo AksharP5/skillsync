@@ -372,6 +372,9 @@ async function inspectPackOutputs(directory, filenames) {
       missing.push(filename);
       continue;
     }
+    if (!info.isFile()) {
+      throw new Error(`Pack output is not a regular file: ${path.join(directory, filename)}. Move or remove it and retry.`);
+    }
     const identity = `${info.dev}:${info.ino}`;
     const previous = existing.get(identity);
     if (previous) {
