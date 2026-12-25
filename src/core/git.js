@@ -53,9 +53,9 @@ export function run(command, args, options = {}) {
     let stdout = '';
     let stderr = '';
     if (!options.inherit) {
-      child.stdout?.setEncoding('utf8');
+      if (!options.onStdout) child.stdout?.setEncoding('utf8');
       child.stderr?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk) => { stdout += chunk; });
+      child.stdout?.on('data', options.onStdout ?? ((chunk) => { stdout += chunk; }));
       child.stderr?.on('data', (chunk) => { stderr += chunk; });
     }
     child.on('error', (error) => {
@@ -311,11 +311,36 @@ async function conflictedPaths(repoPath) {
 }
 
 // A pull succeeds even when restoring the changes it stashed conflicts with what it pulled.
-// Git then keeps the stash. Leave it there, because it can hold staged edits that Git did not restore.
-async function resolveAutostashConflicts(repoPath, resolveConflicts) {
+// Git then keeps the stash. After resolving, leave it there, because it can hold staged edits that Git did
+// not restore. Otherwise put the checkout back, since agents read these files and would see conflict markers.
+async function resolveAutostashConflicts(repoPath, resolveConflicts, { head, stash: previousStash }) {
   const paths = await conflictedPaths(repoPath);
-  if (paths.length && await resolveConflicts?.(paths)) await git(['add', '--', ...paths], repoPath);
+  if (!paths.length) return;
+  if (await resolveConflicts?.(paths)) {
+    await git(['add', '--', ...paths], repoPath);
+    return;
+  }
+  const stash = await latestStash(repoPath);
+  // Only undo a pull whose own stash certainly holds everything that was here before it.
+  if (!stash || stash === previousStash || !head || await revision(repoPath, `${stash}^1`) !== head) return;
+  await git(['reset', '--hard', '--quiet', head], repoPath);
+  await git(['stash', 'apply', '--index', '--quiet', stash], repoPath);
+  const restored = await Promise.all([
+    git(['diff', '--quiet', stash, '--'], repoPath),
+    git(['diff', '--cached', '--quiet', `${stash}^2`, '--'], repoPath),
+  ]).then(() => true, () => false);
+  if (restored && await latestStash(repoPath) === stash) await git(['stash', 'drop', '--quiet', 'stash@{0}'], repoPath);
+  throw new Error(`Local edits in the vault conflict with changes from another device: ${paths.join(', ')}. `
+    + 'Your edits are back in place and nothing was synced. To combine them, commit your edits in '
+    + `${repoPath}, run git pull --rebase there and resolve the conflict. Then sync again.`);
 }
+
+async function revision(repoPath, name) {
+  const { stdout } = await git(['rev-parse', '--revs-only', name], repoPath);
+  return stdout.trim() || null;
+}
+
+const latestStash = (repoPath) => revision(repoPath, 'refs/stash');
 
 // Each successful continuation can expose conflicts in the next local commit.
 async function settleRebase(repoPath, resolveConflicts, failure) {
@@ -340,8 +365,9 @@ export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}
     await beginInventoryUpdate(repoPath);
     let failure;
     try {
-      const { stdout: previousHead } = await git(['rev-parse', '--revs-only', 'HEAD'], repoPath);
-      if (beforePull) await beforePull(previousHead.trim() || null);
+      const previousHead = await revision(repoPath, 'HEAD');
+      const previousStash = await latestStash(repoPath);
+      if (beforePull) await beforePull(previousHead);
       await networkGit(['pull', '--rebase', '--autostash'], repoPath).catch(async (error) => {
         if (!await rebaseInProgress(repoPath)) throw error;
         try {
@@ -355,9 +381,9 @@ export async function pullRebase(repoPath, { beforePull, resolveConflicts } = {}
           throw resolutionError;
         }
       });
-      await resolveAutostashConflicts(repoPath, resolveConflicts);
+      await resolveAutostashConflicts(repoPath, resolveConflicts, { head: previousHead, stash: previousStash });
       await assertNoGitConflicts(repoPath);
-      return previousHead.trim() || null;
+      return previousHead;
     } catch (error) {
       failure = error;
       throw error;
