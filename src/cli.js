@@ -1878,6 +1878,12 @@ async function install({ args: [skillName], flags }) {
   await requireKnownDevice(config.repoPath, deviceId);
   await installSkill({ vaultPath: config.repoPath, deviceId, skillName, targets });
   await publishLocalChanges(config);
+  if (!Object.hasOwn((await loadRegistry(config.repoPath)).skills, skillName)) {
+    // Publishing pulled in a deletion from another device.
+    await uninstallSkill({ vaultPath: config.repoPath, deviceId, skillName });
+    await publishLocalChanges(config);
+    throw new Error(`${skillName} was not installed. Another device deleted it from the vault.`);
+  }
   console.log(deviceId === config.deviceId
     ? `Installed ${skillName} on this device.`
     : `Assigned ${skillName} to ${deviceId}; it will apply on that device's next sync.`);
