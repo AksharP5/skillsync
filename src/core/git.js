@@ -16,6 +16,9 @@ export function withGitPathCache(operation) {
   return checkoutPaths.getStore() ? operation() : checkoutPaths.run(new Map(), operation);
 }
 
+// How long to wait for output after a command exits.
+const OUTPUT_GRACE_MS = 1_000;
+
 export function run(command, args, options = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, {
@@ -61,10 +64,7 @@ export function run(command, args, options = {}) {
     child.on('error', (error) => {
       fail(error);
     });
-    child.on('exit', () => {
-      if (timedOut) finishTimeout();
-    });
-    child.on('close', (code) => {
+    const finish = (code) => {
       clearTimers();
       if (settled) return;
       if (code !== 0) {
@@ -76,7 +76,18 @@ export function run(command, args, options = {}) {
       }
       settled = true;
       resolve({ stdout, stderr, code });
+    };
+    child.on('exit', (code) => {
+      if (timedOut) return finishTimeout();
+      // A process the command left running, such as from a Git hook, can hold the pipes open for as long
+      // as it lives. The command's own output is already in them, and setImmediate runs after it is read.
+      setTimeout(() => setImmediate(() => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        finish(code);
+      }), OUTPUT_GRACE_MS).unref();
     });
+    child.on('close', finish);
   });
 }
 
