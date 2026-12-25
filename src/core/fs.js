@@ -184,12 +184,13 @@ export async function hashDirectory(dirPath, { exclude = [], includeExecutableBi
 
 async function hashFiles(dirPath, files, { includeExecutableBits, legacy }) {
   const hash = createHash('sha256');
-  for (const { relativePath, info } of files) {
+  for (const { relativePath, link, info } of files) {
     const filePath = path.join(dirPath, relativePath);
     hash.update(relativePath);
     hash.update('\0');
     // A link to a directory or a missing path has no file content to hash; hash where it points instead.
-    if (!info?.isFile()) {
+    // SkillSync never writes links into a managed copy, so there every link is a local change.
+    if (!info?.isFile() || (includeExecutableBits && link)) {
       hash.update(`symlink\0${await readlink(filePath)}\0`);
       continue;
     }
