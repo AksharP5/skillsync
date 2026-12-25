@@ -5,8 +5,8 @@ import { readFile } from 'node:fs/promises';
 
 import { readJson, writePrivateJson } from './fs.js';
 
-// Coarser than the timestamps of any filesystem a vault or skill target is likely to use.
-const SETTLED_MS = 3_000;
+// Linux can take about 35 seconds to update the change time of a file written through a memory map.
+const SETTLED_MS = 60_000;
 
 const activeCache = new AsyncLocalStorage();
 
@@ -30,12 +30,30 @@ export async function withContentCache(cachePath, operation) {
     return await activeCache.run(cache, operation);
   } finally {
     if (cache.changed) {
-      const present = [...entries].filter(([key]) => (
-        lstatSync(key.slice(key.indexOf(':') + 1), { throwIfNoEntry: false })
-      ));
+      const present = [...entries].filter(([key]) => isPresent(key.slice(key.indexOf(':') + 1)));
       await writePrivateJson(cachePath, { version, entries: present }).catch(() => {});
     }
   }
+}
+
+function isPresent(source) {
+  try {
+    lstatSync(source);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Makes the rest of this operation read every file again. Call it before publishing, replacing or
+ * deleting anything, so a remembered result can only decide that there is nothing to do.
+ */
+export function forgetContent() {
+  const cache = activeCache.getStore();
+  if (!cache?.entries.size) return;
+  cache.entries.clear();
+  cache.changed = true;
 }
 
 /**
@@ -51,7 +69,7 @@ export async function readUnlessUnchanged(kind, source, stats, read) {
   const signature = signatureOf(stats);
   const cached = cache.entries.get(key);
   if (cached?.signature === signature) return cached.value;
-  // A file changed this recently could change again without a new timestamp.
+  // A file changed this recently could change again before its change time does.
   const settled = Date.now() - SETTLED_MS;
   const value = await read();
   if (stats.every(([, info]) => !info || Number(info.ctimeMs) < settled)) {

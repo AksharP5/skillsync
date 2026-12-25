@@ -10,6 +10,7 @@ import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
 import { git, gitPrivatePath, hashSyncedDirectory, ignoredSkillPaths, withVaultContentCache, withVaultReferences } from './git.js';
+import { forgetContent } from './content-cache.js';
 import {
   assertSafePathSegment,
   copyDir,
@@ -190,6 +191,7 @@ export async function addSkillToVault(options) {
 }
 
 async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
+  forgetContent();
   const comparison = await compareSkillToVault({ vaultPath, sourcePath, name });
   if (comparison.status === 'different' && !overwrite) {
     throw new Error(`Skill already exists in vault with different content: ${comparison.name}`);

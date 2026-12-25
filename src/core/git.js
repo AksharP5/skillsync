@@ -122,11 +122,13 @@ export async function isGitRepo(repoPath) {
   return exists(path.join(repoPath, '.git'));
 }
 
+const NEXT_PATH = '--skillsync-next-path';
+
 async function resolveCheckout(repoPath) {
-  // The option between the paths prints a line of its own, so a path can contain a newline.
-  const { stdout } = await git(['rev-parse', '--show-toplevel', '--is-inside-work-tree',
-    '--absolute-git-dir', '--is-inside-work-tree', '--git-path', 'skillsync'], repoPath);
-  const [root, gitDir, privateRoot] = stdout.replace(/\n$/, '').split('\ntrue\n');
+  // Git echoes options it does not know, which marks where each path ends even if one contains a newline.
+  const { stdout } = await git(['rev-parse', '--show-toplevel', NEXT_PATH, '--absolute-git-dir', NEXT_PATH,
+    '--git-path', 'skillsync'], repoPath);
+  const [root, gitDir, privateRoot] = stdout.replace(/\n$/, '').split(`\n${NEXT_PATH}\n`);
   // skillsync/ is not one of Git's shared paths, so linked worktrees each get their own.
   return { root, gitDir, privateRoot: path.resolve(repoPath, privateRoot) };
 }

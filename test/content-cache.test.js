@@ -1,12 +1,11 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFile, mkdir, readFile, rename, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 
 import { checkVault } from '../src/core/check.js';
-import { addTarget, installSkill } from '../src/core/device.js';
+import { addTarget, installSkill, removeTarget } from '../src/core/device.js';
 import { hashDirectory } from '../src/core/fs.js';
 import { git, withVaultContentCache } from '../src/core/git.js';
 import { refreshChangedRegistryEntries } from '../src/core/registry.js';
@@ -14,7 +13,10 @@ import { syncVault } from '../src/core/sync.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { tempDir } from '../test-support/temp-dir.js';
 
-const SETTLE_MS = 3_100;
+function settleFiles(t) {
+  const now = Date.now;
+  t.mock.method(Date, 'now', () => now() + 61_000);
+}
 
 async function createVault(t) {
   const root = await tempDir(t, 'skillsync-content-cache-');
@@ -44,7 +46,7 @@ async function countReads(t, files, operation) {
 
 test('sync reads a settled skill once, then notices edits that keep its size and modification time', async (t) => {
   const { vaultPath, options, notes, copy } = await createVault(t);
-  await delay(SETTLE_MS);
+  settleFiles(t);
   assert.ok(await countReads(t, [notes, copy], () => syncVault(options)) > 0);
   assert.equal(await countReads(t, [notes, copy], () => syncVault(options)), 0);
 
@@ -61,12 +63,47 @@ test('sync reads a settled skill once, then notices edits that keep its size and
 
 test('sync rejects a secret added to a skill whose earlier contents passed the check', async (t) => {
   const { options, notes } = await createVault(t);
-  await delay(SETTLE_MS);
+  settleFiles(t);
   await syncVault(options);
   await appendFile(notes, `ghp_${'a'.repeat(25)}\n`);
   // The second attempt must not remember the first one's failure as a pass.
   for (let attempt = 0; attempt < 2; attempt++) {
     await assert.rejects(syncVault(options), /Possible GitHub token: skills\/demo\/notes\.md/);
+  }
+});
+
+async function corruptCache(vaultPath, source, value) {
+  const cachePath = path.join(vaultPath, '.git', 'skillsync', 'content-cache.json');
+  const cache = JSON.parse(await readFile(cachePath, 'utf8'));
+  const entry = cache.entries.find(([key]) => key.endsWith(`:${source}`));
+  entry[1].value = value;
+  await writeFile(cachePath, JSON.stringify(cache));
+}
+
+test('a wrong remembered result cannot commit a secret', async (t) => {
+  const { vaultPath, options, notes } = await createVault(t);
+  settleFiles(t);
+  await appendFile(notes, `ghp_${'a'.repeat(25)}\n`);
+  await assert.rejects(syncVault(options), /Possible GitHub token/);
+  await corruptCache(vaultPath, notes, []);
+  await assert.rejects(syncVault({ ...options, pushChanges: true }), /Possible GitHub token: skills\/demo\/notes\.md/);
+  assert.equal((await git(['rev-list', '--all', '--count'], vaultPath)).stdout.trim(), '0');
+});
+
+test('a wrong remembered result cannot replace or remove an edited copy', async (t) => {
+  const { vaultPath, options, notes, copy } = await createVault(t);
+  settleFiles(t);
+  const original = await hashDirectory(path.dirname(notes), { includeExecutableBits: true });
+  await writeFile(copy, 'local change!\n');
+  await writeFile(notes, 'other version\n');
+  for (const change of [
+    () => syncVault(options),
+    () => removeTarget({ vaultPath, deviceId: 'local', name: 'copies' }),
+  ]) {
+    await assert.rejects(syncVault(options), /Managed copy has local changes/);
+    await corruptCache(vaultPath, path.dirname(copy), original.split(':')[1]);
+    await assert.rejects(change(), /Managed copy has local changes/);
+    assert.equal(await readFile(copy, 'utf8'), 'local change!\n');
   }
 });
 
@@ -76,7 +113,7 @@ test('remembered directory hashes change with file names, link targets and exclu
   const linked = path.join(vaultPath, 'linked.md');
   await writeFile(linked, 'linked\n');
   await symlink('../../linked.md', path.join(skill, 'link.md'));
-  await delay(SETTLE_MS);
+  settleFiles(t);
   const agrees = async (options) => {
     const remembered = await withVaultContentCache(vaultPath, () => hashDirectory(skill, options));
     assert.equal(remembered, await hashDirectory(skill, options));
@@ -90,10 +127,23 @@ test('remembered directory hashes change with file names, link targets and exclu
   assert.equal(new Set(hashes).size, hashes.length);
 });
 
+test('replacing a remembered folder with a file does not fail the operation', async (t) => {
+  const { vaultPath, notes } = await createVault(t);
+  const reference = path.join(path.dirname(notes), 'reference');
+  await mkdir(reference);
+  await writeFile(path.join(reference, 'guide.md'), 'guide\n');
+  settleFiles(t);
+  const check = () => withVaultContentCache(vaultPath, () => checkVault(vaultPath, { verifyRegistry: false }));
+  await check();
+  await rm(reference, { recursive: true });
+  await writeFile(reference, 'now a file\n');
+  await check();
+});
+
 test('an unreadable or older cache file is ignored and replaced', async (t) => {
   const { vaultPath, options } = await createVault(t);
   const cachePath = path.join(vaultPath, '.git', 'skillsync', 'content-cache.json');
-  await delay(SETTLE_MS);
+  settleFiles(t);
   const { version: current } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   for (const content of ['{', 'null', JSON.stringify({ version: current, entries: [1] }),
     '{"version":"0.0.0","entries":[["file:x",{}]]}']) {
