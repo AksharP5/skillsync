@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.17.1](https://github.com/AksharP5/skillsync/compare/v0.17.0...v0.17.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* run skillsync sync in under a second when Codex is slow ([#397](https://github.com/AksharP5/skillsync/issues/397)) ([3102b49](https://github.com/AksharP5/skillsync/commit/3102b496096651493078394c8de0b9a3ce011ba8))
+
 ## [0.17.0](https://github.com/AksharP5/skillsync/compare/v0.16.2...v0.17.0) (2026-12-25)
 
 
