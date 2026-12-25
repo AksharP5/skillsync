@@ -373,7 +373,7 @@ Manual `add` and agent imports recognize existing skills at configured targets t
 
 An unreadable source directory stops discovery before any skills are imported. Repair the reported permission or I/O error and retry. A missing agent skills directory still reports that no skills were found.
 
-OpenCode setup detection and imports use `$XDG_CONFIG_HOME/opencode/skills` when `XDG_CONFIG_HOME` is an absolute path. Otherwise, they use `~/.config/opencode/skills`. Rerunning setup preserves paths for targets you have already configured.
+Codex setup detection and imports use `$CODEX_HOME/skills` when `CODEX_HOME` is set. OpenCode setup detection and imports use `$XDG_CONFIG_HOME/opencode/skills` when `XDG_CONFIG_HOME` is an absolute path. Otherwise, it uses `~/.config/opencode/skills`. Rerunning setup preserves paths for targets you have already configured.
 
 When a same-named skill already exists in the vault, SkillSync keeps identical content as one skill and asks before resolving different content. Non-interactive commands skip different-content conflicts unless you choose a conflict policy explicitly. Renaming with `--conflict rename --as new-name` preserves the original source and honors `--target` and `--global` for the renamed skill.
 
@@ -611,7 +611,7 @@ skillsync sync
 
 Sync leaves `registry.json` untouched when its entries and metadata are unchanged.
 
-A Git checkout accepts one SkillSync sync at a time, through pull, local reconciliation, and push. A second sync reports that the first is running. Linked worktrees have their own locks, and optional agent plugin updates run after the sync lock is released.
+A Git checkout accepts one SkillSync sync at a time, through pull, local reconciliation, and push. A command that needs the vault while the background service or another terminal is syncing waits up to a minute for it, then reports that it is still running. Linked worktrees have their own locks, and optional agent plugin updates run after the sync lock is released.
 
 If another device pushes first, sync pulls its changes, validates and applies them locally, and updates the device report before retrying the push once. A second rejection stops sync with an error.
 
@@ -696,7 +696,7 @@ skillsync installed --device workstation
 
 On the current device, `skillsync installed` shows when sync will switch a managed skill between copy and symlink mode. If a managed copy contains local edits, it reports them before suggesting a mode change.
 
-The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. It uses a macOS LaunchAgent or a Linux systemd user service.
+The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. A warning that lasts, such as a broken link or a skipped folder, is logged when it first appears. It uses a macOS LaunchAgent or a Linux systemd user service.
 
 `skillsync status` shows when this device last synced, any paths that sync skipped, and how long and why later syncs have been failing. `skillsync doctor` and the interactive menu also warn when syncs are failing.
 

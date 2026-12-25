@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, lstat, mkdir, readFile, readdir, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, readdir, rmdir, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
@@ -308,10 +308,6 @@ test('generation preserves a timestamp from a faster device and repairs damaged 
   assert.deepEqual(await readFile(page), pageBytes);
   assert.deepEqual((await readManifest()).skills, ['example']);
   assert.match(await readFile(file('README.md'), 'utf8'), /^# skills\n/);
-
-  await unlink(page);
-  await mkdir(page);
-  await assert.rejects(generateGroups({ vaultPath }), { code: 'EISDIR' });
 });
 
 test('generation updates an unreadable output and still reports a failed write', {
@@ -337,6 +333,29 @@ test('generation updates an unreadable output and still reports a failed write',
   } finally {
     await chmod(index, 0o600);
   }
+});
+
+test('a folder where a pack page belongs stops generation before any file changes', async (t) => {
+  const vaultPath = await createVault(t, {});
+  const page = path.join(vaultPath, 'groups', 'second.md');
+  await mkdir(page);
+  await writeJson(path.join(vaultPath, 'groups.json'), {
+    packs: { first: { skills: ['example'] }, second: { skills: ['example'] } },
+  });
+  const outputs = async () => [
+    await readFile(path.join(vaultPath, 'README.md'), 'utf8'),
+    await readFile(path.join(vaultPath, 'GROUPS.md'), 'utf8'),
+    await readdir(path.join(vaultPath, 'packs')),
+    await readdir(path.join(vaultPath, 'groups')),
+  ];
+  const before = await outputs();
+
+  await assert.rejects(generateGroups({ vaultPath }), /Pack output is not a regular file: .*second\.md/);
+  assert.deepEqual(await outputs(), before);
+
+  await rmdir(page);
+  await generateGroups({ vaultPath });
+  assert.deepEqual((await readdir(path.join(vaultPath, 'groups'))).sort(), ['first.md', 'second.md']);
 });
 
 test('previewing empty packs leaves existing generated files untouched', async (t) => {
