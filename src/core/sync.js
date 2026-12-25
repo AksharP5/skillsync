@@ -112,14 +112,19 @@ async function remnantCandidates(vaultPath) {
   return candidates;
 }
 
+async function hasSkillFiles(vaultPath, revision, name) {
+  const { stdout } = await git([
+    '--literal-pathspecs', 'ls-tree', '--name-only', '-z', revision, '--', path.posix.join('skills', name),
+  ], vaultPath);
+  return Boolean(stdout);
+}
+
 async function remnantInfo(vaultPath, name) {
   const skillPath = path.join(vaultPath, 'skills', name);
   const info = await pathInfo(skillPath, { bigint: true });
   if (!info?.isDirectory() || await pathInfo(path.join(skillPath, 'SKILL.md'))) return null;
-  const { stdout: tracked } = await git([
-    '--literal-pathspecs', 'ls-files', '-z', '--', path.posix.join('skills', name),
-  ], vaultPath);
-  return tracked ? null : info;
+  // Files the remote still has are not remnants. Files this device committed before it saw the deletion are.
+  return await hasSkillFiles(vaultPath, '@{u}', name) ? null : info;
 }
 
 async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = false } = {}) {
@@ -155,7 +160,10 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
     ], vaultPath);
     if (!original) continue;
     const info = await remnantInfo(vaultPath, name);
-    if (sameDirectory(info, candidate, { resuming })) {
+    if (info && await hasSkillFiles(vaultPath, 'HEAD', name)) {
+      // Rebasing this device's commits recreated the folder, so its identity is new.
+      pending.set(name, directoryIdentity(name, info));
+    } else if (sameDirectory(info, candidate, { resuming })) {
       pending.set(name, { ...directoryIdentity(name, info), birthtime: candidate.birthtime ?? directoryBirthtime(info) });
     }
   }

@@ -611,6 +611,25 @@ test('removing only SKILL.md remotely does not move remaining tracked skill cont
   await assert.rejects(lstat(await gitPrivatePath(fixture.local, 'deleted-skills')), { code: 'ENOENT' });
 });
 
+for (const duringPush of [false, true]) {
+  test(`a file committed to a skill that another device deleted is backed up ${duringPush ? 'during push retry' : 'on pull'}`, async (t) => {
+    const fixture = await deletionFixture(t, { ignore: 'none' });
+    const notes = path.join(fixture.skill, 'notes.md');
+    if (duringPush) await raceDeletion(fixture);
+    else await deleteRemotely(fixture);
+    await writeFile(notes, 'written here\n');
+    if (!duringPush) await commitAllIfChanged(fixture.local, 'add notes');
+
+    assert.equal((await syncVault(fixture.options)).pushed, true);
+
+    await assert.rejects(lstat(fixture.skill), { code: 'ENOENT' });
+    await assert.rejects(lstat(path.join(fixture.target, 'demo')), { code: 'ENOENT' });
+    assert.deepEqual(await preservedSkills(fixture.local), [['demo', { 'notes.md': Buffer.from('written here\n') }]]);
+    const { stdout: published } = await git(['ls-tree', '-r', '--name-only', 'main', '--', 'skills/demo'], fixture.remote);
+    assert.equal(published, '');
+  });
+}
+
 test('remote deletion during push retry preserves edited copy projections', async (t) => {
   const fixture = await deletionFixture(t, { mode: 'copy' });
   await raceDeletion(fixture, `printf '# Local edit\\n' > "$fixture_root/target/demo/SKILL.md"`);
