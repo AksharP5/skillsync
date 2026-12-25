@@ -706,6 +706,8 @@ For a custom interval, run `skillsync daemon --interval <seconds>`. The value mu
 
 Registry hashes exclude untracked files ignored by Git, including filenames with Unicode characters, so local generated files do not cause repeated sync commits across devices. Tracked files still count even when an ignore rule matches them. Copy-mode overwrite protection continues to check every deployed file, including ignored files. The first sync after upgrading may correct an existing hash once; upgrade every device to prevent older versions from restoring it.
 
+When you add a skill from a Git source or a folder in a Git checkout, files its author committed despite an ignore rule are tracked in the vault too, so every device gets them. If a skill you added with an earlier release is missing such a file on other devices, add it again.
+
 A skill's `SKILL.md` must not be ignored. Sync stops before publishing a skill like that, because other devices would receive a folder without it.
 
 Verify it on macOS:
