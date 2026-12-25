@@ -122,15 +122,6 @@ test('refuses a vault path that Git resolves to another worktree before changing
   assert.equal(await readFile(draft, 'utf8'), 'uncommitted notes\n');
 });
 
-test('connect accepts its own checkout when Git rewrites the vault URL to a mirror', async (t) => {
-  const { vaultPath, configPath, cli, remote } = await fixture(t);
-  await writeFile(configPath, '{}');
-  await cli(['connect', 'test/skills', '--path', vaultPath], {
-    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://github.com/test/skills',
-  });
-  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, vaultPath);
-});
-
 test('connect accepts linked worktrees and independent checkouts inside another repository', async (t) => {
   const { root, vaultPath, configPath, cli, git } = await fixture(t);
   const linked = path.join(root, 'linked worktree');
@@ -251,3 +242,12 @@ for (const command of ['setup', 'connect']) {
     });
   }
 }
+
+test('connect accepts its own checkout when Git rewrites the vault URL to a mirror', async (t) => {
+  const { vaultPath, configPath, cli, remote } = await fixture(t);
+  await writeFile(configPath, '{}');
+  await cli(['connect', 'test/skills', '--path', vaultPath], {
+    GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://github.com/test/skills',
+  });
+  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, vaultPath);
+});
