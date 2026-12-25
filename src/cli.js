@@ -2252,6 +2252,25 @@ async function service() {
   console.log(`Installed systemd user service: ${unitPath}`);
 }
 
+const STUCK_SYNC_MINUTES = 60;
+
+/**
+ * Kills this process when a sync never ends, so the service manager starts a fresh one. macOS can stop
+ * waking Node's file workers after millions of operations, and nothing in the process recovers from that:
+ * https://github.com/libuv/libuv/pull/5351
+ */
+function killWhenStuck() {
+  let minutes = 0;
+  // Counting ticks leaves out the time a laptop spends asleep.
+  return setInterval(() => {
+    minutes += 1;
+    if (minutes < STUCK_SYNC_MINUTES) return;
+    console.error(`[${new Date().toISOString()}] sync did not finish in ${STUCK_SYNC_MINUTES} minutes; stopping so the service can start again`);
+    // process.exit() waits for the stuck workers.
+    process.kill(process.pid, 'SIGKILL');
+  }, 60_000);
+}
+
 async function daemon({ flags }) {
   const intervalSeconds = Number(flags['--interval'] ?? '120');
   if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
@@ -2264,6 +2283,7 @@ async function daemon({ flags }) {
   const initialConfig = await configured();
   console.log(`SkillSync daemon started for ${initialConfig.repoPath}; interval ${interval / 1000}s`);
   while (true) {
+    const watchdog = killWhenStuck();
     try {
       const result = await withGitPathCache(async () => {
         const config = await configured();
@@ -2291,6 +2311,7 @@ async function daemon({ flags }) {
     } catch (error) {
       console.error(`[${new Date().toISOString()}] sync failed: ${error.message}`);
     }
+    clearInterval(watchdog);
     await new Promise((resolve) => setTimeout(resolve, interval));
   }
 }
