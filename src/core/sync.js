@@ -38,6 +38,7 @@ import {
 import { withDirectoryLease } from './lease.js';
 import { syncPlugins, updatePlugins } from './plugins.js';
 import { REGISTRY_FILE, ensureVault, mergeRegistryConflict, refreshChangedRegistryEntries } from './registry.js';
+import { recordSyncHealth } from './sync-health.js';
 
 function parseRemnantRecovery(value) {
   const object = (entry) => entry !== null && typeof entry === 'object' && !Array.isArray(entry);
@@ -201,7 +202,18 @@ function mergePluginResults(previous, next) {
 export function syncVault({ updatePlugins: runPluginUpdates = false, ...options } = {}) {
   return withGitPathCache(async () => {
     if (await isGitRepo(options.vaultPath)) await assertGitWorktreeRoot(options.vaultPath);
-    const syncOnce = () => withVaultContentCache(options.vaultPath, () => sync(options));
+    // Partial syncs, such as a refresh inside another command, say nothing about the device's health.
+    const complete = options.deviceId && options.pull !== false && options.pushChanges !== false;
+    const syncOnce = async () => {
+      try {
+        const result = await withVaultContentCache(options.vaultPath, () => sync(options));
+        if (complete) await recordSyncHealth(options.vaultPath, result);
+        return result;
+      } catch (error) {
+        if (complete && error.code !== 'SKILLSYNC_LEASE_BUSY') await recordSyncHealth(options.vaultPath, { error });
+        throw error;
+      }
+    };
     const syncRoot = await gitPrivatePath(options.vaultPath, 'sync');
     const result = syncRoot
       ? await withDirectoryLease(syncRoot, { label: 'sync' }, syncOnce)
