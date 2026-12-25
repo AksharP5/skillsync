@@ -115,6 +115,7 @@ import {
   savePluginProfile,
   setPluginProfileAutoAdopt,
 } from './core/plugins.js';
+import { waitForLeases } from './core/lease.js';
 import { cloneSkillSource, discoverSkillFolders, importSourceForAgent, isRemoteSkillSource, selectDiscoveredSkills, supportedImportSources } from './core/source.js';
 import { bootstrapLaunchAgent, daemonInvocation, renderLaunchAgent, renderSystemdUserService } from './core/service.js';
 import { syncVault } from './core/sync.js';
@@ -356,6 +357,11 @@ const commands = {
   '--help': { run: help },
   '-h': { run: help },
 };
+
+// The daemon holds these for a few seconds in every cycle. It retries on its own, so only commands wait.
+if (args[0] !== 'daemon') {
+  waitForLeases({ waitMs: 60_000, onWait: (label) => console.error(`Waiting for another SkillSync ${label} to finish...`) });
+}
 
 runCommand(args).catch((error) => {
   console.error(`\nskillsync: ${error.message}`);
