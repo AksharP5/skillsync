@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.17.0](https://github.com/AksharP5/skillsync/compare/v0.16.2...v0.17.0) (2026-12-25)
+
+
+### Features
+
+* print the installed release with skillsync --version ([#392](https://github.com/AksharP5/skillsync/issues/392)) ([9189212](https://github.com/AksharP5/skillsync/commit/91892122f18ae923b4fcba62c8fd6661dda412b0))
+* show when syncs are failing ([#370](https://github.com/AksharP5/skillsync/issues/370)) ([de48802](https://github.com/AksharP5/skillsync/commit/de4880216d9c209f5edf4ae592b7f3e748e8551e))
+
+
+### Bug Fixes
+
+* accept a branch name with # from a custom Git host ([#384](https://github.com/AksharP5/skillsync/issues/384)) ([0bc2989](https://github.com/AksharP5/skillsync/commit/0bc298990ffd9c676df37cf75dee4f0f26ce5e4b))
+* accept a vault checkout whose URL Git rewrites ([#387](https://github.com/AksharP5/skillsync/issues/387)) ([92ce693](https://github.com/AksharP5/skillsync/commit/92ce69356e09fcaa379d5897ec2595890211a179))
+* adopt a skill created while sync is running ([#379](https://github.com/AksharP5/skillsync/issues/379)) ([d4545e2](https://github.com/AksharP5/skillsync/commit/d4545e287715c84e68d6158053a279dbf2e41b6b))
+* change targets in the vault the menu shows ([#388](https://github.com/AksharP5/skillsync/issues/388)) ([99d6848](https://github.com/AksharP5/skillsync/commit/99d6848469b3784c33383b571808947c50260ac3))
+* check every pack page before changing the catalog ([#381](https://github.com/AksharP5/skillsync/issues/381)) ([0e01f88](https://github.com/AksharP5/skillsync/commit/0e01f88a83fde5bcc497d28757d7680b6ac7b026))
+* find Codex skills when CODEX_HOME is set ([#385](https://github.com/AksharP5/skillsync/issues/385)) ([a8e0428](https://github.com/AksharP5/skillsync/commit/a8e0428e2d8ae491377480bbf90f33a46772142f))
+* keep a link you put inside a copied skill ([#377](https://github.com/AksharP5/skillsync/issues/377)) ([e9df3a7](https://github.com/AksharP5/skillsync/commit/e9df3a7347e8e0a3c564bdb2814e43a995334a3d))
+* keep other commands working when an unrelated folder is occupied ([#396](https://github.com/AksharP5/skillsync/issues/396)) ([16b6754](https://github.com/AksharP5/skillsync/commit/16b67547983d49c232b93658259016ca914cad89))
+* keep syncing when a Git hook leaves a process running ([#394](https://github.com/AksharP5/skillsync/issues/394)) ([998cbee](https://github.com/AksharP5/skillsync/commit/998cbeec792d0ce778af3d82a15200e54dcccc78))
+* keep the menu open after a wrong folder, Esc or an empty vault ([#382](https://github.com/AksharP5/skillsync/issues/382)) ([e9f6995](https://github.com/AksharP5/skillsync/commit/e9f6995d1ec88d20a8e1c4a008a90d8bd3468412))
+* log lasting warnings once instead of every two minutes ([#390](https://github.com/AksharP5/skillsync/issues/390)) ([ae9ddaf](https://github.com/AksharP5/skillsync/commit/ae9ddafaecd3035335ced8a8f4f2f01b94ed481a))
+* put local edits back when they conflict with a pull ([#373](https://github.com/AksharP5/skillsync/issues/373)) ([bf42e0b](https://github.com/AksharP5/skillsync/commit/bf42e0bb0a2a0a1d1b0e4b96c2ec7c2de1afa9e3))
+* refuse to publish a skill whose SKILL.md Git ignores ([#376](https://github.com/AksharP5/skillsync/issues/376)) ([92f20cf](https://github.com/AksharP5/skillsync/commit/92f20cf7e000b618b4854089a9cdd1f590fdfb90))
+* remove what a killed sync left in a skill folder ([#378](https://github.com/AksharP5/skillsync/issues/378)) ([9588783](https://github.com/AksharP5/skillsync/commit/9588783304746591cb9c957fd6526d93dd230b4c))
+* restart the background service when a sync never ends ([#395](https://github.com/AksharP5/skillsync/issues/395)) ([aaaad1d](https://github.com/AksharP5/skillsync/commit/aaaad1d2e21d21c19a217cf89b32d711ed58f4b8))
+* say remove once in the sync dry run ([#393](https://github.com/AksharP5/skillsync/issues/393)) ([d1f1720](https://github.com/AksharP5/skillsync/commit/d1f17207020dec6001fb31769b7b0426fff79dd6))
+* say so when an installed skill was deleted on another device ([#380](https://github.com/AksharP5/skillsync/issues/380)) ([8948392](https://github.com/AksharP5/skillsync/commit/894839277b0167458c2d3218aa2fd42975255e5d))
+* **service:** keep a log of the background service on macOS ([#391](https://github.com/AksharP5/skillsync/issues/391)) ([b1ca6c6](https://github.com/AksharP5/skillsync/commit/b1ca6c6bcf9034feb5b5dba6bb53b88ccb7d4224))
+* show an instruction switch as pending while one path is blocked ([#375](https://github.com/AksharP5/skillsync/issues/375)) ([d104366](https://github.com/AksharP5/skillsync/commit/d104366f52ecdf8dcc3eda0751a8f87e16421a75))
+* stop a dead network connection from blocking sync ([#369](https://github.com/AksharP5/skillsync/issues/369)) ([7714237](https://github.com/AksharP5/skillsync/commit/7714237cc9e3109c9f436bfe35f1c12a8131a22e))
+* tell devices with similar names apart in the matrix ([#386](https://github.com/AksharP5/skillsync/issues/386)) ([99f6664](https://github.com/AksharP5/skillsync/commit/99f6664599cf3de10bc4a3a852670cf860e61db7))
+* wait for a running sync instead of failing the command ([#389](https://github.com/AksharP5/skillsync/issues/389)) ([1949988](https://github.com/AksharP5/skillsync/commit/1949988f630cd292727b730200312e003375483a))
+
+
+### Performance Improvements
+
+* stop large files from using gigabytes of memory in the pre-push check ([#374](https://github.com/AksharP5/skillsync/issues/374)) ([807366a](https://github.com/AksharP5/skillsync/commit/807366a2071f1c5431694e7cb8e0a46a2392a716))
+* stop listing agent plugins on every sync ([#372](https://github.com/AksharP5/skillsync/issues/372)) ([c9783f8](https://github.com/AksharP5/skillsync/commit/c9783f82b369fb150e0a6b2e0a4df0bb4a77b8fe))
+* stop syncing twice when you edit a device from the matrix ([#383](https://github.com/AksharP5/skillsync/issues/383)) ([1f0dfef](https://github.com/AksharP5/skillsync/commit/1f0dfefa3617b16431d148da9c15be9c9cc0a194))
+
 ## [0.16.2](https://github.com/AksharP5/skillsync/compare/v0.16.1...v0.16.2) (2026-12-25)
 
 
