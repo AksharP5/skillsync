@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.16.1](https://github.com/AksharP5/skillsync/compare/v0.16.0...v0.16.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* recover when a failed sync and another device both add skills ([#360](https://github.com/AksharP5/skillsync/issues/360)) ([57c4512](https://github.com/AksharP5/skillsync/commit/57c4512a7fc545a9e37e68d762b6a345989e3d5f))
+* remove a committed node_modules link that replaces installed dependencies ([#363](https://github.com/AksharP5/skillsync/issues/363)) ([c98da31](https://github.com/AksharP5/skillsync/commit/c98da317364604ee2990a55492478758f406d9c3))
+* stop a hanging agent CLI from stalling every sync for 30 seconds ([#359](https://github.com/AksharP5/skillsync/issues/359)) ([ffaecaf](https://github.com/AksharP5/skillsync/commit/ffaecaf0e6bd264ad2cbde49908e7c988f0bc883))
+
+
+### Performance Improvements
+
+* halve the Git processes an idle sync starts ([#364](https://github.com/AksharP5/skillsync/issues/364)) ([d9ebdcd](https://github.com/AksharP5/skillsync/commit/d9ebdcd25335d18f896afdae60cee555eedf1ddc))
+* make idle syncs 6x faster by not rereading unchanged files ([#361](https://github.com/AksharP5/skillsync/issues/361)) ([44ae4e4](https://github.com/AksharP5/skillsync/commit/44ae4e4194fa232bd2c6bcc6d2caa183c55df049))
+
 ## [0.16.0](https://github.com/AksharP5/skillsync/compare/v0.15.5...v0.16.0) (2026-12-11)
 
 
