@@ -36,8 +36,9 @@ import {
   restoreReferencedSweptInstructionProfiles,
 } from './instructions.js';
 import { withDirectoryLease } from './lease.js';
-import { syncPlugins, updatePlugins } from './plugins.js';
+import { inspectSlowPlugins, syncPlugins, updatePlugins } from './plugins.js';
 import { REGISTRY_FILE, ensureVault, mergeRegistryConflict, refreshChangedRegistryEntries } from './registry.js';
+import { recordSyncHealth } from './sync-health.js';
 
 function parseRemnantRecovery(value) {
   const object = (entry) => entry !== null && typeof entry === 'object' && !Array.isArray(entry);
@@ -189,11 +190,12 @@ function mergePluginResults(previous, next) {
     ...next,
     errors: [...new Set([...previous.errors || [], ...next.errors || []])],
     errorsChanged: Boolean(previous.errorsChanged || next.errorsChanged),
+    timedOut: Boolean(previous.timedOut || next.timedOut),
   };
 }
 
 /**
- * `retryFailedPlugins` retries plugin installs that failed before, for a sync a person asked for.
+ * `retryFailedPlugins` lists plugins afresh and retries installs that failed before, for a sync a person asked for.
  * `skipBlockedPaths` syncs around occupied paths and edited copies and returns the reasons in `blockedPaths`.
  * `updatePlugins` runs the daily plugin update after the apply lock is released.
  * `pluginCommands` replaces `commandAvailable` and `runCommand` for the agent CLIs in tests.
@@ -201,7 +203,18 @@ function mergePluginResults(previous, next) {
 export function syncVault({ updatePlugins: runPluginUpdates = false, ...options } = {}) {
   return withGitPathCache(async () => {
     if (await isGitRepo(options.vaultPath)) await assertGitWorktreeRoot(options.vaultPath);
-    const syncOnce = () => withVaultContentCache(options.vaultPath, () => sync(options));
+    // Partial syncs, such as a refresh inside another command, say nothing about the device's health.
+    const complete = options.deviceId && options.pull !== false && options.pushChanges !== false;
+    const syncOnce = async () => {
+      try {
+        const result = await withVaultContentCache(options.vaultPath, () => sync(options));
+        if (complete) await recordSyncHealth(options.vaultPath, result);
+        return result;
+      } catch (error) {
+        if (complete && error.code !== 'SKILLSYNC_LEASE_BUSY') await recordSyncHealth(options.vaultPath, { error });
+        throw error;
+      }
+    };
     const syncRoot = await gitPrivatePath(options.vaultPath, 'sync');
     const result = syncRoot
       ? await withDirectoryLease(syncRoot, { label: 'sync' }, syncOnce)
@@ -209,6 +222,10 @@ export function syncVault({ updatePlugins: runPluginUpdates = false, ...options 
     // Agent updates can take minutes. The Git and projection work is already complete.
     if (runPluginUpdates && options.deviceId) {
       for (const [key, agent] of PLUGIN_RESULTS) {
+        if (result[key]?.timedOut && !options.retryFailedPlugins) {
+          // The sync itself is done, and the next one reports a listing that still fails.
+          await inspectSlowPlugins({ vaultPath: options.vaultPath, agent, ...options.pluginCommands }).catch(() => {});
+        }
         const update = await updatePlugins({
           vaultPath: options.vaultPath, agent, targets: result[key]?.updateTargets,
           runCommand: options.pluginCommands?.runCommand,
@@ -357,7 +374,7 @@ async function sync({
         pluginsReconciled = true;
         for (const [key, agent] of PLUGIN_RESULTS) {
           result[key] = mergePluginResults(result[key], await syncPlugins({
-            vaultPath, deviceId, agent, retryFailed, ...pluginCommands,
+            vaultPath, deviceId, agent, retryFailed, reuseInventory: true, ...pluginCommands,
           }));
         }
         const inventoryRevision = await readInventoryRevision(vaultPath);

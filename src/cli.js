@@ -118,6 +118,7 @@ import {
 import { cloneSkillSource, discoverSkillFolders, importSourceForAgent, isRemoteSkillSource, selectDiscoveredSkills, supportedImportSources } from './core/source.js';
 import { bootstrapLaunchAgent, daemonInvocation, renderLaunchAgent, renderSystemdUserService } from './core/service.js';
 import { syncVault } from './core/sync.js';
+import { readSyncHealth } from './core/sync-health.js';
 
 const args = process.argv.slice(2);
 
@@ -764,6 +765,25 @@ async function status() {
   console.log(`Installed here: ${detectedCount} local detected, ${assignedSkillNames(device).size} SkillSync-managed`);
   console.log(`Targets: ${Object.keys(device.targets).join(', ') || 'none'}`);
   if (device.sharing) printSharing(device.sharing);
+  printSyncHealth(await readSyncHealth(config.repoPath));
+}
+
+function elapsed(since) {
+  const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(since)) / 60_000));
+  const [count, unit] = minutes < 60 ? [minutes, 'minute']
+    : minutes < 48 * 60 ? [Math.floor(minutes / 60), 'hour']
+      : [Math.floor(minutes / (24 * 60)), 'day'];
+  return `${count} ${unit}${count === 1 ? '' : 's'}`;
+}
+
+function syncFailure(health) {
+  return `failing for ${elapsed(health.failing_since)}: ${health.error}`;
+}
+
+function printSyncHealth(health) {
+  console.log(`Last sync: ${health?.synced_at ? `${elapsed(health.synced_at)} ago` : 'none recorded on this device'}`);
+  if (health?.failing_since) console.warn(`Sync is ${syncFailure(health)}`);
+  for (const reason of health?.blocked_paths || []) console.warn(`Skipped by the last sync: ${reason}`);
 }
 
 function countDetectedSkills(device) {
@@ -2189,6 +2209,11 @@ async function doctor() {
     console.log(`${repoOk ? '✓' : '✗'} vault git repo`);
     const result = await checkVault(config.repoPath);
     console.log(`✓ vault checked: ${result.skills} skills, ${result.files} files`);
+    const health = await readSyncHealth(config.repoPath);
+    if (health?.failing_since) {
+      console.log(`✗ sync ${syncFailure(health)}`);
+      healthy = false;
+    }
   } catch (error) {
     console.log(`✗ config/vault: ${error.message}`);
     healthy = false;
@@ -2294,6 +2319,8 @@ async function runUi() {
 
   while (true) {
     await refreshChangedRegistryEntries(config.repoPath);
+    const health = await readSyncHealth(config.repoPath);
+    if (health?.failing_since) console.warn(`\nSync is ${syncFailure(health)}`);
     const menuChoices = [
       { name: 'Browse/install skills', value: 'skills', description: 'Select multiple vault skills to install or remove here.' },
       { name: 'Installed on this device', value: 'installed', description: 'View, sync, or uninstall local skills on this device.' },
