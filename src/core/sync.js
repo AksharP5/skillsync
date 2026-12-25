@@ -246,6 +246,7 @@ async function sync({
   discardLocalChanges = false,
   replaceUnmanagedPaths = [],
   skipBlockedPaths = false,
+  requiredSkills = [],
   retryFailedPlugins = false,
   pluginCommands = {},
 } = {}) {
@@ -356,6 +357,7 @@ async function sync({
       deviceId,
       discardLocalChanges,
       skipBlockedPaths,
+      requiredSkills,
       replaceUnmanagedPaths: [
         ...new Set([
           ...replaceUnmanagedPaths,

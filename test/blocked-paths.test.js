@@ -65,6 +65,62 @@ test('one occupied path does not keep other skills from syncing', async (t) => {
   assert.equal(complete.applied_generation, complete.desired_generation);
 });
 
+test('a command only fails for blocked paths of the skills it changes', async (t) => {
+  const { root, vaultPath, options, skill } = await setup(t);
+  await rm(path.dirname(skill('alpha')));
+  await mkdir(path.dirname(skill('alpha')));
+  await writeFile(skill('alpha'), '# Installed by another tool\n');
+  for (const name of ['gamma', 'delta']) await makeSkill(path.join(vaultPath, 'skills'), name, `# ${name}\n`);
+  await rebuildRegistry(vaultPath);
+  await mkdir(path.dirname(skill('delta')));
+  await writeFile(skill('delta'), '# Another folder\n');
+  await writeCliConfig(root, vaultPath, options.deviceId);
+
+  await assert.rejects(runCli(root, ['install', 'gamma', '--target', 'codex']), (error) => {
+    assert.equal(error.code, 1);
+    assert.match(error.stdout, /Installed gamma/);
+    assert.match(error.stderr, /^Skipped: .*alpha\. Move or remove it and retry\.\n$/);
+    return true;
+  });
+  assert.equal(await readFile(skill('gamma'), 'utf8'), '# gamma\n');
+
+  await assert.rejects(runCli(root, ['install', 'delta', '--target', 'codex']), (error) => {
+    assert.doesNotMatch(error.stdout, /Installed delta/);
+    assert.match(error.stderr, /Refusing to overwrite unmanaged target path: .*delta/);
+    return true;
+  });
+  assert.equal(await readFile(skill('delta'), 'utf8'), '# Another folder\n');
+  assert.equal(await readFile(skill('alpha'), 'utf8'), '# Installed by another tool\n');
+});
+
+test('instruction commands work around blocked paths and report a replaced file', async (t) => {
+  const { root, vaultPath, options, skill } = await setup(t);
+  await rm(path.dirname(skill('alpha')));
+  await mkdir(path.dirname(skill('alpha')));
+  await writeFile(skill('alpha'), '# Installed by another tool\n');
+  const [source, instructions] = ['source.md', 'project/AGENTS.md'].map((name) => path.join(root, name));
+  await writeFile(source, '# Shared\n');
+  await writeCliConfig(root, vaultPath, options.deviceId);
+
+  await assert.rejects(
+    runCli(root, ['instructions', 'import', '--name', 'shared', '--from', source, '--to', instructions]),
+    (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr, /^Skipped: .*alpha\. Move or remove it and retry\.\n$/);
+      return true;
+    },
+  );
+  assert.equal(await readFile(instructions, 'utf8'), '# Shared\n');
+
+  await rm(instructions);
+  await writeFile(instructions, '# Mine\n');
+  await assert.rejects(runCli(root, ['instructions', 'status']), (error) => {
+    assert.match(error.stdout, /shared \(needs repair\)/);
+    return true;
+  });
+  assert.equal(await readFile(instructions, 'utf8'), '# Mine\n');
+});
+
 test('edited copies survive a sync that updates, removes and adds other copies', async (t) => {
   const { vaultPath, options, skill } = await setup(t, {
     mode: 'copy', skills: { alpha: '# alpha\n', beta: '# beta\n', gamma: '# gamma\n' },
