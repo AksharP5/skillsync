@@ -42,6 +42,7 @@ test('one occupied path does not keep other skills from syncing', async (t) => {
   await writeCliConfig(root, vaultPath, options.deviceId);
   await assert.rejects(runCli(root, ['sync', '--dry-run']), (error) => {
     assert.match(error.stdout, /create symlink: .*gamma/);
+    assert.match(error.stdout, /^remove: .*beta$/m);
     assert.match(error.stderr, /Skipped: Refusing to overwrite unmanaged target path: .*alpha/);
     return true;
   });
