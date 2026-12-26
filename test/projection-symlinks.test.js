@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, readlink, rename, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, readlink, rename, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { tempDir } from '../test-support/temp-dir.js';
-import { addTarget, applyLinks, installSkill, rollbackLinks } from '../src/core/device.js';
+import { addTarget, applyLinks, installSkill, managedProjections, removeTarget, rollbackLinks } from '../src/core/device.js';
+import { pathInfo } from '../src/core/fs.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 
@@ -59,4 +61,68 @@ test('local folder backups and rollback preserve nested symlink targets', async 
   assert.equal(await readFile(path.join(recovered, 'notes.txt'), 'utf8'), 'Original notes\n');
   assert.equal(await readFile(path.join(recovered, 'resources', 'notes.txt'), 'utf8'), 'Original notes\n');
   assert.equal(await readFile(outside, 'utf8'), 'Outside\n');
+});
+
+test('sync and target removal leave your own shortcuts into the vault alone', async (t) => {
+  const root = await tempDir(t, 'skillsync-shortcut-');
+  const vaultPath = path.join(root, 'vault');
+  const targetPath = path.join(root, 'target');
+  const options = { vaultPath, deviceId: 'local' };
+  const skill = path.join(vaultPath, 'skills', 'example');
+  await mkdir(skill, { recursive: true });
+  await writeFile(path.join(skill, 'SKILL.md'), '# Vault\n');
+  await rebuildRegistry(vaultPath);
+  await addTarget({ ...options, name: 'codex', targetPath, autoImport: false });
+  await installSkill({ ...options, skillName: 'example', targets: ['codex'] });
+  await applyLinks(options);
+  const shortcuts = {
+    'my-shortcut': skill,
+    'SKILL.md': path.join(skill, 'SKILL.md'),
+    assets: path.join(skill, 'assets'),
+    notes: path.join(vaultPath, 'skills', 'notes'),
+    stale: path.join(vaultPath, 'skills', 'deleted'),
+  };
+  await mkdir(shortcuts.assets);
+  await writeFile(shortcuts.notes, 'Notes');
+  for (const [name, source] of Object.entries(shortcuts)) await symlink(source, path.join(targetPath, name));
+
+  await applyLinks(options);
+  assert.deepEqual((await readdir(targetPath)).sort(), ['example', ...Object.keys(shortcuts)].sort());
+
+  await removeTarget({ ...options, name: 'codex' });
+  assert.deepEqual((await readdir(targetPath)).sort(), Object.keys(shortcuts).sort());
+  for (const [name, source] of Object.entries(shortcuts)) assert.equal(await readlink(path.join(targetPath, name)), source);
+});
+
+test('a shortcut to another skill blocks installation at its name', async (t) => {
+  const root = await tempDir(t, 'skillsync-assigned-shortcut-');
+  const { vaultPath, targetPath, options } = await seedAssignedTarget(root, {
+    skills: { alpha: '# Alpha', beta: '# Beta' }, assigned: ['beta'], autoImport: false,
+  });
+  await mkdir(targetPath, { recursive: true });
+  const alpha = path.join(vaultPath, 'skills', 'alpha');
+  const beta = path.join(targetPath, 'beta');
+  await symlink(alpha, beta);
+
+  await assert.rejects(applyLinks(options), /Refusing to overwrite unmanaged target path: .*beta/);
+  assert.equal((await managedProjections(options))[0].status, 'unmanaged');
+  assert.equal(await readlink(beta), alpha);
+});
+
+test('a case variant belongs to SkillSync only when both names open the same link', async (t) => {
+  const root = await tempDir(t, 'skillsync-case-shortcut-');
+  const { vaultPath, targetPath, options } = await seedAssignedTarget(root, {
+    skills: { alpha: '# Alpha' }, autoImport: false,
+  });
+  await mkdir(targetPath, { recursive: true });
+  const source = path.join(vaultPath, 'skills', 'alpha');
+  const variant = path.join(targetPath, 'Alpha');
+  await symlink(source, variant);
+  const sameEntry = await pathInfo(path.join(targetPath, 'alpha'));
+
+  await applyLinks(options);
+  assert.equal(await readlink(variant), source);
+  assert.equal(await readFile(path.join(targetPath, 'alpha', 'SKILL.md'), 'utf8'), '# Alpha');
+  await removeTarget({ ...options, name: 'codex' });
+  assert.deepEqual(await readdir(targetPath), sameEntry ? [] : ['Alpha']);
 });
