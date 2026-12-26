@@ -130,19 +130,22 @@ for (const committed of [false, true]) {
     assert.equal((await git(['ls-tree', '--name-only', 'main:skills'], remote)).stdout, 'beta\ngamma\n');
   });
 
-  test(`a skill with ${how} deletion here comes back whole when another device edited it`, async (t) => {
-    const { vaultPath, remote, other, options } = await twoDevices(t);
-    await writeFile(skillFile(other, 'alpha', 'tool.md'), 'tool from the other device\n');
-    await syncVault({ vaultPath: other });
-    await deleteSkillFromVault({ vaultPath, skillName: 'alpha' });
-    if (committed) await commitAll(vaultPath, 'delete');
+  for (const [change, file] of [['edited a file in', 'tool.md'], ['added a file to', 'added.md']]) {
+    test(`a skill with ${how} deletion here comes back whole when another device ${change} it`, async (t) => {
+      const { vaultPath, remote, other, options } = await twoDevices(t);
+      await writeFile(skillFile(other, 'alpha', file), 'from the other device\n');
+      await syncVault({ vaultPath: other });
+      await deleteSkillFromVault({ vaultPath, skillName: 'alpha' });
+      if (committed) await commitAll(vaultPath, 'delete');
 
-    const result = await syncVault(options);
-    assert.deepEqual([result.undeleted, result.conflicts], [['skills/alpha'], []]);
-    assert.equal(await readFile(skillFile(vaultPath, 'alpha'), 'utf8'), '# alpha\n');
-    assert.equal((await git(['show', 'main:skills/alpha/tool.md'], remote)).stdout, 'tool from the other device\n');
-    assert.deepEqual((await syncVault(options)).undeleted, []);
-  });
+      const result = await syncVault(options);
+      assert.deepEqual([result.undeleted, result.conflicts], [['skills/alpha'], []]);
+      assert.equal(await readFile(skillFile(vaultPath, 'alpha'), 'utf8'), '# alpha\n');
+      assert.equal((await git(['show', `main:skills/alpha/${file}`], remote)).stdout, 'from the other device\n');
+      assert.equal((await git(['show', 'main:skills/alpha/SKILL.md'], remote)).stdout, '# alpha\n');
+      assert.deepEqual((await syncVault(options)).undeleted, []);
+    });
+  }
 }
 
 test('two devices can add different skills with the same name', async (t) => {

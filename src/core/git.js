@@ -516,6 +516,21 @@ async function saveConflicts(repoPath, units) {
   return undeleted;
 }
 
+// Git combines a skill deleted here with a file another device added to it, which leaves a folder without SKILL.md.
+async function halfDeletedSkills(repoPath, remote, tree) {
+  const { stdout } = await git([
+    'diff', '--no-renames', '--diff-filter=D', '--name-only', '-z', remote, tree, '--', ':(glob)skills/*/SKILL.md',
+  ], repoPath);
+  const units = stdout.split('\0').filter(Boolean).map(conflictUnit);
+  if (!units.length) return [];
+  const [theirs, merged] = await Promise.all([remote, tree].map(async (revision) => (
+    (await git(['--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', revision, '--', ...units], repoPath)).stdout.split('\0')
+  )));
+  // A folder that only holds this device's own files is not the other device's skill.
+  const shared = new Set(theirs);
+  return merged.filter((file) => file && shared.has(file)).map(conflictUnit);
+}
+
 // Only the disposable checkout sees conflict markers or a paused rebase. A killed replay can simply start over.
 async function replay(repoPath, scratch, { head, remote, base, original, working, units, resolvable, resolveConflicts, env }) {
   const start = base === head ? remote : head;
@@ -574,6 +589,7 @@ async function replay(repoPath, scratch, { head, remote, base, original, working
     // A local commit may have stopped tracking a file that still exists upstream.
     const previous = units.size;
     for (const unit of await ignoredCollisions(repoPath, tree, env)) units.add(unit);
+    for (const unit of await halfDeletedSkills(repoPath, remote, tree)) units.add(unit);
     if (units.size !== previous) {
       await restoreWinners();
       tree = (await git(['write-tree'], scratch)).stdout.trim();
