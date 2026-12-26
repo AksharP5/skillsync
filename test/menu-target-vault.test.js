@@ -72,6 +72,39 @@ export async function input() {
   assert.equal(await exists(path.join(connectedLater, 'skills', 'demo')), false);
 });
 
+for (const menu of ['installed', 'skills']) {
+  const move = menu === 'skills';
+  test(`${menu} uninstall preserves local folders when another process ${move ? 'moves' : 'removes'} the target`, async (t) => {
+    const { root, home, shown } = await menuFixture(t);
+    const oldRoot = `${shown}-skills`;
+    const newRoot = path.join(root, 'moved');
+    const original = await makeSkill(path.join(oldRoot, 'nested'), 'demo', '# Original\n');
+    if (move) await makeSkill(path.join(newRoot, 'nested'), 'demo', '# Other\n');
+    const source = await makeSkill(root, 'demo', '# Vault\n');
+    await runCli(home, ['add', source, '--target', 'codex']);
+    const change = move ? ['add', 'codex', newRoot, '--no-auto-adopt'] : ['remove', 'codex'];
+    const preload = await writePromptPreload(root, `
+import { execFileSync } from 'node:child_process';
+const answers = ${JSON.stringify(move ? ['skills', 'quit'] : ['installed', 'uninstall', 'quit'])};
+export async function select() { return answers.shift(); }
+export async function checkbox() { return ${JSON.stringify(move ? [] : ['demo'])}; }
+export async function confirm() {
+  execFileSync(process.execPath, [process.argv[1], 'target', ...${JSON.stringify(change)}]);
+  return true;
+}
+`);
+    const { stdout } = await runCli(home, [], { nodeArgs: ['--import', preload], timeout: 15000 });
+    assert.equal(await readFile(path.join(original, 'SKILL.md'), 'utf8'), '# Original\n');
+    assert.equal(await exists(path.join(oldRoot, 'demo')), false);
+    if (move) {
+      assert.equal(await readFile(path.join(newRoot, 'nested', 'demo', 'SKILL.md'), 'utf8'), '# Other\n');
+      assert.equal(await readFile(path.join(newRoot, 'demo', 'SKILL.md'), 'utf8'), '# Vault\n');
+    }
+    assert.match(stdout, /Skipped .*codex/);
+    assert.doesNotMatch(stdout, /Removed demo/);
+  });
+}
+
 test('uninstall waits for an active projection before checking ownership and removing a folder', async (t) => {
   const { root, home, shown } = await menuFixture(t);
   const folder = await makeSkill(`${shown}-skills`, 'demo', '# Demo\n');

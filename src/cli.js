@@ -21,6 +21,7 @@ import {
   managedProjections,
   migrateLegacyLocalPathState,
   planLinks,
+  quoteListName,
   removeTarget,
   rollbackLinks,
   setDeviceAutoImport,
@@ -441,11 +442,15 @@ function parseArguments(spec, tokens, name) {
       } else {
         // Keep the spelling for diagnostics and collect all aliases in order.
         flags[token] = true;
-        const items = flags[option.key] ??= new Set();
-        for (const item of option.parse(value, usage, token)) items.add(item);
-        if (option.allowLiteralCommas && /(?<!\\),/.test(value)) {
+        const { items, list } = option.parse(value, usage, token);
+        const selected = flags[option.key] ??= new Set();
+        for (const item of items) selected.add(item);
+        if (list) {
           const lists = flags.lists ??= {};
-          (lists[option.key] ??= []).push(value.trim());
+          const occurrences = lists[option.key] ??= [];
+          occurrences.push(list);
+          // Empty entries are ignored for selection, but can occur in names like a,,b.
+          if (items.length !== list.length) occurrences.push(items);
         }
       }
       continue;
@@ -508,13 +513,12 @@ function listArgument(key, label, validate) {
   const allowLiteralCommas = ['targets', 'skills', 'exclude'].includes(key);
   return {
     key,
-    allowLiteralCommas,
     parse(value, usage, flag) {
-      const parts = allowLiteralCommas ? value.split(/(?<!\\),/).map((item) => item.replaceAll('\\,', ',')) : value.split(',');
-      const items = parts.map((item) => item.trim()).filter(Boolean);
+      const parts = value.split(allowLiteralCommas ? /(?<!\\),/ : ',').map((item) => item.trim().replaceAll('\\,', ','));
+      const items = parts.filter(Boolean);
       if (!items.length) throw new InputError(`Expected at least one ${label} for ${flag}. ${usage}`);
       if (validate) for (const item of items) validate(item, usage);
-      return items;
+      return { items, list: allowLiteralCommas && parts.length > 1 ? parts : null };
     },
   };
 }
@@ -523,9 +527,12 @@ function checkListNames(flags, key, names, option) {
   const lists = flags.lists?.[key];
   if (!lists) return;
   for (const name of names) {
-    if (!name.includes(',') || !lists.some((list) => (',' + list + ',').includes(',' + name + ','))) continue;
-    const literal = name.replaceAll(',', '\\,');
-    throw new InputError(`Ambiguous ${option} list. Use ${option} '${literal}' for one name or repeat ${option} for separate names.`);
+    if (!name.includes(',')) continue;
+    const parts = name.split(',').map((part) => part.trim());
+    for (const list of lists) {
+      if (!list.some((_, start) => parts.every((part, i) => list[start + i] === part))) continue;
+      throw new InputError(`Ambiguous ${option} list. Use ${option} ${quoteListName(name)} for one name or repeat ${option} for separate names.`);
+    }
   }
 }
 
@@ -1797,10 +1804,16 @@ async function addSkills({ config, skills, flags }) {
   }
   const results = [];
   for (const plan of plans) results.push(await applySkillAdd(config, plan));
-  await publishLocalChanges(config, results.map(({ name }) => name), {
-    replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []),
-  });
+  await publishSkillAdds(config, results);
   return results;
+}
+
+async function publishSkillAdds(config, results) {
+  const applied = results.filter(({ status }) => status !== 'skipped-conflict' && status !== 'refused-name');
+  if (!applied.length) return;
+  await publishLocalChanges(config, applied.map(({ name }) => name), {
+    replaceUnmanagedPaths: applied.flatMap((result) => result.replaceUnmanagedPaths || []),
+  });
 }
 
 function resultSummary(result) {
@@ -1836,7 +1849,7 @@ async function addSkill({ args: [source], flags, config: menuConfig }) {
   const targets = await chooseInstallTargets(config, flags);
   const plan = await planSkillAdd({ config, sourcePath, name: flags['--name'], flags, targets });
   const result = await applySkillAdd(config, plan);
-  await publishLocalChanges(config, [result.name], { replaceUnmanagedPaths: result.replaceUnmanagedPaths });
+  await publishSkillAdds(config, [result]);
   console.log(resultSummary(result));
 }
 
@@ -1964,11 +1977,12 @@ async function uninstall({ args: [skillName], flags }) {
   await configured({ config });
   await pullBeforeRemoteEdit(config, deviceId);
   const device = await requireKnownDevice(config.repoPath, deviceId);
-  const targets = selectedTargets(flags, device);
   // A target the device doesn't have is a typo, unless it was removed while another device assigned the skill to it.
+  const assigned = assignedTargets(device, skillName);
+  const targets = selectedTargets(flags, device, assigned);
   const unknown = targets?.find((name) => !isGlobalInstallTarget(name)
     && !Object.hasOwn(device.targets, name)
-    && !assignedTargets(device, skillName).includes(name));
+    && !assigned.includes(name));
   if (unknown) throw new Error(`Unknown target on ${deviceId}: ${unknown}`);
   const { removed } = await unassignSkills({
     vaultPath: config.repoPath,
@@ -2005,9 +2019,9 @@ async function deleteSkill({ args: [skillName], flags: { '--yes': yes } }) {
   console.log(`Deleted ${skillName} from the vault.`);
 }
 
-function selectedTargets(flags, device) {
+function selectedTargets(flags, device, assigned = []) {
   const { targets, '--global': global } = flags;
-  if (flags.lists?.targets) checkListNames(flags, 'targets', Object.keys(device.targets), '--target');
+  if (flags.lists?.targets) checkListNames(flags, 'targets', [...Object.keys(device.targets), ...assigned], '--target');
   return global ? ['global', ...(targets || []).filter((name) => name !== 'global')] : targets;
 }
 
@@ -2324,7 +2338,10 @@ async function doctor() {
     if (repoOk) {
       const branch = await git(['symbolic-ref', '--quiet', 'HEAD'], config.repoPath)
         .then(({ stdout }) => stdout.trim(), () => 'HEAD');
-      for (const name of ['index.lock', branch + '.lock']) {
+      const { stdout: upstream } = await git(['for-each-ref', '--count=1', '--format=%(upstream)', branch], config.repoPath);
+      const locks = new Set(['index.lock', 'HEAD.lock', 'packed-refs.lock', branch + '.lock']);
+      if (upstream.trim()) locks.add(upstream.trim() + '.lock');
+      for (const name of locks) {
         const { stdout } = await git(['rev-parse', '--git-path', name], config.repoPath);
         const lock = path.resolve(config.repoPath, stdout.replace(/\n$/, ''));
         if (!await pathInfo(lock)) continue;
@@ -2754,17 +2771,29 @@ async function requireRemovableDirectory(directory) {
   }
 }
 
-async function uninstallLocalSkills(config, device, skills) {
+async function uninstallLocalSkills(config, shownDevice, skills) {
   if (!skills.length) return [];
   const removedNames = [];
-  // Standalone folders can be nested outside the projection plan. Hold its lock
-  // from the ownership check through removal so sync cannot replace them in between.
+  // Recovery needs the roots configured after confirmation. Target cleanup can
+  // still finish while we wait for the lock, so check again before removal.
+  const { targets } = await loadLocalDevice(config.repoPath, config.deviceId);
   await applyFilesystemPlan({
     vaultPath: config.repoPath,
     deviceId: config.deviceId,
-    roots: Object.values(device.targets).map((target) => expandHome(target.path)),
+    roots: Object.values(targets).map((target) => expandHome(target.path)),
     afterApply: async () => {
+      const device = await loadLocalDevice(config.repoPath, config.deviceId);
       for (const skill of skills) {
+        const names = [...skill.managedTargets, ...skill.detectedTargets.map(({ targetName }) => targetName)];
+        const changed = names.find((name) => {
+          const shown = shownDevice.targets[name];
+          const current = device.targets[name];
+          return shown?.path !== current?.path || shown?.scan_path !== current?.scan_path || shown?.mode !== current?.mode;
+        });
+        if (changed) {
+          console.log(`Skipped ${skill.name}: target ${changed} changed while the menu was open.`);
+          continue;
+        }
         if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
       }
     },

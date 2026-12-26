@@ -149,12 +149,12 @@ function columnLabels(labels, width, expandedWidth, key) {
   }
   const ambiguous = duplicates(cells);
   if (ambiguous.size) {
-    const used = new Set(cells);
+    const used = new Set(cells.filter((cell) => !ambiguous.has(cell)));
     let number = 0;
     for (const [i, cell] of cells.entries()) {
       if (!ambiguous.has(cell)) continue;
       let id;
-      do { id = '[' + ++number + ']'; } while (used.has(id) || key.has(id));
+      do { id = `#${++number}`; } while (used.has(id) || key.has(id));
       key.set(id, labels[i]);
       cells[i] = id;
     }
@@ -206,10 +206,14 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   if (!names.length) return 'No skills in the vault.';
   if (!sortedDevices.length) return 'No devices are registered.';
 
-  const tableWidth = Math.max(11, maxWidth);
+  // A key can skip existing labels and the keys already assigned to devices.
+  const minSkillWidth = Math.max(5, `#${names.length + sortedDevices.length}`.length);
+  const minDeviceWidth = Math.max(3, `#${sortedDevices.length}`.length);
+  const tableWidth = Math.max(minSkillWidth + 3 + minDeviceWidth, maxWidth);
+  const deviceLimit = tableWidth - minSkillWidth - 3;
   const key = new Map();
   const headers = columnLabels(sortedDevices.map((device) => cellText(device.device_id)),
-    Math.min(DEVICE_WIDTH, tableWidth - 8), tableWidth - 8, key);
+    Math.min(DEVICE_WIDTH, deviceLimit), deviceLimit, key);
   const deviceColumns = sortedDevices.map((device, index) => ({
     label: headers[index],
     width: Math.max(3, cellWidth(headers[index])),
@@ -219,7 +223,7 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   const widestDevice = deviceColumns.reduce((max, column) => Math.max(max, column.width), 0);
   const limit = Math.min(40, tableWidth - widestDevice - 3);
   const labels = names.map(cellText);
-  const skillWidth = Math.min(limit, labels.reduce((max, label) => Math.max(max, cellWidth(label)), 5));
+  const skillWidth = Math.min(limit, labels.reduce((max, label) => Math.max(max, cellWidth(label)), minSkillWidth));
   const skillCells = columnLabels(labels, skillWidth, skillWidth, key).map((cell) => padCell(cell, skillWidth));
   const sections = deviceChunks(deviceColumns, skillWidth, tableWidth).map((columns) => {
     const header = `${padCell('Skill', skillWidth)} | ${columns.map(({ label, width }) => padCell(label, width)).join(' | ')}`;
