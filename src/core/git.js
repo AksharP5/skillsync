@@ -395,7 +395,15 @@ async function ignoredCollisions(repoPath, tree, env) {
 async function saveConflicts(repoPath, units) {
   const undeleted = [];
   let folder;
-  for (const unit of units) {
+  // Git can report both a directory replaced by a file and edits to its children.
+  // Saving the parent covers both, and the children may no longer be reachable.
+  const roots = [...units].filter((unit) => {
+    for (let parent = path.posix.dirname(unit); parent !== '.'; parent = path.posix.dirname(parent)) {
+      if (units.has(parent)) return false;
+    }
+    return true;
+  });
+  for (const unit of roots) {
     const source = path.join(repoPath, unit);
     if (!await pathInfo(source)) {
       undeleted.push(unit);
@@ -602,12 +610,12 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
     const journal = path.join(root, 'checkout.json');
     let undeleted;
     await publishCheckout(repoPath, plan, env, async () => {
+      undeleted = await saveConflicts(repoPath, units);
       // Retain the index version when a file has both staged and unstaged edits.
       if (changed.size && staged !== working && (await paths(staged, working)).some((file) => changed.has(file))) {
         const { stdout } = await git(['stash', 'create'], repoPath);
         if (stdout.trim()) await git(['stash', 'store', '-m', 'autostash', stdout.trim()], repoPath);
       }
-      undeleted = await saveConflicts(repoPath, units);
       await writePrivateJson(journal, plan);
     });
     await rm(journal);
