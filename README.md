@@ -212,7 +212,7 @@ skillsync instructions fork workstation-personal
 
 Editing a shared profile updates every device assigned to that profile. View profiles, assignments, pending changes, and unmanaged global files with `skillsync instructions status`. SkillSync preserves replaced local paths as timestamped backups and never overwrites unmanaged replacements during background sync. `link`, `fork`, and commands with an explicit `--path` replace only the files you name. Other files you edited locally stay as they are, and sync reports them.
 
-A local file stays in place until its link replaces it. SkillSync checks the file against its backup just before replacement. If an editor saved a different file in the meantime, SkillSync leaves the edit in place and reports where it kept the backup. Sync also leaves broken links alone when it cannot resolve the target directory.
+A local file stays in place until its link replaces it. SkillSync makes an independent backup of the file and checks it again just before replacement. If an editor saved new contents in place or replaced the file in the meantime, SkillSync leaves the edit in place and reports where it kept the backup. Sync also leaves broken links alone when it cannot resolve the target directory.
 
 If setup fails, SkillSync removes redundant backups and lists the backups it kept for paths it already linked. Automatic Claude adoption restores the original file if saving the configuration fails and the provisional link is still in place. If you saved a new file there, SkillSync keeps both your edit and the backup.
 
@@ -299,6 +299,10 @@ With auto-adoption on, a plugin you install with `claude plugin install` or `/pl
 Claude Code keeps managing plugin files and versions; SkillSync never copies them into the vault. A Claude profile records where each third-party marketplace comes from, such as `hyperframes` from `heygen-com/hyperframes`. A device without that marketplace adds it with `claude plugin marketplace add` before installing. Anthropic's built-in directory needs no entry. An older report made with a different marketplace order can appear pending until that device syncs with the updated client.
 
 If an older profile names an unsupported source, the profile stays pending. SkillSync skips installs and updates from that marketplace, even if a different repository has the same name. It also skips those plugins when adopting from older device reports. Other marketplaces still sync. Re-import the profile using GitHub shorthand (`owner/repo`), an SSH remote, or an HTTP or HTTPS URL without credentials or a query. SkillSync checks new profiles and reports before pushing. If an older version saved a credential, rotate it. Re-importing leaves the old commit in Git history.
+
+Only enabled plugins that have not been removed from the profile can supply a marketplace source from another device. When the profile names a repository, SkillSync skips reported plugins without a matching source. An installed plugin whose local marketplace is missing stays pending until Claude lists that source again.
+
+You can remove plugins from an unsupported marketplace one at a time. Each removal takes effect immediately. SkillSync waits until the last unsupported source is gone before rewriting the old profile.
 
 If marketplace checkout metadata is unreadable or invalid, SkillSync reports an inspection failure and retries on the next sync.
 
