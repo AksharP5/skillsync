@@ -1685,15 +1685,13 @@ async function diffSummary(leftPath, rightPath) {
   }
 }
 
-async function targetsMatchingSourcePath({ config, skillName, sourcePath, preferredTargets }) {
-  const device = await loadLocalDevice(config.repoPath, config.deviceId);
-  const candidates = preferredTargets?.length ? preferredTargets : Object.keys(device.targets || {});
+async function targetsMatchingSourcePath({ device, skillName, sourcePath, preferredTargets }) {
   const resolvedSource = path.resolve(sourcePath);
   if (path.basename(resolvedSource) !== skillName) return [];
   // Comparing parents keeps unmanaged leaf symlinks from approving outside sources.
   const sourceParent = await realpath(path.dirname(resolvedSource));
   const matching = [];
-  for (const targetName of candidates) {
+  for (const targetName of preferredTargets) {
     const targetConfig = device.targets?.[targetName];
     if (!targetConfig) continue;
     const targetRoot = await realpath(path.resolve(expandHome(targetConfig.path))).catch((error) => {
@@ -1782,7 +1780,8 @@ async function applySkillAdd(config, { sourcePath, name, targets, action }) {
   if (!targets.length) return { name, status };
   await installSkill({ vaultPath, deviceId: config.deviceId, skillName: name, targets });
   if (action === 'rename') return { name, status };
-  const matches = await targetsMatchingSourcePath({ config, skillName: name, sourcePath, preferredTargets: targets });
+  const device = await loadLocalDevice(vaultPath, config.deviceId);
+  const matches = await targetsMatchingSourcePath({ device, skillName: name, sourcePath, preferredTargets: targets });
   if (!matches.length) return { name, status };
   const linked = {
     added: 'added-and-linked',
@@ -1930,13 +1929,13 @@ async function importSkills({ args: [agent], flags, config: menuConfig }) {
       choices: found.map((skill) => ({ name: `${skill.name} (${skill.relative})`, value: skill })),
     });
   }
-  const skills = await Promise.all(selected.map(async ({ name, path: sourcePath }) => ({
-    name,
-    sourcePath,
-    targets: await targetsMatchingSourcePath({
-      config, skillName: name, sourcePath, preferredTargets: [importSource.name],
-    }),
-  })));
+  const skills = [];
+  for (const { name, path: sourcePath } of selected) {
+    const targets = await targetsMatchingSourcePath({
+      device, skillName: name, sourcePath, preferredTargets: [importSource.name],
+    });
+    skills.push({ name, sourcePath, targets });
+  }
   for (const result of await addSkills({ config, skills, flags })) console.log(resultSummary(result));
 }
 
