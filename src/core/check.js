@@ -3,7 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { forgetContent, readUnlessUnchanged } from './content-cache.js';
-import { OWNERSHIP_MARKER, assertSafePathSegment, pathInfo } from './fs.js';
+import { OWNERSHIP_MARKER, assertSafePathSegment, pathInfo, readFileForScan } from './fs.js';
 import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
 import { isMarketplaceSource, isPluginReportPath } from './plugins.js';
 import { git, hashSyncedDirectory, ignoredSkillPaths, isGitRepo } from './git.js';
@@ -39,7 +39,7 @@ async function detectedSecret(filePath) {
 
 async function contentProblems(filePath, size, parsesJson) {
   // Opening a stream costs more than reading a typical skill file. JSON is always checked whole.
-  const content = path.extname(filePath) === '.json' || size <= STREAM_BYTES ? await readFile(filePath) : null;
+  const content = path.extname(filePath) === '.json' || size <= STREAM_BYTES ? await readFileForScan(filePath, size) : null;
   const secret = content ? secretType(content.toString('latin1')) : await detectedSecret(filePath);
   const problems = secret ? [`Possible ${secret}`] : [];
   if (!parsesJson) return problems;

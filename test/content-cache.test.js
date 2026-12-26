@@ -10,7 +10,7 @@ import { hashDirectory } from '../src/core/fs.js';
 import { git, withVaultContentCache } from '../src/core/git.js';
 import { refreshChangedRegistryEntries } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
-import { scopedMock } from '../test-support/scoped-fs-mock.js';
+import { observeFileReads } from '../test-support/scoped-fs-mock.js';
 import { tempDir } from '../test-support/temp-dir.js';
 
 function settleFiles(t) {
@@ -37,9 +37,8 @@ async function createVault(t) {
 
 async function countReads(t, files, operation) {
   let reads = 0;
-  await scopedMock(t, 'readFile', (read, file, ...args) => {
+  await observeFileReads(t, (file) => {
     if (files.includes(file)) reads++;
-    return read(file, ...args);
   }, operation);
   return reads;
 }

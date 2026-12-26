@@ -6,7 +6,7 @@ import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, managedProjections, planLinks } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
-import { scopedMock } from '../test-support/scoped-fs-mock.js';
+import { observeFileReads } from '../test-support/scoped-fs-mock.js';
 
 async function createCopies(t) {
   const root = await tempDir(t, 'skillsync-multiple-copies-');
@@ -33,9 +33,8 @@ async function createCopies(t) {
 async function readSharedSourceAtMostOnce(t, source, operation) {
   let reads = 0;
   const asset = path.join(source, 'notes.local');
-  const result = await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+  const result = await observeFileReads(t, (file) => {
     if (file === asset) reads++;
-    return readFile(file, ...args);
   }, operation);
   assert.ok(reads <= 1, `Read the shared notes.local source asset ${reads} times`);
   return result;
