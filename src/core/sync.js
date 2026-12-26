@@ -214,10 +214,7 @@ async function mergeAssignmentsConflict(vaultPath, file) {
     assertDeviceState(state);
     return state;
   }));
-  const merged = mergeDesiredStates(...states, ASSIGNMENTS_FILE.exec(file)[1]);
-  if (!merged) return false;
-  await writeJson(path.join(vaultPath, file), merged);
-  return true;
+  return mergeDesiredStates(...states, ASSIGNMENTS_FILE.exec(file)[1]);
 }
 
 const PLUGIN_RESULTS = [['plugins', 'codex'], ['claudePlugins', 'claude']];
@@ -293,10 +290,17 @@ async function sync({
   const resolvable = (file) => file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file) || REPORT_FILE.test(file);
   async function resolveConflicts(paths, checkout = vaultPath) {
     if (!paths.every(resolvable)) return false;
+    const assignments = new Map();
     for (const file of paths) {
-      if (ASSIGNMENTS_FILE.test(file) && !await mergeAssignmentsConflict(checkout, file)) return false;
+      if (!ASSIGNMENTS_FILE.test(file)) continue;
+      const merged = await mergeAssignmentsConflict(checkout, file);
+      if (!merged) return false;
+      assignments.set(file, merged);
+    }
+    for (const file of paths) {
       if (REPORT_FILE.test(file) && !await keepOwnersReport(checkout, file, deviceId)) return false;
     }
+    for (const [file, merged] of assignments) await writeJson(path.join(checkout, file), merged);
     // The registry is generated from skill folders, so concurrent additions can be merged by rebuilding it.
     if (paths.includes(REGISTRY_FILE)) await mergeRegistryConflict(checkout);
     return true;
