@@ -1,0 +1,87 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { lstat, mkdir, readFile, readdir, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+
+import { tempDir } from '../test-support/temp-dir.js';
+import {
+  addGlobalInstructionsPath,
+  applyGlobalInstructions,
+  forkGlobalInstructionsProfile,
+  importGlobalInstructionsProfile,
+} from '../src/core/instructions.js';
+
+async function fixture(t) {
+  const root = await tempDir(t, 'skillsync-instruction-edits-');
+  const [first, second, added] = ['codex', 'opencode', 'extra'].map((name) => path.join(root, name, 'AGENTS.md'));
+  for (const file of [first, second, added]) await mkdir(path.dirname(file));
+  await writeFile(first, '# Shared\n');
+  const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
+  await importGlobalInstructionsProfile({
+    ...options, profile: 'personal', sourcePath: first, targetPaths: [first, second],
+  });
+  return { root, options, first, second, added };
+}
+
+for (const command of ['link', 'fork']) {
+  test(`${command} leaves other files with local edits alone`, async (t) => {
+    const { options, first, second, added } = await fixture(t);
+    await unlink(second);
+    await writeFile(second, '# My edit\n');
+    await writeFile(added, '# Old\n');
+
+    const { backups } = command === 'link'
+      ? await addGlobalInstructionsPath({ ...options, targetPath: added })
+      : await forkGlobalInstructionsProfile({ ...options, profile: 'copy' });
+
+    assert.deepEqual(backups.map(({ destination }) => destination), command === 'link' ? [added] : []);
+    assert.equal(await readFile(second, 'utf8'), '# My edit\n');
+    assert.equal(await readFile(first, 'utf8'), '# Shared\n');
+    assert.equal(await readFile(added, 'utf8'), command === 'link' ? '# Shared\n' : '# Old\n');
+    const { blockedPaths } = await applyGlobalInstructions({ ...options, skipBlockedPaths: true });
+    assert.equal(blockedPaths.length, 1);
+    assert.ok(blockedPaths[0].includes(second));
+  });
+}
+
+test('sync keeps your link when ".." reaches another file through a linked folder', async (t) => {
+  const { root, options, first } = await fixture(t);
+  const mine = path.join(root, 'dotfiles', 'vault', 'globals', 'agents', 'personal.md');
+  await mkdir(path.dirname(mine), { recursive: true });
+  await writeFile(mine, '# Mine\n');
+  await mkdir(path.join(root, 'dotfiles', 'nested'));
+  await symlink(path.join(root, 'dotfiles', 'nested'), path.join(root, 'alias'));
+  const link = `${root}/alias/../vault/globals/agents/personal.md`;
+  await rm(first);
+  await symlink(link, first);
+  assert.equal(await readFile(first, 'utf8'), '# Mine\n');
+
+  const { blockedPaths } = await applyGlobalInstructions({ ...options, skipBlockedPaths: true });
+  assert.equal(blockedPaths.length, 1);
+  assert.equal(await readlink(first), link);
+});
+
+test('a link operation killed after its backup leaves the original in place', async (t) => {
+  const { options, added } = await fixture(t);
+  await writeFile(added, '# Old\n');
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { addGlobalInstructionsPath } from ${JSON.stringify(new URL('../src/core/instructions.js', import.meta.url).href)};
+    for (const name of ['link', 'rename']) {
+      const original = fs[name];
+      fs[name] = async (from, to) => {
+        await original(from, to);
+        if (to.includes('.skillsync-backup-')) process.kill(process.pid, 'SIGKILL');
+      };
+    }
+    syncBuiltinESMExports();
+    await addGlobalInstructionsPath(${JSON.stringify({ ...options, targetPath: added })});
+  `], { stdio: 'inherit' });
+  assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+  assert.equal((await readdir(path.dirname(added))).length, 2);
+  assert.equal((await lstat(added)).isFile(), true);
+  assert.equal(await readFile(added, 'utf8'), '# Old\n');
+});

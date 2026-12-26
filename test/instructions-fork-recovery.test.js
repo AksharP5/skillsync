@@ -36,10 +36,11 @@ async function fixture(t) {
 }
 
 test('a fork that fails before assignment releases its new name for the identical retry', permissionsRequired, async (t) => {
-  const { options, first, second, secondDirectory } = await fixture(t);
+  const { options, first, second } = await fixture(t);
   await unlink(second);
   await writeFile(second, '# Editor replacement\n');
-  await chmod(secondDirectory, 0o555);
+  const assignments = path.join(options.vaultPath, 'globals', 'assignments');
+  await chmod(assignments, 0o555);
   const operation = () => forkGlobalInstructionsProfile({ ...options, profile: 'personal' });
 
   await assert.rejects(operation, { code: 'EACCES' });
@@ -50,12 +51,12 @@ test('a fork that fails before assignment releases its new name for the identica
   assert.equal(await readFile(second, 'utf8'), '# Editor replacement\n');
   assert.equal((await loadLocalDevice(options.vaultPath, options.deviceId)).instructions.agents.profile, 'original');
 
-  await chmod(secondDirectory, 0o755);
+  await chmod(assignments, 0o755);
   await operation();
 
-  assert.equal((await loadLocalDevice(options.vaultPath, options.deviceId)).instructions.agents.applied_profile, 'personal');
+  assert.equal((await loadLocalDevice(options.vaultPath, options.deviceId)).instructions.agents.profile, 'personal');
   assert.equal(await readFile(first, 'utf8'), '# Complete original instructions\n');
-  assert.equal(await readFile(second, 'utf8'), '# Complete original instructions\n');
+  assert.equal(await readFile(second, 'utf8'), '# Editor replacement\n');
 });
 
 for (const blockedIndex of [0, 1]) {
@@ -92,10 +93,11 @@ for (const blockedIndex of [0, 1]) {
 }
 
 test('failed unused-fork cleanup preserves both errors and the complete profile', permissionsRequired, async (t) => {
-  const { options, second, secondDirectory } = await fixture(t);
+  const { options, second } = await fixture(t);
   await unlink(second);
   await writeFile(second, '# Editor replacement\n');
-  await chmod(secondDirectory, 0o555);
+  const assignments = path.join(options.vaultPath, 'globals', 'assignments');
+  await chmod(assignments, 0o555);
   const destination = globalInstructionsVaultPath(options.vaultPath, 'personal');
   const cleanupFailure = Object.assign(new Error('Injected profile cleanup failure'), { code: 'EIO' });
   await scopedMock(t, 'rm', async (originalRemove, file, ...args) => {
@@ -111,6 +113,7 @@ test('failed unused-fork cleanup preserves both errors and the complete profile'
       return true;
     });
   });
+  await chmod(assignments, 0o755);
   assert.equal(await readFile(destination, 'utf8'), '# Complete original instructions\n');
   assert.equal(await readFile(second, 'utf8'), '# Editor replacement\n');
 });
