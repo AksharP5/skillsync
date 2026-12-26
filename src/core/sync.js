@@ -136,6 +136,18 @@ async function remnantInfo(vaultPath, name) {
   return await hasSkillFiles(vaultPath, '@{u}', name) ? null : info;
 }
 
+// Git paths are bytes. Decoding an invalid name could select a different local folder containing U+FFFD.
+function* utf8GitPaths(bytes) {
+  let start = 0;
+  while (start < bytes.length) {
+    const end = bytes.indexOf(0, start);
+    if (end === -1) throw new Error('Incomplete Git path in remote deletion diff');
+    const file = bytes.subarray(start, end);
+    if (isUtf8(file)) yield file.toString();
+    start = end + 1;
+  }
+}
+
 async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = false } = {}) {
   const pending = new Map();
   for (const entry of recovery.pending) {
@@ -151,13 +163,14 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
   if (upstream.trim() === recovery.previous_head) return [...pending.values()];
   // Local commits are not evidence of remote deletion. Compare upstream to the shared base.
   const { stdout: base } = await git(['merge-base', recovery.previous_head, upstream.trim()], vaultPath);
-  const { stdout: deleted } = await git([
+  const deleted = [];
+  await git([
     'diff', '--no-renames', '--diff-filter=D', '--name-only', '-z',
     base.trim(), upstream.trim(), '--', 'skills/',
-  ], vaultPath);
+  ], vaultPath, { onStdout: (chunk) => deleted.push(chunk) });
   if (!(await pathInfo(path.join(vaultPath, 'skills')))?.isDirectory()) return [...pending.values()];
   const candidates = new Map(recovery.candidates.map((entry) => [entry.name, entry]));
-  for (const file of deleted.split('\0').filter(Boolean)) {
+  for (const file of utf8GitPaths(Buffer.concat(deleted))) {
     const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file);
     if (!match) continue;
     const name = match[1];
@@ -165,8 +178,7 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
     if (!candidate) continue;
     const info = await remnantInfo(vaultPath, name);
     if (!info) continue;
-    // Verify the exact path before moving a folder. Decoding Git's diff can lose non-UTF-8 bytes,
-    // and a rebased local deletion may since have been pushed upstream by the user.
+    // A rebased local deletion may since have been pushed upstream by the user.
     const { stdout: original } = await git([
       '--literal-pathspecs', 'ls-tree', '--name-only', '-z', recovery.previous_head, '--', file,
     ], vaultPath);
