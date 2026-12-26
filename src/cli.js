@@ -21,7 +21,6 @@ import {
   loadLocalDevice,
   managedProjections,
   migrateLegacyLocalPathState,
-  planLinks,
   previewSkillSync,
   quoteListName,
   removeTarget,
