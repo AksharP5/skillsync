@@ -604,7 +604,8 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
       if (restage.length) {
         const index = { GIT_INDEX_FILE: path.join(folder, 'staged') };
         await git(['read-tree', rebased], repoPath, { env: index });
-        await git(['--literal-pathspecs', 'restore', '--staged', '--source=' + tree, '--', ...restage], repoPath, { env: index });
+        // A path-limited reset also handles deleted children when a staged file replaces their directory.
+        await git(['--literal-pathspecs', 'reset', '--quiet', tree, '--', ...restage], repoPath, { env: index });
         nextIndex = (await git(['write-tree'], repoPath, { env: index })).stdout.trim();
       }
     }
