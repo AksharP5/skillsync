@@ -1703,7 +1703,12 @@ function symlinkInfo(targetPath, vaultPath) {
       ];
     const vaultSkills = path.resolve(vaultPath, 'skills');
     const canonicalVaultSkills = realpathOrResolve(vaultSkills);
-    const direct = candidates.find((candidate) => [vaultSkills, canonicalVaultSkills].includes(path.dirname(candidate)));
+    // A shortcut through another agent resolves to the same skill. Check the parent of
+    // the first hop, letting the filesystem resolve ".." through any directory aliases.
+    const firstHop = path.isAbsolute(linked) ? linked : path.dirname(targetPath) + path.sep + linked;
+    const direct = canonical && reachablePath(path.dirname(firstHop)) !== canonicalVaultSkills
+      ? null
+      : candidates.find((candidate) => [vaultSkills, canonicalVaultSkills].includes(path.dirname(candidate)));
     // An assignment can repair an old link to a deleted skill, even if its name has changed.
     const deletedSource = Boolean(direct && !canonical && !lstatSync(direct, { throwIfNoEntry: false }));
     const skill = direct && (deletedSource || scanEntryInfo(path.join(direct, 'SKILL.md'))?.isFile());
