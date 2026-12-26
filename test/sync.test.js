@@ -102,6 +102,21 @@ async function seedPushingVault(t) {
   return { ...seeded, remote };
 }
 
+test('sync publishes new files hidden by Git status preferences and leaves ignored files local', async (t) => {
+  const { vaultPath, options, remote } = await seedPushingVault(t);
+  await git(['config', 'status.showUntrackedFiles', 'no'], vaultPath);
+  await mkdir(path.join(vaultPath, '.git', 'info'), { recursive: true });
+  await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), 'local.md\n');
+  await writeFile(path.join(vaultPath, 'local.md'), 'Private notes\n');
+  await writeFile(path.join(vaultPath, 'README.md'), 'Vault instructions\n');
+
+  await syncVault(options);
+
+  assert.equal((await git(['show', 'main:README.md'], remote)).stdout, 'Vault instructions\n');
+  assert.equal((await git(['ls-tree', 'main', '--', 'local.md'], remote)).stdout, '');
+  assert.equal(await readFile(path.join(vaultPath, 'local.md'), 'utf8'), 'Private notes\n');
+});
+
 test('a pushing sync checks the vault again only when reconciliation leaves changes to commit', async (t) => {
   const { vaultPath, targetPath, options } = await seedPushingVault(t);
   const notes = path.join(vaultPath, 'notes.json');
