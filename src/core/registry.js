@@ -137,8 +137,8 @@ export async function setVaultPolicy({ vaultPath, name, enabled }) {
   });
 }
 
-export async function compareSkillToVault({ vaultPath, sourcePath, name }) {
-  await ensureVault(vaultPath);
+export async function compareSkillToVault({ vaultPath, sourcePath, name, ensure = true }) {
+  if (ensure) await ensureVault(vaultPath);
   await checkSkillFolder(sourcePath);
   const skillName = assertSafePathSegment(
     name || await readSkillName(sourcePath),
