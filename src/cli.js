@@ -1096,6 +1096,7 @@ function publishLocalChanges(config, requiredSkills = [], options = {}) {
 }
 
 function deviceApplyState(device) {
+  if (device.blocked) return `pending generation ${device.desired_generation} (blocked)`;
   return device.applied_generation === device.desired_generation
     ? `applied generation ${device.applied_generation}`
     : `pending generation ${device.desired_generation} (applied ${device.applied_generation})`;
@@ -1936,8 +1937,10 @@ async function uninstall({ args: [skillName], flags }) {
   await configured({ config });
   await pullBeforeRemoteEdit(config, deviceId);
   const device = await requireKnownDevice(config.repoPath, deviceId);
-  // Removing a target the device doesn't have is a typo, not a no-op.
-  const unknown = targets?.find((name) => !isGlobalInstallTarget(name) && !Object.hasOwn(device.targets, name));
+  // A target the device doesn't have is a typo, unless it was removed while another device assigned the skill to it.
+  const unknown = targets?.find((name) => !isGlobalInstallTarget(name)
+    && !Object.hasOwn(device.targets, name)
+    && !assignedTargets(device, skillName).includes(name));
   if (unknown) throw new Error(`Unknown target on ${deviceId}: ${unknown}`);
   const { removed } = await unassignSkills({
     vaultPath: config.repoPath,

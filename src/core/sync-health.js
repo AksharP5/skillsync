@@ -28,6 +28,7 @@ export async function recordSyncHealth(vaultPath, { error, blockedPaths = [] }) 
       synced_at: previous?.synced_at ?? null,
       failing_since: previous?.failing_since ?? now,
       error: error.message,
+      blocked_paths: previous?.blocked_paths ?? [],
     });
   } catch {
     // The next sync writes it again.
