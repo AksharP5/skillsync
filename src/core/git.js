@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, readdir, readlink, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -387,6 +388,31 @@ async function matchesCheckout(repoPath, file, entry) {
   return (await git(['hash-object', '--no-filters', '--', file], repoPath)).stdout.trim() === oid;
 }
 
+function nestedRepositoryError(folder) {
+  return new Error(`Cannot pull over nested Git repository ${folder}. Move it outside the vault and retry.`);
+}
+
+// The snapshot's git add can turn a nested checkout into a gitlink, hiding it
+// from ls-files --others. Check the paths this checkout would actually change.
+async function protectNestedCheckouts(repoPath, tree, env) {
+  const { stdout } = await git([
+    'diff', '--cached', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', tree, '--',
+  ], repoPath, { env });
+  const checked = new Set();
+  for (const file of stdout.split('\0')) {
+    if (!file) continue;
+    let relative = '';
+    for (const part of file.split('/')) {
+      relative = relative ? `${relative}/${part}` : part;
+      if (checked.has(relative)) continue;
+      const folder = path.join(repoPath, relative);
+      if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) break;
+      if (lstatSync(path.join(folder, '.git'), { throwIfNoEntry: false })) throw nestedRepositoryError(relative);
+      checked.add(relative);
+    }
+  }
+}
+
 // Git silently replaces ignored files, even when a directory on one side is a file on the other.
 async function ignoredCollisions(repoPath, tree, env, resuming = false) {
   const { stdout } = await git(['ls-files', '--others', '-z'], repoPath, { env });
@@ -413,7 +439,7 @@ async function ignoredCollisions(repoPath, tree, env, resuming = false) {
     if (file.endsWith('/')) {
       const nested = file.slice(0, -1);
       if (paths.has(spelling(nested)) || fileAncestor(nested)) {
-        throw new Error(`Cannot pull over nested Git repository ${nested}. Move it outside the vault and retry.`);
+        throw nestedRepositoryError(nested);
       }
       continue;
     }
@@ -560,6 +586,7 @@ async function publishCheckout(repoPath, plan, env, { units = new Set(), beforeW
     if (current !== staged && (beforeWrite || current !== nextIndex)) {
       throw new Error('The vault index changed during sync. Check your staged changes before retrying.');
     }
+    await protectNestedCheckouts(repoPath, tree, env);
     // Two-tree checkout carries forward unrelated edits and refuses to overwrite a third version.
     await git(['read-tree', '-n', '-m', '-u', working, tree], repoPath, { env });
     // Git can overwrite ignored files without warning. Check under the branch lock,

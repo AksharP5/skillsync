@@ -549,8 +549,11 @@ for (const [incoming, nestedPath, exclude] of [
   ['sub', 'sub', 'sub/\n'],
   ['sub/x', 'sub', 'sub/\n'],
   ['dir', 'dir/sub', 'dir/\n'],
+  ['sub', 'sub', ''],
+  ['sub/new.txt', 'sub', 'sub/**\n'],
+  ['dir', 'dir/sub', ''],
 ]) {
-  test(`a pull stops before overwriting an ignored nested Git repository (${nestedPath} vs ${incoming})`, async (t) => {
+  test(`a pull stops before overwriting a nested Git repository (${nestedPath} vs ${incoming}, exclude ${exclude.trim() || 'none'})`, async (t) => {
     const { vaultPath, other } = await twoDevices(t);
     await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), exclude);
     const nested = path.join(vaultPath, nestedPath);
@@ -575,14 +578,35 @@ for (const [incoming, nestedPath, exclude] of [
   });
 }
 
-test('an unrelated pull ignores a non-colliding nested Git repository', async (t) => {
+test('a pull protects a Git checkout inside an already tracked folder', async (t) => {
+  const { vaultPath, other } = await twoDevices(t);
+  const nested = path.join(vaultPath, 'skills', 'alpha');
+  await git(['init', '--quiet', '-b', 'main'], nested);
+  await commitAll(nested, 'local history');
+  const original = (await git(['rev-parse', 'HEAD'], nested)).stdout;
+
+  const incoming = path.join(other, 'skills', 'alpha');
+  await rm(incoming, { recursive: true });
+  await writeFile(incoming, 'upstream file\n');
+  await commitAll(other, 'replace the folder');
+  await git(['push', '--quiet'], other);
+
+  await assert.rejects(pullRebase(vaultPath), /nested Git repository skills[/]alpha/);
+  assert.equal((await git(['rev-parse', 'HEAD'], nested)).stdout, original);
+  assert.equal(await readFile(skillFile(vaultPath, 'alpha'), 'utf8'), '# alpha\n');
+  assert.deepEqual(await savedConflicts(vaultPath), []);
+});
+
+test('an unrelated pull leaves ignored and untracked nested Git repositories alone', async (t) => {
   const { vaultPath, other } = await twoDevices(t);
   await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), 'sub/\n');
-  const nested = path.join(vaultPath, 'sub');
-  await mkdir(nested);
-  await git(['init', '--quiet', '-b', 'main'], nested);
-  await writeFile(path.join(nested, 'important.txt'), 'keep me\n');
-  await commitAll(nested, 'seed nested repo');
+  const repos = ['sub', 'untracked'].map((name) => path.join(vaultPath, name));
+  for (const nested of repos) {
+    await mkdir(nested);
+    await git(['init', '--quiet', '-b', 'main'], nested);
+    await writeFile(path.join(nested, 'important.txt'), 'keep me\n');
+    await commitAll(nested, 'seed nested repo');
+  }
 
   await writeFile(skillFile(other, 'beta'), '# updated beta\n');
   await commitAll(other, 'update beta');
@@ -590,6 +614,8 @@ test('an unrelated pull ignores a non-colliding nested Git repository', async (t
 
   await pullRebase(vaultPath);
   assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# updated beta\n');
-  assert.equal(await readFile(path.join(nested, 'important.txt'), 'utf8'), 'keep me\n');
+  for (const nested of repos) {
+    assert.equal(await readFile(path.join(nested, 'important.txt'), 'utf8'), 'keep me\n');
+  }
   assert.deepEqual(await savedConflicts(vaultPath), []);
 });
