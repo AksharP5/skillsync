@@ -388,13 +388,14 @@ export async function vaultSkillNames(vaultPath) {
   return names.filter((name) => lstatSync(path.join(skillsDir, name, 'SKILL.md'), { throwIfNoEntry: false })?.isFile());
 }
 
-export async function buildRegistry(vaultPath, previousSkills = {}) {
+export async function buildRegistry(vaultPath, previousSkills = {}, checkedSkills) {
   const skillsDir = path.join(vaultPath, 'skills');
   const registry = emptyRegistry();
   const ignoredPaths = await ignoredSkillPaths(vaultPath);
   for (const skillName of await skillDirectories(skillsDir)) {
-    if (!await exists(path.join(skillsDir, skillName, 'SKILL.md'))) continue;
-    registry.skills[skillName] = await registryEntryForSkill(
+    if (!statSync(path.join(skillsDir, skillName, 'SKILL.md'), { throwIfNoEntry: false })) continue;
+    const readEntry = checkedSkills?.has(skillName) ? entryForCheckedSkill : registryEntryForSkill;
+    registry.skills[skillName] = await readEntry(
       vaultPath, skillName, ignoredPaths.get(skillName) ?? [], previousSkills[skillName],
     );
   }
@@ -426,16 +427,11 @@ export async function mergeRegistryConflict(vaultPath) {
   await saveRegistry(vaultPath, await buildRegistry(vaultPath, { ...sides[0], ...sides[1] }));
 }
 
-// The vault check already validates every skill, including ignored files.
 export async function registryForSync(vaultPath, { dryRun = false } = {}) {
   const { registry: before, skillNames } = await inspectVault(vaultPath, { verifyRegistry: false });
-  const ignoredPaths = await ignoredSkillPaths(vaultPath);
-  const after = emptyRegistry();
-  for (const name of skillNames) {
-    after.skills[name] = await entryForCheckedSkill(
-      vaultPath, name, ignoredPaths.get(name) ?? [], dryRun ? undefined : before?.skills?.[name],
-    );
-  }
+  // Reuse validation, but list the folders again because imports and deletions can finish during the scan.
+  const previousSkills = dryRun ? {} : before?.skills ?? {};
+  const after = await buildRegistry(vaultPath, previousSkills, new Set(skillNames));
   return dryRun ? after : refreshIfChanged(vaultPath, before, after);
 }
 

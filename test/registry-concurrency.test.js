@@ -45,13 +45,15 @@ test('concurrent imports publish exactly the successful skills and allow the res
   }
 });
 
-for (const [writer, update] of [
-  ['syncing', (vaultPath) => syncVault({ vaultPath, pull: false, pushChanges: false })],
+const sync = (vaultPath) => syncVault({ vaultPath, pull: false, pushChanges: false });
+for (const [writer, update, duringRead = 2] of [
+  ['syncing during validation', sync, 1],
+  ['syncing during hashing', sync],
   ['refreshing the registry', refreshChangedRegistryEntries],
   ['updating one entry', (vault) => ensureSkillInRegistry(vault, 'first')],
   ['rebuilding the registry', rebuildRegistry],
 ]) {
-  test(`${writer} preserves an import or deletion started while hashing a changed skill`, async (t) => {
+  test(`${writer} preserves an import or deletion started while reading a changed skill`, async (t) => {
     const root = await tempDir(t, 'skillsync-refresh-race-');
     const sourcePath = path.join(root, 'source');
     await mkdir(sourcePath);
@@ -71,7 +73,7 @@ for (const [writer, update] of [
       await scopedMock(t, 'readFile', async (read, file, ...args) => {
         const bytes = await read(file, ...args);
         // The skill check reads the file before the hash does.
-        if (file === changed && ++reads === 2) {
+        if (file === changed && ++reads === duringRead) {
           competed = true;
           await competingWrite().catch((error) => {
             if (error.code !== 'SKILLSYNC_LEASE_BUSY') throw error;
