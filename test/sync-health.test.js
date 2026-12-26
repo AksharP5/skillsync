@@ -1,14 +1,14 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, rename, writeFile } from 'node:fs/promises';
+import { readFile, rename, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
-import { runCli, writeCliConfig } from '../test-support/cli.js';
+import { cliEnv, cliPath, runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { tempDir } from '../test-support/temp-dir.js';
-import { git } from '../src/core/git.js';
+import { git, run } from '../src/core/git.js';
 import { syncVault } from '../src/core/sync.js';
 
 test('status and doctor report syncs that failed unseen, until one succeeds', async (t) => {
@@ -63,6 +63,28 @@ test('an assignment to a removed target is reported until it is uninstalled, eve
   await runCli(home, ['uninstall', 'alpha', '--target', 'gone']);
   await runCli(home, ['sync']);
   assert.equal((await runCli(home, ['status'])).stderr, '');
+});
+
+test('the suggested uninstall removes only the missing comma target', async (t) => {
+  const home = await tempDir(t, 'skillsync-missing-comma-target-');
+  const [vault, remote] = ['vault', 'remote.git'].map((name) => path.join(home, name));
+  await initGitVault(vault, remote);
+  const skill = "team's notes";
+  const { options } = await seedAssignedTarget(home, { skills: { [skill]: '# Notes\n' } });
+  const devicePath = path.join(vault, 'devices', `${options.deviceId}.json`);
+  const device = JSON.parse(await readFile(devicePath, 'utf8'));
+  device.installed[skill].push('codex,global');
+  await writeFile(devicePath, JSON.stringify(device));
+  await publishGitVault(vault, remote, 'seed');
+  await writeCliConfig(home, vault, options.deviceId);
+
+  const { stderr } = await runCli(home, ['sync']).catch((error) => error);
+  const command = stderr.match(/run (skillsync uninstall .+)\.$/m)?.[1];
+  assert.ok(command, stderr);
+  await assert.rejects(runCli(home, ['uninstall', skill, '--target', 'codex,global']), /Ambiguous --target/);
+  await symlink(cliPath, path.join(home, 'skillsync'));
+  await run('sh', ['-c', command], { env: cliEnv(home, { PATH: `${home}:${process.env.PATH}` }) });
+  assert.deepEqual(JSON.parse(await readFile(devicePath, 'utf8')).installed[skill], ['codex']);
 });
 
 test('other devices see a blocked copy as pending even when its assignment has not changed', async (t) => {

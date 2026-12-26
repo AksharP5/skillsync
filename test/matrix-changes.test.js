@@ -135,6 +135,29 @@ test('matrix rows tell skills with a long shared prefix apart', () => {
   assert.match(rows[1], /^quarterly.*….*-for-two +\| ✓/);
 });
 
+test('ten device keys fit the narrowest matrix', () => {
+  const devices = Array.from({ length: 10 }, (_, i) => ({ device_id: `dev-shared-${i}-tail` }));
+  const matrix = renderSkillDeviceMatrix({ skills: ['demo'], devices, maxWidth: 11 });
+  const sections = matrix.split('\n\n');
+  const notes = sections.pop().replaceAll('\n', '');
+  const headers = sections.map((section) => section.split('\n')[0].split(' | ')[1].trim());
+  assert.equal(new Set(headers).size, devices.length);
+  for (const [i, device] of devices.entries()) assert.ok(notes.includes(`${headers[i]} ${device.device_id}`));
+  for (const line of matrix.split('\n')) assert.ok(line.length <= 11, line);
+});
+
+test('a thousand skill keys fit beside long device names', () => {
+  const devices = ['a', 'b'].map((suffix) => ({ device_id: 'd'.repeat(114) + suffix }));
+  const skills = Array.from({ length: 1000 }, (_, i) => `skill-${i}-tail`).sort();
+  const matrix = renderSkillDeviceMatrix({ skills, devices, maxWidth: 120 });
+  const [first, second, notes] = matrix.split('\n\n');
+  assert.notEqual(first.split('\n')[0], second.split('\n')[0]);
+  const keys = first.split('\n').slice(2).map((row) => row.split(' | ')[0].trim());
+  assert.equal(new Set(keys).size, skills.length);
+  assert.ok(notes.includes(`${keys.at(-1)} ${skills.at(-1)}`));
+  for (const line of matrix.split('\n')) assert.ok(line.length <= 120, line);
+});
+
 test('a narrow matrix identifies skills and pending devices that differ only in the middle', () => {
   const skills = ['a', 'b'].map((letter) => `abcdefghijklmnopqrstuvwxyz---------------${letter}-installation-guide`);
   const devices = ['east', 'west'].map((side) => ({
