@@ -298,3 +298,31 @@ for (const [kind, operation] of [['regular-file', 'remove'], ['symlink-loop', 'm
     await runCli(home, ['sync', '--dry-run']);
   });
 }
+
+test('removing a healthy target finishes locally when a sibling link loops and blocks sync', async (t) => {
+  const { home, vault, deviceId, options } = await seedCliDevice(t);
+  const healthy = path.join(home, 'healthy');
+  const sibling = path.join(home, 'sibling');
+  const projection = path.join(healthy, 'example');
+  await makeSkill(path.join(vault, 'skills'), 'example');
+  await rebuildRegistry(vault);
+  await addTarget({ ...options, name: 'healthy', targetPath: healthy });
+  await addTarget({ ...options, name: 'sibling', targetPath: sibling });
+  await installSkill({ ...options, skillName: 'example', targets: ['healthy'] });
+  await syncVault({ ...options, pull: false, pushChanges: false });
+  assert.equal(await readFile(path.join(projection, 'SKILL.md'), 'utf8'), '# Skill\n');
+  await symlink(sibling, sibling, 'dir');
+
+  await assert.rejects(runCli(home, ['target', 'remove', 'healthy']), (error) => {
+    assert.match(error.stderr, /Removed target healthy locally/);
+    assert.match(error.stderr, /Skill target has a symlink loop: .*sibling/);
+    return true;
+  });
+  assert.deepEqual(Object.keys((await loadLocalDevice(vault, deviceId)).targets), ['sibling']);
+  await assert.rejects(readlink(projection), { code: 'ENOENT' });
+  assert.equal(await readlink(sibling), sibling);
+
+  await rm(sibling);
+  await runCli(home, ['sync']);
+  assert.equal((await loadLocalDevice(vault, deviceId)).targets.healthy, undefined);
+});
