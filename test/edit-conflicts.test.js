@@ -534,3 +534,52 @@ exec "$REAL_GIT" "$@"
     assert.equal(await readFile(backup.savedPath, 'utf8'), 'local edit\n');
   });
 }
+
+for (const [incoming, nestedPath, exclude] of [
+  ['sub', 'sub', 'sub/\n'],
+  ['sub/x', 'sub', 'sub/\n'],
+  ['dir', 'dir/sub', 'dir/\n'],
+]) {
+  test(`a pull stops before overwriting an ignored nested Git repository (${nestedPath} vs ${incoming})`, async (t) => {
+    const { vaultPath, other } = await twoDevices(t);
+    await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), exclude);
+    const nested = path.join(vaultPath, nestedPath);
+    await mkdir(nested, { recursive: true });
+    await git(['init', '--quiet', '-b', 'main'], nested);
+    await writeFile(path.join(nested, 'important.txt'), 'keep me\n');
+    await commitAll(nested, 'seed nested repo');
+    const original = (await git(['rev-parse', 'HEAD'], nested)).stdout;
+    await writeFile(path.join(nested, 'x'), 'local nested x\n');
+
+    const incomingPath = path.join(other, incoming);
+    await mkdir(path.dirname(incomingPath), { recursive: true });
+    await writeFile(incomingPath, 'upstream\n');
+    await commitAll(other, `add ${incoming}`);
+    await git(['push', '--quiet'], other);
+
+    await assert.rejects(pullRebase(vaultPath), new RegExp(`nested Git repository ${nestedPath}`));
+    assert.equal((await git(['rev-parse', 'HEAD'], nested)).stdout, original);
+    assert.equal(await readFile(path.join(nested, 'important.txt'), 'utf8'), 'keep me\n');
+    assert.equal(await readFile(path.join(nested, 'x'), 'utf8'), 'local nested x\n');
+    assert.deepEqual(await savedConflicts(vaultPath), []);
+  });
+}
+
+test('an unrelated pull ignores a non-colliding nested Git repository', async (t) => {
+  const { vaultPath, other } = await twoDevices(t);
+  await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), 'sub/\n');
+  const nested = path.join(vaultPath, 'sub');
+  await mkdir(nested);
+  await git(['init', '--quiet', '-b', 'main'], nested);
+  await writeFile(path.join(nested, 'important.txt'), 'keep me\n');
+  await commitAll(nested, 'seed nested repo');
+
+  await writeFile(skillFile(other, 'beta'), '# updated beta\n');
+  await commitAll(other, 'update beta');
+  await git(['push', '--quiet'], other);
+
+  await pullRebase(vaultPath);
+  assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# updated beta\n');
+  assert.equal(await readFile(path.join(nested, 'important.txt'), 'utf8'), 'keep me\n');
+  assert.deepEqual(await savedConflicts(vaultPath), []);
+});

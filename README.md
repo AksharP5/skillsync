@@ -647,6 +647,8 @@ Sync resolves conflicts in a private Git worktree. Agents keep reading the live 
 
 Conflicts in `registry.json`, `devices/` or device reports, such as two devices adding skills at once or both changing one device's assignments, are merged automatically. A merged device keeps every skill that either side assigned and drops every skill that either side unassigned. Each device's own version of its report wins. That includes changes left uncommitted by an earlier failed sync.
 
+If an incoming change would overwrite an ignored nested Git repository, sync stops and names the folder. Move the nested checkout outside the vault before retrying. Its local commits and untracked files stay in place until you move it.
+
 Finish or abort any merge, rebase, cherry-pick or revert in the vault before syncing. SkillSync leaves those operations alone even after you stage a resolution or run `sync --no-pull`. If a restart interrupts conflict resolution in SkillSync’s private worktree, the next sync retries in a fresh one.
 
 `skillsync doctor` reports Git locks on the vault index, `HEAD`, packed refs, the current branch and its upstream. Finish any active Git operation first. If Git crashed, confirm no process still owns the reported lock before removing it and retrying sync.
