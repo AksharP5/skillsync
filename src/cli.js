@@ -2284,6 +2284,20 @@ async function doctor() {
     if (repoOk) await assertGitWorktreeRoot(config.repoPath);
     healthy &&= repoOk;
     console.log(`${repoOk ? '✓' : '✗'} vault git repo`);
+    if (repoOk) {
+      const branch = await git(['symbolic-ref', '--quiet', 'HEAD'], config.repoPath)
+        .then(({ stdout }) => stdout.trim(), () => 'HEAD');
+      const { stdout: upstream } = await git(['for-each-ref', '--count=1', '--format=%(upstream)', branch], config.repoPath);
+      const locks = new Set(['index.lock', 'HEAD.lock', 'packed-refs.lock', branch + '.lock']);
+      if (upstream.trim()) locks.add(upstream.trim() + '.lock');
+      for (const name of locks) {
+        const { stdout } = await git(['rev-parse', '--git-path', name], config.repoPath);
+        const lock = path.resolve(config.repoPath, stdout.replace(/\n$/, ''));
+        if (!await pathInfo(lock)) continue;
+        console.log(`✗ Git lock at ${lock}. Finish any active Git operation. Remove this lock only if its process has stopped.`);
+        healthy = false;
+      }
+    }
     const result = await checkVault(config.repoPath);
     console.log(`✓ vault checked: ${result.skills} skills, ${result.files} files`);
     for (const [name, files] of await localOnlyFiles(config.repoPath)) {
