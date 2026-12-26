@@ -58,7 +58,8 @@ for (const [writer, update] of [
       const vaultPath = path.join(root, operation);
       await addSkillToVault({ vaultPath, sourcePath, name: 'first' });
       const changed = path.join(vaultPath, 'skills', 'first', 'z.txt');
-      await writeFile(changed, 'updated content');
+      // An asset large enough to suspend both the skill check and the hash during the read.
+      await writeFile(changed, Buffer.alloc(128 * 1024, 7));
       const competingWrite = () => operation === 'import'
         ? addSkillToVault({ vaultPath, sourcePath, name: 'second' })
         : deleteSkillFromVault({ vaultPath, skillName: 'first' });

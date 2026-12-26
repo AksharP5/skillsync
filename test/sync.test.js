@@ -13,7 +13,7 @@ import { addTarget, installSkill } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
-import { scopedMock } from '../test-support/scoped-fs-mock.js';
+import { observeFileReads } from '../test-support/scoped-fs-mock.js';
 
 for (const deviceId of [undefined, 'test-device']) {
   test(`sync refreshes changed skills ${deviceId ? 'and applies their copies' : 'without a device'}`, async (t) => {
@@ -46,9 +46,8 @@ for (const deviceId of [undefined, 'test-device']) {
     await utimes(registryPath, 1, 1);
     const unchangedMtime = (await stat(registryPath)).mtimeMs;
     let reads = 0;
-    await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+    await observeFileReads(t, (file) => {
       if (file === notes) reads++;
-      return readFile(file, ...args);
     }, () => syncVault(options));
     assert.ok(reads <= 2, `Read notes.json ${reads} times during local sync`);
     assert.deepEqual(await loadRegistry(vaultPath), after);
@@ -109,9 +108,8 @@ test('a pushing sync checks the vault again only when reconciliation leaves chan
   const head = (await git(['rev-parse', 'HEAD'], vaultPath)).stdout;
 
   let reads = 0;
-  await scopedMock(t, 'readFile', (readFile, file, ...args) => {
+  await observeFileReads(t, (file) => {
     if (file === notes) reads++;
-    return readFile(file, ...args);
   }, () => syncVault(options));
   assert.ok(reads <= 2, `Read notes.json ${reads} times during an idle sync`);
 

@@ -1,4 +1,4 @@
-import { lstatSync, readdirSync, statSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { chmod, cp, link, lstat, mkdir, open, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -170,6 +170,11 @@ function statContent(filePath) {
 /** Identifies a folder that SkillSync copied into an agent's skill folder. */
 export const OWNERSHIP_MARKER = '.skillsync-owned.json';
 
+// For small files, handing each open, stat, read and close to the thread pool costs more than the read.
+export async function readFileForScan(filePath, size) {
+  return size <= 64 * 1024 ? readFileSync(filePath) : readFile(filePath);
+}
+
 export async function hashDirectory(dirPath, { exclude = [], includeExecutableBits = false, legacy = false } = {}) {
   const excluded = new Set(exclude.map((relativePath) => relativePath.split(path.sep).join(path.posix.sep)));
   const files = listFiles(dirPath).sort()
@@ -217,7 +222,7 @@ async function hashFiles(dirPath, files, { includeExecutableBits, legacy }) {
         await file.close();
       }
     } else {
-      const content = await readFile(filePath);
+      const content = await readFileForScan(filePath, size);
       if (!legacy) hash.update(`${content.length}\0`);
       hash.update(content);
     }
