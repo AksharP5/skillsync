@@ -1222,7 +1222,8 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     console.log(`${profile.name} (${profile.plugins.length} plugins; auto-adopt ${profile.auto_adopt ? 'on' : 'off'})`);
     for (const selector of profile.plugins) {
       const source = marketplaceSources.get(selector.slice(selector.lastIndexOf('@') + 1));
-      console.log(source ? `- ${selector} (from ${source})` : `- ${selector}`);
+      if (source === null) console.log(`- ${selector} (unsupported marketplace source)`);
+      else console.log(source ? `- ${selector} (from ${source})` : `- ${selector}`);
     }
     if (removed.length) console.log(`removed: ${removed.join(', ')}`);
     return;
@@ -1333,6 +1334,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     deviceId,
     installed: localInspection.available ? localInspection.installed : null,
     marketplaces: localInspection.marketplaces,
+    warnings,
   });
   const profileByName = new Map(profiles.map(({ profile }) => [profile.name, profile]));
   const assignmentByDevice = new Map(assignments.map((assignment) => [assignment.device_id, assignment]));
