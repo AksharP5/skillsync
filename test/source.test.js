@@ -152,7 +152,8 @@ test('discovery preserves frontmatter names and nested folder defaults', async (
   const root = await tempDir();
   await writeFile(path.join(root, 'SKILL.md'), '---\nname: declared-root\n---\n# Root\n');
   await makeSkill(root, 'nested-default');
-  await makeSkill(root, 'nested-folder', '---\nname: declared-nested\n---\n# Nested\n');
+  const description = 'é'.repeat(35_000);
+  await makeSkill(root, 'nested-folder', `---\ndescription: ${description}\nname: declared-nested\n---\n# Nested\n`);
 
   const found = await discoverSkillFolders(root, { fullDepth: true });
   assert.deepEqual(found.map(({ name, relative }) => ({ name, relative })), [

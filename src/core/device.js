@@ -1,4 +1,4 @@
-import { constants, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { constants, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { access, lstat, mkdir, readlink, readdir, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
@@ -29,6 +29,7 @@ import {
   expandHome,
   hashDirectory,
   pathInfo,
+  readFileForScan,
   readJson,
   readSkillName,
   slugifySkillName,
@@ -1604,7 +1605,9 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
   if (!target?.path) return assignedTargets(device, skill.name).includes(targetName);
   const scanRoot = expandHome(target.scan_path || target.path);
   const detectedPath = path.resolve(scanRoot, skill.path || '.');
-  if (realpathOrResolve(path.dirname(detectedPath)) !== realpathOrResolve(expandHome(target.path))) return false;
+  const parent = path.dirname(detectedPath);
+  const installRoot = expandHome(target.path);
+  if (parent !== installRoot && realpathOrResolve(parent) !== realpathOrResolve(installRoot)) return false;
   const info = await projectionInfo(detectedPath, vaultPath);
   if (info.ownedSymlink) return path.basename(info.resolved) === skill.name;
   return info.ownedCopy && path.basename(detectedPath) === skill.name;
@@ -1663,10 +1666,10 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
     const markerInfo = scanEntryInfo(path.join(current, 'SKILL.md'));
     if (markerInfo?.isFile()) {
       const linked = path.dirname(canonical) === vaultSkills;
-      const marker = !linked && (await lstat(current)).isDirectory()
+      const marker = !linked && lstatSync(current).isDirectory()
         ? await ownedCopyMarker(current, vaultPath)
         : null;
-      const name = linked ? path.basename(canonical) : marker?.skill || await readSkillName(current);
+      const name = linked ? path.basename(canonical) : marker?.skill || await readSkillName(current, markerInfo.size);
       assertSafePathSegment(name, `Detected skill name at ${current}`);
       skills.push({
         name,
@@ -1679,7 +1682,9 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
 
     // Stop cycles without hiding distinct paths to the same skill.
     ancestors.add(canonical);
-    const entries = await readdir(current, { withFileTypes: true });
+    const entries = current === root
+      ? await readdir(current, { withFileTypes: true })
+      : readdirSync(current, { withFileTypes: true });
     const childVendor = vendor ?? (current === root ? undefined : vendorOfFolder(current, entries));
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name === 'node_modules') continue;
@@ -1705,7 +1710,7 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
 
 function scanEntryInfo(filePath) {
   try {
-    return statSync(filePath);
+    return statSync(filePath, { throwIfNoEntry: false });
   } catch (error) {
     if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
     throw error;
@@ -1869,7 +1874,7 @@ async function projectionStatus(info, mode, source, destination, sourceHash) {
 }
 
 async function projectionInfo(targetPath, vaultPath) {
-  const info = await pathInfo(targetPath, { bigint: true });
+  const info = lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
   const link = info?.isSymbolicLink() ? symlinkInfo(targetPath, vaultPath) : null;
   let ownedSymlink = Boolean(link?.skillName);
   if (ownedSymlink && link.skillName !== path.basename(targetPath)) {
@@ -1892,9 +1897,9 @@ async function projectionInfo(targetPath, vaultPath) {
 async function ownedCopyMarker(targetPath, vaultPath) {
   const markerPath = path.join(targetPath, OWNERSHIP_MARKER);
   try {
-    const info = await lstat(markerPath);
-    if (!info.isFile() || info.isSymbolicLink()) return null;
-    const marker = await readJson(markerPath);
+    const info = lstatSync(markerPath, { throwIfNoEntry: false });
+    if (!info?.isFile()) return null;
+    const marker = JSON.parse(await readFileForScan(markerPath, info.size, 'utf8'));
     return marker?.skill === path.basename(targetPath)
       && typeof marker?.vault === 'string'
       && path.resolve(marker.vault) === path.resolve(vaultPath)
