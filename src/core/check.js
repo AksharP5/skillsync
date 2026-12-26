@@ -147,7 +147,7 @@ async function inspectTree(rootPath, {
   }
 
   walk(rootPath);
-  // Maps each skill folder to a [path in the folder, stats] pair for every file in it.
+  // Maps each skill folder to a [path in the folder, stats] pair for every file in it, sorted by path.
   const skills = new Map();
   const report = (relative, problems) => errors.push(...problems.map((problem) => `${problem}: ${relative}`));
   for (const { path: filePath, relative, info } of files) {
@@ -164,6 +164,8 @@ async function inspectTree(rootPath, {
     )));
   }
   for (const [folder, members] of skills) {
+    // The walk's order depends on the locale, which can differ between the daemon and a terminal.
+    members.sort(([left], [right]) => (left < right ? -1 : 1));
     const directory = path.join(rootPath, folder);
     const found = await readUnlessUnchanged('skill', directory, members, async () => {
       const problems = [];

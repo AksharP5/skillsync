@@ -243,3 +243,19 @@ test('an unreadable or older cache file is ignored and replaced', async (t) => {
     assert.ok(entries.every(([key]) => key !== 'file:x'));
   }
 });
+
+test('processes with different locales share remembered results', async (t) => {
+  const { vaultPath, notes } = await createVault(t);
+  const skill = path.dirname(notes);
+  await writeFile(path.join(skill, 'check.md'), 'x\n');
+  await writeFile(path.join(skill, 'form.md'), 'x\n');
+  await refreshChangedRegistryEntries(vaultPath);
+  settleFiles(t);
+  const check = () => withVaultContentCache(vaultPath, () => checkVault(vaultPath));
+  const compare = String.prototype.localeCompare;
+  // Czech sorts "ch" after "h".
+  t.mock.method(String.prototype, 'localeCompare', function inEnglish(other) { return compare.call(this, other, 'en'); });
+  await check();
+  t.mock.method(String.prototype, 'localeCompare', function inCzech(other) { return compare.call(this, other, 'cs'); });
+  assert.equal(await countReads(t, [notes], check), 0);
+});

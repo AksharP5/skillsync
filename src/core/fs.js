@@ -202,8 +202,8 @@ export async function readFileForScan(filePath, size, encoding) {
 }
 
 /**
- * `inspected` holds a [relative path, BigInt stats] pair for every regular file a check of this folder just
- * found, and the `expected` hash. The folder is not listed again when remembered contents confirm that hash.
+ * `inspected` holds a [relative path, BigInt stats] pair, sorted by path, for every regular file a
+ * check of this folder just found, and the `expected` hash. The folder is not listed again when remembered contents confirm that hash.
  */
 export async function hashDirectory(dirPath, {
   exclude = [], includeExecutableBits = false, legacy = false, fresh = false, inspected,
@@ -211,8 +211,7 @@ export async function hashDirectory(dirPath, {
   const excluded = new Set(exclude.map((relativePath) => relativePath.split(path.sep).join(path.posix.sep)));
   const algorithm = `${includeExecutableBits ? 'sha256-exec' : 'sha256'}${legacy ? '' : '-v2'}`;
   if (inspected) {
-    const stats = inspected.files.filter(([name]) => !excluded.has(name) && path.posix.basename(name) !== '.DS_Store')
-      .sort(([left], [right]) => (left < right ? -1 : 1));
+    const stats = inspected.files.filter(([name]) => !excluded.has(name) && path.posix.basename(name) !== '.DS_Store');
     const digest = recall(algorithm, dirPath, stats);
     if (digest !== undefined && `${algorithm}:${digest}` === inspected.expected) return inspected.expected;
   }
