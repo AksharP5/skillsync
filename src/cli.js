@@ -1101,8 +1101,9 @@ function projectionDetailLabel(projection) {
   return `${prefix} (${projection.status})`;
 }
 
-async function requireKnownDevice(vaultPath, deviceId) {
-  const devices = await listDevices(vaultPath);
+async function requireKnownDevice(vaultPath, deviceId, { forDisplay = false } = {}) {
+  // Edits still check the whole inventory before making changes.
+  const devices = await listDevices(vaultPath, forDisplay ? { only: deviceId } : undefined);
   const device = devices.find((candidate) => candidate.device_id === deviceId);
   if (!device) throw new Error(`Unknown device: ${deviceId}`);
   return device;
@@ -1145,7 +1146,7 @@ async function installedCommand({ flags }) {
   const config = await configured();
   const registry = await refreshChangedRegistryEntries(config.repoPath);
   const deviceId = requestedDeviceId(config, flags);
-  const known = await requireKnownDevice(config.repoPath, deviceId);
+  const known = await requireKnownDevice(config.repoPath, deviceId, { forDisplay: true });
   const device = deviceId === config.deviceId ? await withoutLocalVendorSkills(config.repoPath, known) : known;
   const localByName = await localSkillsByName(device, Object.keys(registry.skills));
   const isLocalDevice = deviceId === config.deviceId;
@@ -2061,7 +2062,7 @@ async function deviceCommand({ subcommand, args: [deviceId] }) {
     return;
   }
   if (subcommand === 'show') {
-    const device = await requireKnownDevice(config.repoPath, deviceId);
+    const device = await requireKnownDevice(config.repoPath, deviceId, { forDisplay: true });
     console.log(`Device: ${device.display_name} (${device.device_id})`);
     console.log(`State: ${deviceApplyState(device)}`);
     console.log(`Managed skills: ${assignedSkillNames(device).size}`);

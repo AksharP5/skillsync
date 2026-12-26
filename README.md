@@ -520,7 +520,10 @@ List registered devices and their sync state:
 ```bash
 skillsync device list
 skillsync device show workstation
+skillsync installed --device workstation
 ```
+
+`device show` and `installed` look up the selected device by its exact ID. You can still inspect it when another device has a malformed report. `device list` checks every device and reports the file that needs repair.
 
 Assign or remove a skill on another device:
 
