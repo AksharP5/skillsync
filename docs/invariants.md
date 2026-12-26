@@ -78,6 +78,8 @@ Assume a write leaves the file's change time less than one minute behind the clo
 
 The assumption can fail, for example on a filesystem that never updates change times for mapped writes, or if a folder is swapped for another and back during a read. So remembered results only decide that there is nothing to do. SkillSync clears the record and rereads the vault before committing or pushing. It rereads a local skill or managed copy before replacing or removing it. Checks of a managed copy or its backup leave results for unrelated files intact. A wrong result can delay noticing an edit but cannot publish or overwrite one. [Wrong results](../test/content-cache.test.js)
 
+The vault check and the content hash each keep one result per skill, compared with the same directory listing. An edit reads that skill's other files again, except that the check keeps a separate result for each file over 1 MiB.
+
 The record is keyed to the SkillSync version, so changed checks or hash formats start empty. An unreadable record counts as empty. `skillsync check` and `skillsync doctor` do not use it. [Edits, renames, links and damaged records](../test/content-cache.test.js)
 
 ## Skill source classifications
