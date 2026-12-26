@@ -709,20 +709,23 @@ async function removeOwnedTargetProjections({ vaultPath, device, name, afterAppl
     roots: approvedProjectionRoots(device),
     afterApply,
     plan: async () => {
+      // An explicit move or removal can detach an unusable path. Never touch
+      // the file or broken link that now occupies the former directory.
+      const entries = await readdir(targetPath).catch((error) => {
+        if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return [];
+        throw error;
+      });
+      if (!entries.length) return [];
       const registry = await loadRegistry(vaultPath);
       const operations = [];
       const canonicalPath = canonicalTargetRoot(targetPath);
       const sharedTargets = new Set();
       for (const [targetName, target] of Object.entries(device.targets)) {
         if (targetName !== name
-          && canonicalTargetRoot(expandHome(target.path)) === canonicalPath) {
+          && safeCanonicalTargetRoot(expandHome(target.path)) === canonicalPath) {
           sharedTargets.add(targetName);
         }
       }
-      const entries = await readdir(targetPath).catch((error) => {
-        if (error.code === 'ENOENT') return [];
-        throw error;
-      });
       const retained = (skill) => assignedTargets(device, skill).some((targetName) => sharedTargets.has(targetName));
       for (const skillName of entries) {
         if (retained(skillName)) continue;

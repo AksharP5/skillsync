@@ -2094,7 +2094,10 @@ async function target({ subcommand, args: [name, value], flags, config: menuConf
     await setTargetAutoImport({ ...targetOptions, enabled: value === 'on' });
     message = `Auto-adoption for ${name}: ${value}`;
   }
-  await publishLocalChanges(config);
+  await publishLocalChanges(config).catch((error) => {
+    if (subcommand === 'remove') console.warn(`${message} locally. Resolve the error below and run skillsync sync.`);
+    throw error;
+  });
   console.log(message);
 }
 
