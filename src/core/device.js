@@ -726,11 +726,12 @@ async function removeOwnedTargetProjections({ vaultPath, device, name, afterAppl
           sharedTargets.add(targetName);
         }
       }
+      const shouldRemove = projectionRemovalCheck({ vaultPath, device, registry });
       const retained = (skill) => assignedTargets(device, skill).some((targetName) => sharedTargets.has(targetName));
       for (const skillName of entries) {
         if (retained(skillName)) continue;
         const destination = path.join(targetPath, skillName);
-        if (!await shouldRemoveProjection({ vaultPath, device, registry, destination, retained })) continue;
+        if (!await shouldRemove(destination, retained)) continue;
         operations.push({ type: 'remove', destination, skillName, targetNames: [name] });
       }
       return operations;
@@ -1213,6 +1214,7 @@ export async function planLinks({
   const required = new Set(requiredSkills);
   const blockFor = (skillName) => blockedPathHandler(skipBlockedPaths && !required.has(skillName), blockedPaths);
   const sourceHashes = new Map(plannedSourceHashes);
+  const shouldRemove = projectionRemovalCheck({ vaultPath, device, registry, discardLocalChanges });
   for (const group of targetGroups.values()) {
     const entries = group.targetInfo
       ? await readdir(group.targetPath, { withFileTypes: true })
@@ -1221,9 +1223,7 @@ export async function planLinks({
     for (const entry of entries) {
       if (retained(entry.name)) continue;
       const destination = path.join(group.targetPath, entry.name);
-      if (!await shouldRemoveProjection({
-        vaultPath, device, registry, destination, retained, discardLocalChanges,
-      }).catch(blockFor(entry.name))) continue;
+      if (!await shouldRemove(destination, retained).catch(blockFor(entry.name))) continue;
       operations.push({
         type: 'remove',
         change: 'remove',
@@ -1731,61 +1731,74 @@ async function copyState({ destination, marker, sourceHash }) {
   };
 }
 
-// Only follow shortcuts that currently deliver this skill. A direct projection
-// being removed is itself the first link, so check dependencies after that hop.
-function dependentShortcut(device, destination, source) {
-  const targets = assignedTargets(device, path.basename(source));
-  if (!targets.length) return null;
-  const removed = lstatSync(destination, { bigint: true });
-  for (const name of targets) {
-    const target = device.targets[name];
-    if (!target?.path || target.mode === 'copy') continue;
-    const shortcut = path.join(expandHome(target.path), path.basename(source));
-    if (reachablePath(shortcut) !== source) continue;
-    const seen = new Set();
-    const pending = [shortcut];
-    while (pending.length) {
-      const current = pending.pop();
-      const entry = lstatSync(current, { bigint: true });
-      if (!entry.isSymbolicLink()) continue;
-      if (current !== shortcut && entry.dev === removed.dev && entry.ino === removed.ino) return shortcut;
-      const key = `${entry.dev}:${entry.ino}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      // lstat follows links before a slash. Inspect each component before
-      // the filesystem follows it, preserving ".." after a directory link.
-      const linked = readlinkSync(current);
-      let prefix = path.isAbsolute(linked) ? '' : path.dirname(current);
-      for (const part of linked.split(path.sep)) {
-        if (!part || part === '.') continue;
-        prefix += path.sep + part;
-        if (part !== '..') pending.push(prefix);
-      }
+// A shortcut to beta can pass through alpha/../beta. Record each link the
+// assigned shortcuts depend on, excluding the shortcuts themselves.
+function shortcutDependencies(vaultPath, device) {
+  const dependencies = new Map();
+  const skills = realpathOrResolve(path.join(vaultPath, 'skills'));
+  for (const [skill, targets] of Object.entries(device.installed)) {
+    assertSafePathSegment(skill, 'Skill name');
+    for (const name of targets) {
+      const target = device.targets[name];
+      if (!target?.path || target.mode === 'copy') continue;
+      const shortcut = path.join(expandHome(target.path), skill);
+      const source = path.join(skills, skill);
+      if (reachablePath(shortcut) !== source) continue;
+      recordShortcutLinks(shortcut, source, dependencies);
     }
   }
-  return null;
+  return dependencies;
 }
 
-async function shouldRemoveProjection({
-  vaultPath, device, registry, destination, retained, discardLocalChanges = false,
-}) {
-  const info = await projectionInfo(destination, vaultPath);
-  if (!info.ownedCopy) {
-    if (!info.ownedSymlink || retained(path.basename(info.resolved))) return false;
-    const shortcut = info.reachable && dependentShortcut(device, destination, info.resolved);
-    if (shortcut) {
-      throw blockedPathError(`Removing ${destination} would break the assigned shortcut ${shortcut}. Move the shortcut aside and run skillsync sync to install a direct link.`);
+function recordShortcutLinks(shortcut, source, dependencies) {
+  const pending = [shortcut];
+  while (pending.length) {
+    const current = pending.pop();
+    const entry = lstatSync(current, { bigint: true });
+    if (!entry.isSymbolicLink()) continue;
+    if (current !== shortcut) {
+      const key = `${entry.dev}:${entry.ino}`;
+      if (dependencies.has(key)) continue;
+      dependencies.set(key, shortcut);
     }
-    return true;
+    const linked = readlinkSync(current);
+    const parent = path.dirname(current);
+    if (current === shortcut && linked === path.relative(realpathSync.native(parent), source)) continue;
+    // lstat follows links before a slash. Inspect each component before
+    // the filesystem follows it, preserving ".." after a directory link.
+    let prefix = path.isAbsolute(linked) ? '' : parent;
+    for (const part of linked.split(path.sep)) {
+      if (!part || part === '.') continue;
+      prefix += path.sep + part;
+      if (part !== '..') pending.push(prefix);
+    }
   }
-  forgetContent();
-  const { drifted } = await copyState({
-    destination,
-    marker: info.copyMarker,
-    sourceHash: registry.skills[path.basename(destination)]?.hash,
-  });
-  if (drifted && !discardLocalChanges) throw copyDriftError(destination);
-  return true;
+}
+
+function projectionRemovalCheck({ vaultPath, device, registry, discardLocalChanges = false }) {
+  let dependencies;
+  return async (destination, retained) => {
+    const info = await projectionInfo(destination, vaultPath);
+    if (!info.ownedCopy) {
+      if (!info.ownedSymlink || retained(path.basename(info.resolved))) return false;
+      if (!info.reachable) return true;
+      dependencies ??= shortcutDependencies(vaultPath, device);
+      const { dev, ino } = lstatSync(destination, { bigint: true });
+      const shortcut = dependencies.get(`${dev}:${ino}`);
+      if (shortcut) {
+        throw blockedPathError(`Removing ${destination} would break the assigned shortcut ${shortcut}. Move the shortcut aside and run skillsync sync to install a direct link.`);
+      }
+      return true;
+    }
+    forgetContent();
+    const { drifted } = await copyState({
+      destination,
+      marker: info.copyMarker,
+      sourceHash: registry.skills[path.basename(destination)]?.hash,
+    });
+    if (drifted && !discardLocalChanges) throw copyDriftError(destination);
+    return true;
+  };
 }
 
 function realpathOrResolve(targetPath) {
@@ -1806,36 +1819,31 @@ function reachablePath(targetPath) {
   }
 }
 
-function symlinkDestination(targetPath, linked) {
-  // Keep ".." intact so the filesystem resolves it relative to the physical parent.
-  return path.isAbsolute(linked) ? linked : path.dirname(targetPath) + path.sep + linked;
-}
-
 function symlinkInfo(targetPath, vaultPath) {
   try {
     const linked = readlinkSync(targetPath);
     const canonical = reachablePath(targetPath);
-    // A dangling link resolves from the folder that really holds it. Older versions wrote
-    // links relative to the configured alias instead, so either reading counts as owned.
-    const candidates = canonical
-      ? [canonical]
-      : [
-        path.resolve(realpathOrResolve(path.dirname(targetPath)), linked),
-        path.resolve(path.dirname(targetPath), linked),
-      ];
     const vaultSkills = path.resolve(vaultPath, 'skills');
     const canonicalVaultSkills = realpathOrResolve(vaultSkills);
-    // SkillSync writes normalized links. A user's "link/../skill" can pass
-    // through another agent even when its parent resolves to the vault.
-    const firstHop = symlinkDestination(targetPath, linked);
-    const direct = path.normalize(linked) !== linked || (canonical && reachablePath(path.dirname(firstHop)) !== canonicalVaultSkills)
-      ? null
-      : candidates.find((candidate) => [vaultSkills, canonicalVaultSkills].includes(path.dirname(candidate)));
+    // Resolve the physical parent first. An alias in the link text belongs
+    // to the user even if it ultimately reaches the vault.
+    const parent = path.dirname(targetPath);
+    const firstHop = path.resolve(realpathOrResolve(parent), linked);
+    const inVault = (file) => [vaultSkills, canonicalVaultSkills].includes(path.dirname(file));
+    let direct;
+    if (path.normalize(linked) === linked) {
+      if (inVault(firstHop) && (!canonical || inVault(canonical))) direct = canonical ?? firstHop;
+      // Older releases wrote relative links from the configured target alias.
+      if (!canonical && !direct) {
+        const legacy = path.resolve(parent, linked);
+        if (inVault(legacy)) direct = legacy;
+      }
+    }
     // An assignment can repair an old link to a deleted skill, even if its name has changed.
     const deletedSource = Boolean(direct && !canonical && !lstatSync(direct, { throwIfNoEntry: false }));
     const skill = direct && (deletedSource || scanEntryInfo(path.join(direct, 'SKILL.md'))?.isFile());
     return {
-      resolved: direct ?? candidates[0],
+      resolved: canonical ?? direct ?? firstHop,
       reachable: Boolean(canonical),
       skillName: skill ? path.basename(direct) : null,
       deletedSource,
