@@ -2,6 +2,7 @@
 import { constants } from 'node:fs';
 import { access, mkdir, readdir, realpath, writeFile } from 'node:fs/promises';
 import { homedir, platform } from 'node:os';
+import { setTimeout } from 'node:timers/promises';
 import path from 'node:path';
 
 import { loadConfig, saveConfig, defaultRepoPath } from './core/config.js';
@@ -2300,6 +2301,9 @@ async function doctor() {
   if (!healthy) process.exitCode = 1;
 }
 
+// The service manager reports success as soon as the process exists, before a broken daemon exits.
+const SERVICE_START_MS = 2000;
+
 async function service() {
   const invocation = await daemonInvocation();
   if (platform() === 'darwin') {
@@ -2320,6 +2324,11 @@ async function service() {
     await run('launchctl', ['bootout', `${domain}/${label}`]).catch(() => {});
     await bootstrapLaunchAgent({ domain, plistPath });
     await run('launchctl', ['kickstart', '-k', `${domain}/${label}`]);
+    await setTimeout(SERVICE_START_MS);
+    const { stdout } = await run('launchctl', ['print', `${domain}/${label}`]);
+    if (!/^\s*pid = \d+/m.test(stdout)) {
+      throw new Error(`Installed ${plistPath}, but the daemon stopped right after it started. See ${logPath}`);
+    }
     console.log(`Installed LaunchAgent: ${plistPath}\nLog: ${logPath}`);
     return;
   }
@@ -2331,6 +2340,10 @@ async function service() {
   await run('systemctl', ['--user', 'daemon-reload']);
   await run('systemctl', ['--user', 'enable', 'skillsync.service']);
   await run('systemctl', ['--user', 'restart', 'skillsync.service']);
+  await setTimeout(SERVICE_START_MS);
+  await run('systemctl', ['--user', 'is-active', 'skillsync.service']).catch(() => {
+    throw new Error(`Installed ${unitPath}, but the daemon stopped right after it started. See: journalctl --user -u skillsync.service -n 20`);
+  });
   console.log(`Installed systemd user service: ${unitPath}`);
 }
 
@@ -2405,7 +2418,7 @@ async function daemon({ flags }) {
       console.error(`[${new Date().toISOString()}] sync failed: ${error.message}`);
     }
     clearInterval(watchdog);
-    await new Promise((resolve) => setTimeout(resolve, interval));
+    await setTimeout(interval);
   }
 }
 

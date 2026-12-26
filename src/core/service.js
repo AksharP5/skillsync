@@ -76,9 +76,11 @@ function xmlEscape(value) {
 }
 
 function servicePath(command, pathValue) {
+  const directory = path.dirname(command);
+  const entries = splitPath(pathValue);
   return [
-    path.dirname(command),
-    ...splitPath(pathValue),
+    ...entries.includes(directory) ? [] : [directory],
+    ...entries,
     '/usr/bin',
     '/bin',
     '/usr/sbin',
@@ -115,9 +117,11 @@ export function renderSystemdUserService({
   args = [],
   pathValue = process.env.PATH,
 }) {
+  // systemd refuses quotes, backslashes and control characters in the program's own path, but not in its arguments.
+  const [program, ...programArgs] = /["'\\\x00-\x1f]/.test(command) ? ['/usr/bin/env', command, ...args] : [command, ...args];
   const invocation = [
-    systemdQuote(command),
-    ...args.map((argument) => systemdQuote(argument).replaceAll('$', () => '$$')),
+    systemdQuote(program),
+    ...programArgs.map((argument) => systemdQuote(argument).replaceAll('$', () => '$$')),
   ].join(' ');
   const environmentPath = servicePath(command, pathValue);
   return `[Unit]\nDescription=SkillSync daemon\n\n[Service]\nType=simple\nEnvironment=${systemdQuote(`PATH=${environmentPath}`)}\nExecStart=${invocation}\nRestart=always\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n`;
