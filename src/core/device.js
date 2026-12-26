@@ -1,4 +1,4 @@
-import { constants, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { constants, lstatSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { access, lstat, mkdir, readlink, readdir, realpath, stat } from 'node:fs/promises';
 import { hostname } from 'node:os';
 import path from 'node:path';
@@ -408,6 +408,7 @@ function normalizeReportedState(value, deviceId, { legacy = false } = {}) {
     device_id: deviceId,
     display_name: value?.display_name || value?.device_id || deviceId,
     applied_generation: nonNegativeInteger(value?.applied_generation),
+    ...(value?.blocked === true ? { blocked: true } : {}),
     targets: normalizeTargets(value?.targets, { defaultAutoImport: !legacy }),
     detected: value?.detected && typeof value.detected === 'object' ? value.detected : {},
     instructions: normalizeInstructionFields(value?.instructions, { reported: true }),
@@ -420,6 +421,7 @@ function reportedStateFromDevice(device) {
     device_id: device.device_id,
     display_name: device.display_name,
     applied_generation: device.applied_generation,
+    ...(device?.blocked === true ? { blocked: true } : {}),
     targets: serializeReportedTargets(device.targets),
     detected: serializeReportedDetected(device.detected),
     instructions: reportedInstructionsFromDevice(device.instructions),
@@ -434,6 +436,7 @@ function normalizeDevice(device) {
     display_name: device?.display_name || device?.device_id || normalizedDeviceId,
     desired_generation: nonNegativeInteger(device?.desired_generation),
     applied_generation: nonNegativeInteger(device?.applied_generation),
+    ...(device?.blocked === true ? { blocked: true } : {}),
     targets: normalizeTargets(device?.targets),
     ...(device.sharing ? { sharing: device.sharing } : {}),
     installed: normalizeInstalled(device?.installed),
@@ -711,10 +714,11 @@ async function removeOwnedTargetProjections({ vaultPath, device, name, afterAppl
         if (error.code === 'ENOENT') return [];
         throw error;
       });
+      const retained = (skill) => assignedTargets(device, skill).some((targetName) => sharedTargets.has(targetName));
       for (const skillName of entries) {
-        if (assignedTargets(device, skillName).some((targetName) => sharedTargets.has(targetName))) continue;
+        if (retained(skillName)) continue;
         const destination = path.join(targetPath, skillName);
-        if (!await shouldRemoveProjection({ vaultPath, registry, destination, skillName })) continue;
+        if (!await shouldRemoveProjection({ vaultPath, registry, destination, retained })) continue;
         operations.push({ type: 'remove', destination, skillName, targetNames: [name] });
       }
       return operations;
@@ -1159,11 +1163,12 @@ export async function planLinks({
     const entries = targetInfo
       ? await readdir(group.targetPath, { withFileTypes: true })
       : [];
+    const retained = (skill) => group.desired.has(skill);
     for (const entry of entries) {
-      if (group.desired.has(entry.name)) continue;
+      if (retained(entry.name)) continue;
       const destination = path.join(group.targetPath, entry.name);
       if (!await shouldRemoveProjection({
-        vaultPath, registry, destination, skillName: entry.name, discardLocalChanges,
+        vaultPath, registry, destination, retained, discardLocalChanges,
       }).catch(blockFor(entry.name))) continue;
       operations.push({
         type: 'remove',
@@ -1179,14 +1184,12 @@ export async function planLinks({
       const source = path.join(vaultPath, 'skills', skillName);
       const destination = path.join(group.targetPath, skillName);
       const info = await projectionInfo(destination, vaultPath);
-      if (info.resolved && !info.reachable && !info.ownedSymlink) {
+      const unmanaged = info.exists && !info.ownedSymlink && !info.ownedCopy && !info.deletedSource;
+      if (unmanaged && info.resolved && !info.reachable) {
         block(blockedPathError(`Refusing to overwrite unmanaged target path: ${destination} (broken link to ${info.resolved}). Repair or remove the link and retry.`));
         continue;
       }
-      if (info.exists
-        && !info.ownedSymlink
-        && !info.ownedCopy
-        && !approvedReplacements.has(canonicalTargetRoot(destination))) {
+      if (unmanaged && !approvedReplacements.has(canonicalTargetRoot(destination))) {
         block(blockedPathError(`Refusing to overwrite unmanaged target path: ${destination}. Move or remove it and retry.`));
         continue;
       }
@@ -1302,7 +1305,10 @@ export async function markDeviceApplied({
     const device = await loadLocalDevice(vaultPath, deviceId);
     // Other devices keep seeing changes as pending until every path has them.
     const appliedGeneration = blocked ? device.applied_generation : generation ?? device.desired_generation;
-    if (detected === undefined && device.applied_generation === appliedGeneration) return device;
+    if (detected === undefined && device.applied_generation === appliedGeneration && Boolean(device.blocked) === blocked) {
+      return device;
+    }
+    device.blocked = blocked;
     if (detected !== undefined) device.detected = detected;
     device.applied_generation = appliedGeneration;
     await persistLocalReportedDevice(vaultPath, device);
@@ -1506,10 +1512,10 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
   if (!target?.path) return assignedTargets(device, skill.name).includes(targetName);
   const scanRoot = expandHome(target.scan_path || target.path);
   const detectedPath = path.resolve(scanRoot, skill.path || '.');
-  if (path.basename(detectedPath) !== skill.name) return false;
   if (realpathOrResolve(path.dirname(detectedPath)) !== realpathOrResolve(expandHome(target.path))) return false;
   const info = await projectionInfo(detectedPath, vaultPath);
-  return info.ownedSymlink || info.ownedCopy;
+  if (info.ownedSymlink) return path.basename(info.resolved) === skill.name;
+  return info.ownedCopy && path.basename(detectedPath) === skill.name;
 }
 
 export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId() }) {
@@ -1638,19 +1644,15 @@ async function copyState({ destination, marker, sourceHash }) {
 }
 
 async function shouldRemoveProjection({
-  vaultPath, registry, destination, skillName, discardLocalChanges = false,
+  vaultPath, registry, destination, retained, discardLocalChanges = false,
 }) {
   const info = await projectionInfo(destination, vaultPath);
-  // SkillSync names its links after the skill. A link with another name is the user's own shortcut.
-  if (!info.ownedCopy) {
-    const spelling = (name) => name.normalize('NFC').toLowerCase();
-    return info.ownedSymlink && spelling(path.basename(info.resolved)) === spelling(skillName);
-  }
+  if (!info.ownedCopy) return info.ownedSymlink && !retained(path.basename(info.resolved));
   forgetContent();
   const { drifted } = await copyState({
     destination,
     marker: info.copyMarker,
-    sourceHash: registry.skills[skillName]?.hash,
+    sourceHash: registry.skills[path.basename(destination)]?.hash,
   });
   if (drifted && !discardLocalChanges) throw copyDriftError(destination);
   return true;
@@ -1688,12 +1690,15 @@ function symlinkInfo(targetPath, vaultPath) {
       ];
     const vaultSkills = path.resolve(vaultPath, 'skills');
     const canonicalVaultSkills = realpathOrResolve(vaultSkills);
-    const insideVault = (candidate) => [vaultSkills, canonicalVaultSkills]
-      .some((root) => candidate.startsWith(root + path.sep));
+    const direct = candidates.find((candidate) => [vaultSkills, canonicalVaultSkills].includes(path.dirname(candidate)));
+    // An assignment can repair an old link to a deleted skill, even if its name has changed.
+    const deletedSource = Boolean(direct && !canonical && !lstatSync(direct, { throwIfNoEntry: false }));
+    const skill = direct && (deletedSource || scanEntryInfo(path.join(direct, 'SKILL.md'))?.isFile());
     return {
-      resolved: candidates.find(insideVault) ?? candidates[0],
+      resolved: direct ?? candidates[0],
       reachable: Boolean(canonical),
-      owned: candidates.some(insideVault),
+      skillName: skill ? path.basename(direct) : null,
+      deletedSource,
     };
   } catch (error) {
     if (error.code === 'ENOENT') return null;
@@ -1715,12 +1720,19 @@ async function projectionStatus(info, mode, source, destination, sourceHash) {
 }
 
 async function projectionInfo(targetPath, vaultPath) {
-  const info = await pathInfo(targetPath);
+  const info = await pathInfo(targetPath, { bigint: true });
   const link = info?.isSymbolicLink() ? symlinkInfo(targetPath, vaultPath) : null;
+  let ownedSymlink = Boolean(link?.skillName);
+  if (ownedSymlink && link.skillName !== path.basename(targetPath)) {
+    // Compare the links themselves. Different shortcuts can point at the same skill.
+    ownedSymlink = info.nlink === 1n
+      && (await aliasesOfSkillEntry(path.dirname(targetPath), info, [link.skillName])).length > 0;
+  }
   const copyMarker = info?.isDirectory() ? await ownedCopyMarker(targetPath, vaultPath) : null;
   return {
     exists: Boolean(info),
-    ownedSymlink: Boolean(link?.owned),
+    ownedSymlink,
+    deletedSource: Boolean(link?.deletedSource),
     ownedCopy: Boolean(copyMarker),
     copyMarker,
     reachable: Boolean(link?.reachable),

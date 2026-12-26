@@ -12,7 +12,7 @@ import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
-for (const state of ['committed', 'uncommitted', 'left in conflict by a killed sync', 'left in a rebase by a killed sync']) {
+for (const state of ['committed', 'uncommitted', 'left in conflict by a killed sync', 'left in a manual rebase']) {
   test(`sync merges assignments that two devices changed at once (${state})`, async (t) => {
     const root = await tempDir(t, 'skillsync-assignment-conflict-');
     const [remote, vaultPath, other] = ['remote.git', 'vault', 'other'].map((name) => path.join(root, name));
@@ -40,39 +40,27 @@ for (const state of ['committed', 'uncommitted', 'left in conflict by a killed s
 
     await installSkill({ ...laptop, skillName: 'mine', targets: ['claude', 'codex'] });
     await uninstallSkill({ ...laptop, skillName: 'removed-here' });
-    if (['committed', 'left in a rebase by a killed sync'].includes(state)) {
+    if (['committed', 'left in a manual rebase'].includes(state)) {
       await git(['commit', '--quiet', '-am', 'laptop'], vaultPath);
     }
     if (state.startsWith('left')) {
       await git(['pull', '--quiet', '--rebase', '--autostash'], vaultPath).catch(() => {});
       assert.match(await readFile(path.join(vaultPath, 'devices', 'laptop.json'), 'utf8'), /^<<<<<<< /m);
     }
-    if (state === 'left in a rebase by a killed sync') {
-      // A rebase that SkillSync did not start, or that Git may still be running, is left alone.
-      await assert.rejects(syncVault(laptop), /Unresolved Git conflicts/);
+    if (state === 'left in a manual rebase') {
+      // Even an old SkillSync pull record naming this exact commit cannot prove ownership.
       const record = await gitPrivatePath(vaultPath, 'pull.json');
       const { stdout: head } = await git(['rev-parse', 'main'], vaultPath);
       const started = new Date(Date.now() - 180_000);
-      for (const [start, minutes] of [[head, 0], [`${head.trim()}~`, 3]]) {
-        const { stdout } = await git(['rev-parse', start.trim()], vaultPath);
-        await writeFile(record, JSON.stringify({ head: stdout.trim() }));
-        if (minutes) await utimes(record, started, started);
-        await assert.rejects(syncVault(laptop), /Unresolved Git conflicts/);
-      }
       await writeFile(record, JSON.stringify({ head: head.trim() }));
       await utimes(record, started, started);
-
-      // Undoing the rebase would discard an edit made while it was paused.
       const skillFile = path.join(vaultPath, 'skills', 'kept', 'SKILL.md');
-      const original = await readFile(skillFile);
-      for (const staged of [false, true]) {
-        await writeFile(skillFile, '# Edited meanwhile\n');
-        if (staged) await git(['add', '--', skillFile], vaultPath);
-        await assert.rejects(syncVault(laptop), /edited after a sync was interrupted: skills\/kept\/SKILL\.md/);
-        assert.equal(await readFile(skillFile, 'utf8'), '# Edited meanwhile\n');
-      }
-      await writeFile(skillFile, original);
+      await writeFile(skillFile, '# Edited meanwhile\n');
       await git(['add', '--', skillFile], vaultPath);
+      await assert.rejects(syncVault(laptop), /Unresolved Git conflicts/);
+      assert.equal((await git(['show', ':skills/kept/SKILL.md'], vaultPath)).stdout, '# Edited meanwhile\n');
+      assert.match(await readFile(path.join(vaultPath, 'devices', 'laptop.json'), 'utf8'), /^<<<<<<< /m);
+      return;
     }
 
     assert.equal((await syncVault(laptop)).pushed, true);
@@ -86,11 +74,6 @@ for (const state of ['committed', 'uncommitted', 'left in conflict by a killed s
       kept: ['claude', 'codex'], mine: ['claude', 'codex'], theirs: ['claude'],
     });
     assert.equal(reported.applied_generation, desired.generation);
-    if (state === 'left in a rebase by a killed sync') {
-      const backups = await gitPrivatePath(vaultPath, 'interrupted-pulls');
-      const [backup] = await readdir(backups);
-      assert.match(await readFile(path.join(backups, backup, 'devices', 'laptop.json'), 'utf8'), /^<<<<<<< /m);
-    }
     if (state === 'uncommitted') assert.equal((await git(['stash', 'list'], vaultPath)).stdout, '');
   });
 }
@@ -112,13 +95,17 @@ test('a damaged assignment file never unassigns skills in a merge', async (t) =>
   const damaged = JSON.parse(await readFile(path.join(other, file), 'utf8'));
   damaged.installed.alpha = 'codex';
   damaged.generation += 1;
-  await writeFile(path.join(other, file), `${JSON.stringify(damaged, null, 2)}\n`);
-  await git(['commit', '--quiet', '-am', 'damage'], other);
-  await git(['push', '--quiet'], other);
   await installSkill({ ...laptop, skillName: 'beta', targets: ['codex'] });
   await git(['commit', '--quiet', '-am', 'mine'], vaultPath);
 
-  await assert.rejects(syncVault(laptop), /Assignment for alpha must be an array/);
+  for (const [value, error] of [[damaged, /Assignment for alpha must be an array/], [null, /Device state must be an object/]]) {
+    await writeFile(path.join(other, file), `${JSON.stringify(value, null, 2)}\n`);
+    await git(['commit', '--quiet', '-am', 'damage'], other);
+    await git(['push', '--quiet'], other);
+    await assert.rejects(syncVault(laptop), error);
+    const local = JSON.parse(await readFile(path.join(vaultPath, file), 'utf8'));
+    assert.deepEqual(local.installed, { alpha: ['codex'], beta: ['codex'] });
+  }
   assert.deepEqual((await readdir(path.join(root, 'codex'))).sort(), ['alpha']);
 });
 

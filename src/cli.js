@@ -1096,6 +1096,7 @@ function publishLocalChanges(config, requiredSkills = [], options = {}) {
 }
 
 function deviceApplyState(device) {
+  if (device.blocked) return `pending generation ${device.desired_generation} (blocked)`;
   return device.applied_generation === device.desired_generation
     ? `applied generation ${device.applied_generation}`
     : `pending generation ${device.desired_generation} (applied ${device.applied_generation})`;
@@ -2283,6 +2284,17 @@ async function doctor() {
     if (repoOk) await assertGitWorktreeRoot(config.repoPath);
     healthy &&= repoOk;
     console.log(`${repoOk ? '✓' : '✗'} vault git repo`);
+    if (repoOk) {
+      const branch = await git(['symbolic-ref', '--quiet', 'HEAD'], config.repoPath)
+        .then(({ stdout }) => stdout.trim(), () => 'HEAD');
+      for (const name of ['index.lock', branch + '.lock']) {
+        const { stdout } = await git(['rev-parse', '--git-path', name], config.repoPath);
+        const lock = path.resolve(config.repoPath, stdout.replace(/\n$/, ''));
+        if (!await pathInfo(lock)) continue;
+        console.log(`✗ Git lock at ${lock}. Finish any active Git operation. Remove this lock only if its process has stopped.`);
+        healthy = false;
+      }
+    }
     const result = await checkVault(config.repoPath);
     console.log(`✓ vault checked: ${result.skills} skills, ${result.files} files`);
     for (const [name, files] of await localOnlyFiles(config.repoPath)) {
