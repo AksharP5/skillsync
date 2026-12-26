@@ -13,7 +13,7 @@ import {
 } from './device.js';
 import { checkVault, checkVaultForPush } from './check.js';
 import { forgetContent } from './content-cache.js';
-import { mergeDesiredStates } from './device-assignments.js';
+import { assertDeviceState, mergeDesiredStates } from './device-assignments.js';
 import { assertSafePathSegment, pathInfo, readJson, writeJson, writePrivateJson } from './fs.js';
 import {
   assertGitWorktreeRoot,
@@ -204,11 +204,19 @@ function keepOwnersReport(vaultPath, file, deviceId) {
 
 // Any device can change any device's assignments, so two of them can change the same file.
 async function mergeAssignmentsConflict(vaultPath, file) {
-  const [base, ours, theirs] = await Promise.all([1, 2, 3].map((stage) => (
-    git(['show', `:${stage}:${file}`], vaultPath).then(({ stdout }) => JSON.parse(stdout)).catch(() => null)
+  const versions = await Promise.all([1, 2, 3].map((stage) => (
+    git(['show', `:${stage}:${file}`], vaultPath).then(({ stdout }) => stdout, () => null)
   )));
-  if (!ours || !theirs) return false;
-  const merged = mergeDesiredStates(base, ours, theirs, ASSIGNMENTS_FILE.exec(file)[1]);
+  if (versions[1] === null || versions[2] === null) return false;
+  let merged;
+  try {
+    const states = versions.map((text) => (text === null ? null : JSON.parse(text)));
+    // A damaged list would merge as an empty one and unassign its skills.
+    for (const state of states) if (state) assertDeviceState(state);
+    merged = mergeDesiredStates(...states, ASSIGNMENTS_FILE.exec(file)[1]);
+  } catch {
+    return false;
+  }
   if (!merged) return false;
   await writeJson(path.join(vaultPath, file), merged);
   return true;

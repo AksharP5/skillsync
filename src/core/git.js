@@ -5,7 +5,7 @@ import { chmod, cp, mkdir, readdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { withContentCache } from './content-cache.js';
-import { assertSafePathSegment, exists, hashDirectory, pathInfo, readJson, writePrivateJson } from './fs.js';
+import { assertSafePathSegment, exists, hashDirectory, pathInfo, readJson, readOptionalFile, writePrivateJson } from './fs.js';
 import { withDirectoryLease } from './lease.js';
 import { recoverMatrixAssignments, writeMatrixAssignments } from './matrix-assignment-transaction.js';
 
@@ -302,12 +302,24 @@ export async function cloneRepo(repo, repoPath) {
   await git(['clone', '--', repo, repoPath], undefined, { inherit: true });
 }
 
+const REBASE_STATE = ['rebase-merge', 'rebase-apply'];
+
 async function rebaseInProgress(repoPath) {
   const { gitDir } = await checkoutOf(repoPath);
-  for (const name of ['rebase-merge', 'rebase-apply']) {
+  for (const name of REBASE_STATE) {
     if (await exists(path.join(gitDir, name))) return true;
   }
   return false;
+}
+
+/** The commit a paused rebase started from. */
+async function rebaseStart(repoPath) {
+  const { gitDir } = await checkoutOf(repoPath);
+  for (const name of REBASE_STATE) {
+    const start = await readOptionalFile(path.join(gitDir, name, 'orig-head'));
+    if (start !== null) return String(start).trim();
+  }
+  return null;
 }
 
 async function assertNoGitRebase(repoPath) {
@@ -602,8 +614,18 @@ const ORPHANED_PULL_MS = 120_000;
 // Aborting a rebase resets every tracked file, and agents can have edited some while it was paused.
 async function keepEditsMadeSince(repoPath, error) {
   const conflicted = await conflictedPaths(repoPath);
-  const { stdout } = await git(['diff', '--name-only', '-z'], repoPath);
-  const edited = [...new Set(stdout.split('\0').filter(Boolean))].filter((file) => !conflicted.includes(file));
+  const [unstaged, staged, unlikeCommit] = await Promise.all([[], ['--cached', 'HEAD'], ['--cached', 'REBASE_HEAD']].map(async (sides) => {
+    const { stdout } = await git(['diff', '--name-only', '--no-renames', '-z', ...sides], repoPath);
+    return new Set(stdout.split('\0').filter(Boolean));
+  }));
+  // Git staged the commit it was replaying. Anything else in the index was staged since.
+  const merged = await mergeInMemory(repoPath, 'REBASE_HEAD^', 'HEAD', 'REBASE_HEAD');
+  for (const file of staged) {
+    if (!unlikeCommit.has(file) || conflicted.includes(file)) continue;
+    const { stdout } = await git(['show', `:${file}`], repoPath).catch(() => ({ stdout: null }));
+    if (stdout === null || stdout !== merged.get(file)) unstaged.add(file);
+  }
+  const edited = [...unstaged].filter((file) => !conflicted.includes(file));
   if (edited.length) {
     throw new Error(`${error.message} These files were edited after a sync was interrupted: ${edited.join(', ')}.`);
   }
@@ -621,8 +643,11 @@ export async function finishInterruptedPull(repoPath, resolveConflicts) {
     await withVaultReferences(repoPath, async () => {
       if (await rebaseInProgress(repoPath)) {
         // Without this record, the rebase belongs to the user.
-        const pull = await pathInfo(await gitPrivatePath(repoPath, PULL_RECORD));
+        const record = await gitPrivatePath(repoPath, PULL_RECORD);
+        const pull = await pathInfo(record);
         if (!pull || Date.now() - pull.mtimeMs < ORPHANED_PULL_MS) throw error;
+        const { head } = await readJson(record);
+        if (head !== await rebaseStart(repoPath)) throw error;
         await keepEditsMadeSince(repoPath, error);
         await git(['rebase', '--abort'], repoPath);
       }
