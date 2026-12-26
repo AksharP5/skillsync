@@ -1,6 +1,8 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { runCli, writeCliConfig } from '../test-support/cli.js';
@@ -10,6 +12,8 @@ import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, loadLocalDevice } from '../src/core/device.js';
 import { exists } from '../src/core/fs.js';
+import { gitPrivatePath } from '../src/core/git.js';
+import { acquireDirectoryLease } from '../src/core/lease.js';
 import { ensureVault } from '../src/core/registry.js';
 
 async function menuFixture(t) {
@@ -68,22 +72,55 @@ export async function input() {
   assert.equal(await exists(path.join(connectedLater, 'skills', 'demo')), false);
 });
 
-test('uninstall keeps a folder that SkillSync started managing while the prompt was open', async (t) => {
+test('uninstall waits for an active projection before checking ownership and removing a folder', async (t) => {
   const { root, home, shown } = await menuFixture(t);
   const folder = await makeSkill(`${shown}-skills`, 'demo', '# Demo\n');
   await runCli(home, ['sync']);
   const preload = await writePromptPreload(root, `
-import { writeFile } from 'node:fs/promises';
 const answers = ['installed', 'uninstall', 'quit'];
 export async function select() { return answers.shift(); }
 export async function checkbox() { return ['demo']; }
+export async function confirm() { return true; }
+`);
+  const release = await acquireDirectoryLease(await gitPrivatePath(shown, 'transactions'));
+  const menu = runCli(home, [], { nodeArgs: ['--import', preload], timeout: 15000 });
+  try {
+    await Promise.race([once(menu.child.stderr, 'data'), menu]);
+    await writeFile(path.join(folder, '.skillsync-owned.json'), JSON.stringify({
+      version: 1, skill: 'demo', vault: shown, source_hash: 'sha256-exec-v2:edited-since',
+    }));
+  } finally {
+    await release();
+  }
+  await assert.rejects(menu, { code: 1, stdout: /Skipped .*demo: SkillSync manages it now/, stderr: /Managed copy has local changes/ });
+  assert.equal(await exists(path.join(folder, 'SKILL.md')), true);
+});
+
+test('uninstall keeps edits when another add takes ownership under the folder name during confirmation', async (t) => {
+  const { root, home, shown } = await menuFixture(t);
+  const targetPath = path.join(root, 'copies');
+  await addTarget({ vaultPath: shown, deviceId: 'local', name: 'work', targetPath, mode: 'copy', autoImport: false });
+  const folder = await makeSkill(targetPath, 'abcd', '---\nname: doc\n---\n# Original\n');
+  await runCli(home, ['sync']);
+  const file = path.join(folder, 'SKILL.md');
+  const edited = '---\nname: doc\n---\n# Local edit\n';
+  const preload = await writePromptPreload(root, `
+import { execFileSync } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+const answers = ['installed', 'uninstall', 'quit'];
+export async function select() { return answers.shift(); }
+export async function checkbox() { return ['doc']; }
 export async function confirm() {
-  await writeFile(${JSON.stringify(path.join(folder, '.skillsync-owned.json'))},
-    ${JSON.stringify(JSON.stringify({ version: 1, skill: 'demo', vault: shown, source_hash: 'sha256-exec-v2:edited-since' }))});
+  execFileSync(process.execPath, [process.argv[1], 'add', ${JSON.stringify(folder)}, '--name', 'abcd', '--target', 'work']);
+  await writeFile(${JSON.stringify(file)}, ${JSON.stringify(edited)});
   return true;
 }
 `);
-  const { stdout } = await runCli(home, [], { nodeArgs: ['--import', preload] }).catch((error) => error);
-  assert.match(stdout, /Skipped .*demo: SkillSync manages it now/);
-  assert.equal(await exists(path.join(folder, 'SKILL.md')), true);
+  await assert.rejects(runCli(home, [], { nodeArgs: ['--import', preload] }), {
+    code: 1,
+    stdout: /Skipped .*abcd: SkillSync manages it now/,
+    stderr: /Managed copy has local changes/,
+  });
+  assert.equal(await readFile(file, 'utf8'), edited);
+  assert.deepEqual((await loadLocalDevice(shown, 'local')).installed, { abcd: ['work'] });
 });
