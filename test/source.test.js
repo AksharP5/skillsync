@@ -150,8 +150,10 @@ test('source discovery rejects unreadable containers instead of returning partia
 
 test('discovery preserves frontmatter names and nested folder defaults', async () => {
   const root = await tempDir();
-  await writeFile(path.join(root, 'SKILL.md'), '---\nname: declared-root\n---\n# Root\n');
+  const body = 'name: body-text\n'.repeat(5000);
+  await writeFile(path.join(root, 'SKILL.md'), '---\r\nname: declared-root\r\n---\r\n' + body);
   await makeSkill(root, 'nested-default');
+  await makeSkill(root, 'unfinished', '---\n' + '\n'.repeat(65_536) + body);
   const description = 'é'.repeat(35_000);
   await makeSkill(root, 'nested-folder', `---\ndescription: ${description}\nname: declared-nested\n---\n# Nested\n`);
 
@@ -160,5 +162,6 @@ test('discovery preserves frontmatter names and nested folder defaults', async (
     { name: 'declared-nested', relative: 'nested-folder' },
     { name: 'declared-root', relative: '.' },
     { name: 'nested-default', relative: 'nested-default' },
+    { name: 'unfinished', relative: 'unfinished' },
   ]);
 });

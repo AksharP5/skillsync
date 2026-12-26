@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, lstatSync, openSync, readFileSync, readdirSync, readSync, statSync } from 'node:fs';
 import { chmod, cp, link, lstat, mkdir, open, readFile, readlink, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
@@ -131,11 +131,37 @@ export function assertSafePathSegment(value, label = 'Path segment') {
   return value;
 }
 
+function frontmatterOf(text) {
+  // Search once for the closing fence, even after thousands of blank lines.
+  const start = text.match(/^---\s*\n/)?.[0].length;
+  if (!start) return null;
+  const end = text.indexOf('\n---', start);
+  return end < 0 ? null : text.slice(start, end);
+}
+
+async function readFrontmatter(filePath, size) {
+  const prefixBytes = 8192;
+  if (size > prefixBytes) {
+    const buffer = Buffer.allocUnsafe(prefixBytes);
+    const fd = openSync(filePath, 'r');
+    try {
+      const length = readSync(fd, buffer);
+      const prefix = buffer.toString('utf8', 0, length);
+      if (length >= 3 && !prefix.startsWith('---')) return null;
+      const header = frontmatterOf(prefix);
+      if (header !== null) return header;
+    } finally {
+      closeSync(fd);
+    }
+  }
+  // A longer header, including a UTF-8 character split at the boundary, needs a full read.
+  return frontmatterOf(await readFileForScan(filePath, size, 'utf8'));
+}
+
 export async function readSkillName(skillDir, size = Infinity) {
-  const raw = await readFileForScan(path.join(skillDir, 'SKILL.md'), size, 'utf8');
-  const frontmatter = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
+  const frontmatter = await readFrontmatter(path.join(skillDir, 'SKILL.md'), size);
   if (frontmatter) {
-    const nameLine = frontmatter[1].split(/\r?\n/).find((line) => /^name\s*:/i.test(line));
+    const nameLine = frontmatter.split(/\r?\n/).find((line) => /^name\s*:/i.test(line));
     if (nameLine) {
       const [, value] = nameLine.split(/:(.*)/s);
       const slug = slugifySkillName(value?.trim().replace(/^['"]|['"]$/g, '') ?? '');
