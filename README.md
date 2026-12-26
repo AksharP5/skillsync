@@ -536,7 +536,7 @@ Malformed device assignments or inventories stop sync with an error naming the s
 
 Run `skillsync groups` to regenerate pack manifests and group pages from `groups.json`. Packs removed from the configuration, or left without available skills, disappear from the generated outputs. Cleanup preserves unmanaged files and edited group pages.
 
-Each generated pack needs its own manifest and group page. `skillsync groups` checks for existing output aliases before syncing. Generation checks the full plan before replacing the README, group index, manifests, or pages. If a check reports overlapping names, rename one pack or give the existing file the configured spelling before regenerating.
+Each generated pack needs its own manifest and group page. `skillsync groups` checks for existing output aliases before syncing. Generation prepares all changes before replacing the README, group index, manifests, or pages. If a replacement fails, SkillSync rolls back earlier changes and reports any files it could not restore. If a check reports overlapping names, rename one pack or give the existing file the configured spelling before regenerating.
 
 When multiple outputs are new, generation checks their names in a temporary subdirectory of each output directory. This check assumes the subdirectory inherits its parent's filename rules. Read-only previews show the planned names.
 

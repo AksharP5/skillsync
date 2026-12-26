@@ -5,6 +5,7 @@ import { chmod, link, lstat, mkdir, readFile, readdir, rm, rmdir, symlink, unlin
 import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { writeJson } from '../src/core/fs.js';
 import { generateGroups } from '../src/core/groups.js';
 import { saveRegistry } from '../src/core/registry.js';
@@ -631,4 +632,32 @@ test('the install command on each group page passes the literal pack name to the
     const operands = name.startsWith('-') ? ['--target', 'codex', '--', name] : [name, '--target', 'codex'];
     assert.deepEqual(argv.split('\0'), ['pack', 'install', ...operands, '']);
   }
+});
+
+test('a failed group update leaves the index, manifests and pages together', {
+  skip: !process.getuid || process.getuid() === 0,
+}, async (t) => {
+  const vaultPath = await createVault(t, { team: ['example'], old: ['example'] });
+  const files = ['GROUPS.md', 'groups/team.md', 'packs/team.json', 'groups/old.md', 'packs/old.json'];
+  const snapshot = () => Promise.all(files.map((name) => readFile(path.join(vaultPath, name), 'utf8')));
+  const before = await snapshot();
+  await writeJson(path.join(vaultPath, 'groups.json'), {
+    packs: { team: { title: 'New title', skills: ['example'] }, added: ['example'] },
+  });
+  const groups = path.join(vaultPath, 'groups');
+  await chmod(groups, 0o555);
+  try {
+    await assert.rejects(generateGroups({ vaultPath }), { code: 'EACCES' });
+  } finally {
+    await chmod(groups, 0o755);
+  }
+  assert.deepEqual(await snapshot(), before);
+
+  await scopedMock(t, 'unlink', async (original, file) => {
+    if (file === path.join(vaultPath, 'packs/old.json')) throw new Error('failed to remove old manifest');
+    await original(file);
+  }, () => assert.rejects(generateGroups({ vaultPath }), /failed to remove old manifest/));
+  assert.deepEqual(await snapshot(), before);
+  assert.deepEqual((await readdir(groups)).sort(), ['old.md', 'team.md']);
+  assert.deepEqual((await readdir(path.join(vaultPath, 'packs'))).sort(), ['old.json', 'team.json']);
 });
