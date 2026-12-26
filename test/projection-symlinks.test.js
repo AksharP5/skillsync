@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, readdir, readlink, rename, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, readlink, rename, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { tempDir } from '../test-support/temp-dir.js';
-import { addTarget, applyLinks, installSkill, managedProjections, removeTarget, rollbackLinks } from '../src/core/device.js';
+import { addTarget, applyLinks, installSkill, managedProjections, removeTarget, rollbackLinks, uninstallSkill } from '../src/core/device.js';
 import { pathInfo } from '../src/core/fs.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -119,6 +119,31 @@ test('a working shortcut through another agent satisfies a symlink assignment an
   await removeTarget({ ...options, name: 'hermes' });
   assert.equal(await readlink(shortcut), link);
   assert.equal(await readFile(path.join(shortcut, 'SKILL.md'), 'utf8'), '# Example');
+});
+
+test('a target cannot be removed out from under another assigned shortcut', async (t) => {
+  const root = await tempDir(t, 'skillsync-dependent-shortcut-');
+  const { targetPath, options } = await seedAssignedTarget(root, { skills: { example: '# Example' } });
+  await applyLinks(options);
+  const other = path.join(root, 'other');
+  await addTarget({ ...options, name: 'other', targetPath: other });
+  await mkdir(other);
+  const shortcut = path.join(other, 'example');
+  await symlink(path.join(targetPath, 'example'), path.join(root, 'alias'), 'dir');
+  await symlink('../alias', shortcut, 'dir');
+  await installSkill({ ...options, skillName: 'example', targets: ['other'] });
+
+  await assert.rejects(removeTarget({ ...options, name: 'codex' }), /would break the assigned shortcut/);
+  await uninstallSkill({ ...options, skillName: 'example', targets: ['codex'] });
+  const plan = await applyLinks({ ...options, skipBlockedPaths: true });
+  assert.match(plan.blockedPaths[0], /would break the assigned shortcut .*other[/]example/);
+  assert.equal(await readFile(path.join(shortcut, 'SKILL.md'), 'utf8'), '# Example');
+  assert.equal(await readlink(shortcut), '../alias');
+
+  await unlink(shortcut);
+  await applyLinks(options);
+  assert.equal(await readFile(path.join(shortcut, 'SKILL.md'), 'utf8'), '# Example');
+  await assert.rejects(readlink(path.join(targetPath, 'example')), { code: 'ENOENT' });
 });
 
 test('a shortcut to another skill blocks installation at its name', async (t) => {
