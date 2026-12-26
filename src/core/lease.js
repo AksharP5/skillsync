@@ -50,7 +50,7 @@ export function waitForLeases({ waitMs, onWait }) {
   patience = { waitMs, onWait };
 }
 
-export async function acquireDirectoryLease(root, { label = 'apply', wait = true, ...options } = {}) {
+export async function acquireDirectoryLease(root, { label = 'apply', wait = true, waitMs = patience.waitMs, ...options } = {}) {
   const started = Date.now();
   let announced = false;
   while (true) {
@@ -59,7 +59,7 @@ export async function acquireDirectoryLease(root, { label = 'apply', wait = true
     } catch (error) {
       const waited = Date.now() - started;
       // Waiting for this process would never end.
-      if (error.code !== 'SKILLSYNC_LEASE_BUSY' || !wait || waited >= patience.waitMs || error.owner?.pid === process.pid) throw error;
+      if (error.code !== 'SKILLSYNC_LEASE_BUSY' || !wait || waited >= waitMs || error.owner?.pid === process.pid) throw error;
       if (!announced && waited >= 1000) {
         patience.onWait?.(label);
         announced = true;
