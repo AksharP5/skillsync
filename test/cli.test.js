@@ -940,6 +940,42 @@ test('scan and sync recognize SKILL.md files and links to files while ignoring i
   assert.equal(await readFile(path.join(draft, 'SKILL.md'), 'utf8'), '# Skill\n');
 });
 
+test('dry run warns only about broken links the plan leaves in place', async (t) => {
+  const { home, vault, deviceId } = await configuredVault(t);
+  const options = { vaultPath: vault, deviceId };
+  const scanPath = path.join(home, 'agent');
+  const targetPath = path.join(home, 'installed');
+  await mkdir(path.join(scanPath, 'skills'), { recursive: true });
+  await symlink(path.join(scanPath, 'skills'), targetPath, 'dir');
+  const skills = path.join(vault, 'skills');
+  const deleted = await makeSkill(skills, 'old');
+  const kept = await makeSkill(skills, 'kept');
+  await rebuildRegistry(vault);
+  await addTarget({ ...options, name: 'codex', targetPath, scanPath });
+  for (const skillName of ['old', 'kept']) await installSkill({ ...options, skillName, targets: ['codex'] });
+  await applyLinks(options);
+
+  const removed = path.join(targetPath, 'old');
+  const repaired = path.join(targetPath, 'kept');
+  const unrelated = path.join(scanPath, 'old');
+  await rm(deleted, { recursive: true });
+  await unlink(repaired);
+  await symlink(deleted, repaired, 'dir');
+  await symlink('missing', unrelated, 'dir');
+
+  const preview = await runCli(home, ['sync', '--dry-run']);
+  assert.ok(preview.stdout.includes(`remove: ${removed}`));
+  assert.ok(preview.stdout.includes(`replace symlink: ${repaired}`));
+  assert.equal(await readlink(repaired), deleted);
+  assert.ok((await lstat(removed)).isSymbolicLink());
+  const applied = await runCli(home, ['sync', '--no-pull']);
+  assert.ok(applied.stderr.includes(`${unrelated} -> missing`));
+  assert.equal(preview.stderr, applied.stderr);
+  await assert.rejects(lstat(removed), { code: 'ENOENT' });
+  assert.equal(await realpath(repaired), await realpath(kept));
+  assert.equal(await readlink(unrelated), 'missing');
+});
+
 test('sync identifies and preserves a broken foreign link blocking an assignment', async (t) => {
   const { home, vault, deviceId } = await configuredVault(t);
   const targetPath = path.join(home, 'agent');
