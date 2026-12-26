@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
@@ -59,6 +59,19 @@ async function killAfterFirstDeployment(options) {
   `], { stdio: 'inherit' });
   assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
 }
+
+test('rollback leaves open files in later, untouched skills in place', async (t) => {
+  const { options, targetPath, read } = await fixture(t);
+  const file = await open(path.join(targetPath, 'bravo', 'SKILL.md'), 'a');
+  t.after(() => file.close());
+  await assert.rejects(applyLinks({
+    ...options,
+    fault: () => { throw new Error('stop after alpha'); },
+  }), /stop after alpha/);
+  await file.write('my next edit');
+  assert.equal(await read('alpha'), '# alpha first\n');
+  assert.equal(await read('bravo'), '# bravo first\nmy next edit');
+});
 
 test('an edit made after a sync was killed survives its recovery', async (t) => {
   const { options, targetPath, read, edit } = await fixture(t);

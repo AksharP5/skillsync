@@ -2289,7 +2289,10 @@ async function doctor() {
     if (repoOk) {
       const branch = await git(['symbolic-ref', '--quiet', 'HEAD'], config.repoPath)
         .then(({ stdout }) => stdout.trim(), () => 'HEAD');
-      for (const name of ['index.lock', branch + '.lock']) {
+      const { stdout: upstream } = await git(['for-each-ref', '--count=1', '--format=%(upstream)', branch], config.repoPath);
+      const locks = new Set(['index.lock', 'HEAD.lock', 'packed-refs.lock', branch + '.lock']);
+      if (upstream.trim()) locks.add(upstream.trim() + '.lock');
+      for (const name of locks) {
         const { stdout } = await git(['rev-parse', '--git-path', name], config.repoPath);
         const lock = path.resolve(config.repoPath, stdout.replace(/\n$/, ''));
         if (!await pathInfo(lock)) continue;
