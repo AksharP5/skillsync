@@ -467,3 +467,47 @@ test('an unrelated pull preserves a staged directory-to-file replacement', async
   assert.equal((await git(['show', ':docs'], vaultPath)).stdout, 'staged file\n');
   assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, 'A  docs\nD  docs/a.md\nD  docs/b.md\n');
 });
+
+for (const interrupted of [false, true]) {
+  test(`a pull saves an ignored file created ${interrupted ? 'after interruption' : 'during checkout'}`, async (t) => {
+    const { vaultPath, other, options } = await twoDevices(t);
+    await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), 'draft.md\n');
+    await writeFile(path.join(other, 'draft.md'), 'published\n');
+    await commitAll(other, 'publish the draft');
+    await git(['push', '--quiet'], other);
+
+    const bin = path.join(path.dirname(vaultPath), 'bin');
+    await mkdir(bin);
+    const actualGit = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
+    await writeFile(path.join(bin, 'git'), `#!/bin/sh
+if [ "$1 $2 $3" = 'read-tree -m -u' ] && [ "$INTERRUPT" = yes ]; then
+  echo "interrupted checkout" >&2
+  exit 1
+fi
+if [ "$1 $2 $3 $4" = 'read-tree -n -m -u' ] && [ "$INTERRUPT" = no ]; then
+  echo 'local edit' > draft.md
+fi
+exec "$REAL_GIT" "$@"
+`, { mode: 0o755 });
+    const script = `
+      import { pullRebase } from ${JSON.stringify(new URL('../src/core/git.js', import.meta.url).href)};
+      await pullRebase(${JSON.stringify(vaultPath)});
+    `;
+    const pull = run(process.execPath, ['--input-type=module', '-e', script], {
+      env: { PATH: bin + path.delimiter + process.env.PATH, REAL_GIT: actualGit, INTERRUPT: interrupted ? 'yes' : 'no' },
+    });
+    const draft = path.join(vaultPath, 'draft.md');
+    if (interrupted) {
+      await assert.rejects(pull, /interrupted checkout/);
+      await writeFile(draft, 'local edit\n');
+      await syncVault({ ...options, pull: false });
+    } else {
+      await pull;
+    }
+
+    assert.equal(await readFile(draft, 'utf8'), 'published\n');
+    const [backup] = await savedConflicts(vaultPath);
+    assert.equal(backup?.unit, 'draft.md');
+    assert.equal(await readFile(backup.savedPath, 'utf8'), 'local edit\n');
+  });
+}
