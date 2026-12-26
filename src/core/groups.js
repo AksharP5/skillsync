@@ -434,14 +434,14 @@ async function writeGroupFiles(vaultPath, docs, packs) {
   for (const packName of packNames) {
     const json = `${JSON.stringify(docs.packJson[packName], null, 2)}\n`;
     await writeGeneratedFile(path.join(packsPath, `${packName}.json`), json, {
-      write: writeAtomic, marker: '\n  "generated_at": "', generatedAt: docs.generatedAt,
+      marker: '\n  "generated_at": "', generatedAt: docs.generatedAt,
     });
     await writeGeneratedFile(path.join(groupsPath, `${packName}.md`), docs.packPages[packName]);
   }
   await removeObsoletePacks(vaultPath, packs);
 }
 
-async function writeGeneratedFile(filePath, text, { write = writeFile, marker, generatedAt } = {}) {
+async function writeGeneratedFile(filePath, text, { marker, generatedAt } = {}) {
   const contents = Buffer.from(text);
   const info = await pathInfo(filePath);
   // A same-format timestamp has the same length. Avoid reading larger or non-regular files.
@@ -452,7 +452,7 @@ async function writeGeneratedFile(filePath, text, { write = writeFile, marker, g
     });
     if (previous?.equals(contents) || (previous && marker && sameDatedContent(previous, contents, marker, generatedAt))) return;
   }
-  await write(filePath, contents);
+  await writeAtomic(filePath, contents, { mode: info ? info.mode & 0o777 : undefined });
 }
 
 function sameDatedContent(previous, contents, marker, generatedAt) {
