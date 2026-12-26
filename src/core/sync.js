@@ -255,10 +255,11 @@ function mergePluginResults(previous, next) {
  * `retryFailedPlugins` retries installs that failed before, for a sync a person asked for.
  * `relistPlugins` asks the agents what is installed instead of trusting an earlier listing.
  * `skipBlockedPaths` syncs around occupied paths and edited copies and returns the reasons in `blockedPaths`.
+ * `waitForSyncMs` overrides the wait for the outer sync lock only.
  * `updatePlugins` runs the daily plugin update after the apply lock is released.
  * `pluginCommands` replaces `commandAvailable` and `runCommand` for the agent CLIs in tests.
  */
-export function syncVault({ updatePlugins: runPluginUpdates = false, ...options } = {}) {
+export function syncVault({ updatePlugins: runPluginUpdates = false, waitForSyncMs, ...options } = {}) {
   return withGitPathCache(async () => {
     if (await isGitRepo(options.vaultPath)) await assertGitWorktreeRoot(options.vaultPath);
     // Partial syncs, such as a refresh inside another command, say nothing about the device's health.
@@ -275,7 +276,7 @@ export function syncVault({ updatePlugins: runPluginUpdates = false, ...options 
     };
     const syncRoot = await gitPrivatePath(options.vaultPath, 'sync');
     const result = syncRoot
-      ? await withDirectoryLease(syncRoot, { label: 'sync' }, syncOnce)
+      ? await withDirectoryLease(syncRoot, { label: 'sync', waitMs: waitForSyncMs }, syncOnce)
       : await syncOnce();
     // Agent updates can take minutes. The Git and projection work is already complete.
     if (runPluginUpdates && options.deviceId) {

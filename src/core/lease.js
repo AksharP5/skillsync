@@ -50,7 +50,7 @@ export function waitForLeases({ waitMs, onWait }) {
   patience = { waitMs, onWait };
 }
 
-export async function acquireDirectoryLease(root, { label = 'apply', wait = true, ...options } = {}) {
+export async function acquireDirectoryLease(root, { label = 'apply', wait = true, waitMs = patience.waitMs, ...options } = {}) {
   const started = Date.now();
   let announced = false;
   while (true) {
@@ -59,7 +59,7 @@ export async function acquireDirectoryLease(root, { label = 'apply', wait = true
     } catch (error) {
       const waited = Date.now() - started;
       // Waiting for this process would never end.
-      if (error.code !== 'SKILLSYNC_LEASE_BUSY' || !wait || waited >= patience.waitMs || error.owner?.pid === process.pid) throw error;
+      if (error.code !== 'SKILLSYNC_LEASE_BUSY' || !wait || waited >= waitMs || error.owner?.pid === process.pid) throw error;
       if (!announced && waited >= 1000) {
         patience.onWait?.(label);
         announced = true;
@@ -75,25 +75,16 @@ async function tryDirectoryLease(root, { label, lockName = 'lock', recover }) {
   const id = randomUUID();
   const ownerName = `owner-${id}.json`;
   const pendingPath = path.join(root, `.lock-${id}`);
-  await mkdir(pendingPath, { mode: 0o700 });
+  let staged = false;
   try {
-    await writePrivateJson(path.join(pendingPath, ownerName), {
-      version: 1,
-      pid: process.pid,
-      process: processToken,
-      time_origin: performance.timeOrigin,
-      ...(bootId ? { boot_id: bootId } : {}),
-      ...(startTicks ? { start_ticks: startTicks } : {}),
-      started_at: new Date().toISOString(),
-    });
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const entries = await readdir(lockPath).catch((error) => {
         if (error.code === 'ENOENT') return null;
         throw error;
       });
+      const previousOwner = entries?.find((name) => name === 'owner.json'
+        || /^owner-[\da-f-]+\.json$/.test(name));
       if (entries) {
-        const previousOwner = entries.find((name) => name === 'owner.json'
-          || /^owner-[\da-f-]+\.json$/.test(name));
         const owner = previousOwner
           ? await readJson(path.join(lockPath, previousOwner), null).catch((error) => {
             if (error instanceof SyntaxError) return null;
@@ -107,11 +98,27 @@ async function tryDirectoryLease(root, { label, lockName = 'lock', recover }) {
         if (!owner && lockInfo && Date.now() - lockInfo.mtimeMs < 60_000) {
           throw busy(`Another SkillSync ${label} is already starting`);
         }
-        await releaseLock(lockPath, previousOwner);
       }
+
+      // Waiting for a live writer should not create temporary files on every retry.
+      if (!staged) {
+        await mkdir(pendingPath, { mode: 0o700 });
+        staged = true;
+        await writePrivateJson(path.join(pendingPath, ownerName), {
+          version: 1,
+          pid: process.pid,
+          process: processToken,
+          time_origin: performance.timeOrigin,
+          ...(bootId ? { boot_id: bootId } : {}),
+          ...(startTicks ? { start_ticks: startTicks } : {}),
+          started_at: new Date().toISOString(),
+        });
+      }
+      if (entries) await releaseLock(lockPath, previousOwner);
       try {
         // Publish a populated directory so a delayed rmdir cannot remove a new lease.
         await rename(pendingPath, lockPath);
+        staged = false;
       } catch (error) {
         if (['EEXIST', 'ENOTEMPTY'].includes(error.code)) continue;
         throw error;
@@ -126,7 +133,7 @@ async function tryDirectoryLease(root, { label, lockName = 'lock', recover }) {
     }
     throw busy(`Could not acquire the SkillSync ${label} lock: ${lockPath}`);
   } finally {
-    await removePath(pendingPath);
+    if (staged) await removePath(pendingPath);
   }
 }
 
