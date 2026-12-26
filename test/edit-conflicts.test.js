@@ -1,7 +1,7 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmod, mkdir, readFile, readdir, readlink, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, readlink, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
@@ -491,6 +491,30 @@ test('an unrelated pull preserves a staged directory-to-file replacement', async
   assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, 'A  docs\nD  docs/a.md\nD  docs/b.md\n');
 });
 
+async function interruptPull(vaultPath, stage) {
+  const bin = path.join(path.dirname(vaultPath), 'bin');
+  await mkdir(bin);
+  const actualGit = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
+  await writeFile(path.join(bin, 'git'), `#!/bin/sh
+if [ "$1 $2 $3" = 'read-tree -m -u' ] && [ "$STAGE" != "during checkout" ]; then
+  if [ "$STAGE" = "after writing" ]; then "$REAL_GIT" "$@" || exit $?; fi
+  echo "interrupted checkout" >&2
+  exit 1
+fi
+if [ "$1 $2 $3 $4" = 'read-tree -n -m -u' ] && [ "$STAGE" = "during checkout" ]; then
+  echo 'local edit' > draft.md
+fi
+exec "$REAL_GIT" "$@"
+`, { mode: 0o755 });
+  const script = `
+    import { pullRebase } from ${JSON.stringify(new URL('../src/core/git.js', import.meta.url).href)};
+    await pullRebase(${JSON.stringify(vaultPath)});
+  `;
+  return run(process.execPath, ['--input-type=module', '-e', script], {
+    env: { PATH: bin + path.delimiter + process.env.PATH, REAL_GIT: actualGit, STAGE: stage },
+  });
+}
+
 for (const stage of ['during checkout', 'before writing', 'after writing']) {
   test(`a pull backs up only local edits to ignored files when interrupted ${stage}`, async (t) => {
     const { vaultPath, other, options } = await twoDevices(t);
@@ -502,27 +526,7 @@ for (const stage of ['during checkout', 'before writing', 'after writing']) {
     await commitAll(other, 'publish the draft');
     await git(['push', '--quiet'], other);
 
-    const bin = path.join(path.dirname(vaultPath), 'bin');
-    await mkdir(bin);
-    const actualGit = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
-    await writeFile(path.join(bin, 'git'), `#!/bin/sh
-if [ "$1 $2 $3" = 'read-tree -m -u' ] && [ "$STAGE" != "during checkout" ]; then
-  if [ "$STAGE" = "after writing" ]; then "$REAL_GIT" "$@" || exit $?; fi
-  echo "interrupted checkout" >&2
-  exit 1
-fi
-if [ "$1 $2 $3 $4" = 'read-tree -n -m -u' ] && [ "$STAGE" = "during checkout" ]; then
-  echo 'local edit' > draft.md
-fi
-exec "$REAL_GIT" "$@"
-`, { mode: 0o755 });
-    const script = `
-      import { pullRebase } from ${JSON.stringify(new URL('../src/core/git.js', import.meta.url).href)};
-      await pullRebase(${JSON.stringify(vaultPath)});
-    `;
-    const pull = run(process.execPath, ['--input-type=module', '-e', script], {
-      env: { PATH: bin + path.delimiter + process.env.PATH, REAL_GIT: actualGit, STAGE: stage },
-    });
+    const pull = interruptPull(vaultPath, stage);
     const draft = path.join(vaultPath, 'draft.md');
     if (stage !== 'during checkout') {
       await assert.rejects(pull, /interrupted checkout/);
@@ -544,6 +548,29 @@ exec "$REAL_GIT" "$@"
     }
   });
 }
+
+test('a retried pull protects a new nested repository only while it obstructs the checkout', async (t) => {
+  const { vaultPath, other } = await twoDevices(t);
+  await writeFile(path.join(other, 'draft'), 'incoming\n');
+  await commitAll(other, 'publish draft');
+  await git(['push', '--quiet'], other);
+  await assert.rejects(interruptPull(vaultPath, 'before writing'), /interrupted checkout/);
+
+  const draft = path.join(vaultPath, 'draft');
+  const nested = path.join(draft, 'local');
+  await git(['init', '--quiet', '-b', 'main', nested]);
+  await writeFile(path.join(nested, 'notes'), 'private\n');
+  await commitAll(nested, 'local notes');
+  const head = (await git(['rev-parse', 'HEAD'], nested)).stdout;
+  await assert.rejects(pullRebase(vaultPath), /nested Git repository draft[/]local/);
+
+  const unrelated = path.join(vaultPath, 'unrelated');
+  await rename(draft, unrelated);
+  await pullRebase(vaultPath);
+  assert.equal(await readFile(draft, 'utf8'), 'incoming\n');
+  assert.equal((await git(['rev-parse', 'HEAD'], path.join(unrelated, 'local'))).stdout, head);
+  assert.equal(await readFile(path.join(unrelated, 'local', 'notes'), 'utf8'), 'private\n');
+});
 
 for (const [incoming, nestedPath, exclude] of [
   ['sub', 'sub', 'sub/\n'],
