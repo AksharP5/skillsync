@@ -56,7 +56,8 @@ for (const [kind, createLink] of [['symlink', symlink], ['hard link', link]]) {
     const { root, options, localState } = await syncedTarget(t, 'skillsync-state-link-');
     const content = await readFile(localState, 'utf8');
     const source = path.join(root, 'external.json');
-    await writeFile(source, content, { mode: 0o644 });
+    await writeFile(source, content);
+    await chmod(source, 0o644);
     await unlink(localState);
     await createLink(source, localState);
 
