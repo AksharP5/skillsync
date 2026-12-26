@@ -2286,7 +2286,10 @@ async function doctor() {
     if (repoOk) {
       const branch = await git(['symbolic-ref', '--quiet', 'HEAD'], config.repoPath)
         .then(({ stdout }) => stdout.trim(), () => 'HEAD');
-      for (const name of ['index.lock', branch + '.lock']) {
+      const { stdout: upstream } = await git(['for-each-ref', '--count=1', '--format=%(upstream)', branch], config.repoPath);
+      const locks = new Set(['index.lock', 'HEAD.lock', 'packed-refs.lock', branch + '.lock']);
+      if (upstream.trim()) locks.add(upstream.trim() + '.lock');
+      for (const name of locks) {
         const { stdout } = await git(['rev-parse', '--git-path', name], config.repoPath);
         const lock = path.resolve(config.repoPath, stdout.replace(/\n$/, ''));
         if (!await pathInfo(lock)) continue;
@@ -2716,17 +2719,29 @@ async function requireRemovableDirectory(directory) {
   }
 }
 
-async function uninstallLocalSkills(config, device, skills) {
+async function uninstallLocalSkills(config, shownDevice, skills) {
   if (!skills.length) return [];
   const removedNames = [];
-  // Standalone folders can be nested outside the projection plan. Hold its lock
-  // from the ownership check through removal so sync cannot replace them in between.
+  // Recovery needs the roots configured after confirmation. Target cleanup can
+  // still finish while we wait for the lock, so check again before removal.
+  const { targets } = await loadLocalDevice(config.repoPath, config.deviceId);
   await applyFilesystemPlan({
     vaultPath: config.repoPath,
     deviceId: config.deviceId,
-    roots: Object.values(device.targets).map((target) => expandHome(target.path)),
+    roots: Object.values(targets).map((target) => expandHome(target.path)),
     afterApply: async () => {
+      const device = await loadLocalDevice(config.repoPath, config.deviceId);
       for (const skill of skills) {
+        const names = [...skill.managedTargets, ...skill.detectedTargets.map(({ targetName }) => targetName)];
+        const changed = names.find((name) => {
+          const shown = shownDevice.targets[name];
+          const current = device.targets[name];
+          return shown?.path !== current?.path || shown?.scan_path !== current?.scan_path || shown?.mode !== current?.mode;
+        });
+        if (changed) {
+          console.log(`Skipped ${skill.name}: target ${changed} changed while the menu was open.`);
+          continue;
+        }
         if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
       }
     },
