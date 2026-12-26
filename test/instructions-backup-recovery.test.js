@@ -149,9 +149,9 @@ test('a backup that cannot be removed after a failure is reported and every file
   const backupFailure = Object.assign(new Error('Backup filesystem unavailable'), { code: 'EIO' });
   const restoreFailure = Object.assign(new Error('Restore permission denied'), { code: 'EACCES' });
   let retainedBackup;
-  await scopedMock(t, 'link', async (originalLink, source, destination) => {
+  await scopedMock(t, 'copyFile', async (copy, source, destination, flags) => {
     if (source === destinations[2]) throw backupFailure;
-    return originalLink(source, destination);
+    return copy(source, destination, flags);
   }, () => scopedMock(t, 'unlink', async (originalUnlink, file) => {
     if (file.startsWith(destinations[1])) {
       retainedBackup = file;
@@ -191,12 +191,12 @@ test('an unreadable backup directory still restores the other files and reports 
       await writeFile(destination, `# ${path.basename(path.dirname(destination))}\n`);
     }
     const backupFailure = Object.assign(new Error('Backup filesystem unavailable'), { code: 'EIO' });
-    await scopedMock(t, 'link', async (originalLink, source, destination) => {
+    await scopedMock(t, 'copyFile', async (copy, source, destination, flags) => {
       if (source === destinations[2]) {
         await chmod(path.dirname(destinations[1]), 0o000);
         throw backupFailure;
       }
-      return originalLink(source, destination);
+      return copy(source, destination, flags);
     }, async () => {
       await assert.rejects(() => importGlobalInstructionsProfile({
         vaultPath: path.join(root, 'vault'),

@@ -2,7 +2,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import {
   copyFile,
-  link,
   lstat,
   readFile,
   readdir,
@@ -163,10 +162,15 @@ function nullIfMissing(error) {
   throw error;
 }
 
+function nullIfBrokenLink(error) {
+  if (error.code === 'ENOTDIR' || error.code === 'ELOOP') return null;
+  return nullIfMissing(error);
+}
+
 async function sameContents(left, right) {
   const contents = await Promise.all([
     readOptionalFile(left),
-    readOptionalFile(right),
+    readFile(right).catch(nullIfBrokenLink),
   ]);
   return Boolean(contents[0] && contents[1] && contents[0].equals(contents[1]));
 }
@@ -297,14 +301,14 @@ async function inspectInstructionLink(destination, vaultPath, selected) {
   result.link = link;
   // The filesystem follows links in the folders before it applies "..", so ask it instead of collapsing them.
   const linked = path.isAbsolute(link) ? link : `${parent}${path.sep}${link}`;
-  const folder = await realpath(path.dirname(linked)).catch(nullIfMissing);
+  const folder = await realpath(path.dirname(linked)).catch(nullIfBrokenLink);
   if (!folder) return result;
   const target = path.join(folder, path.basename(linked));
   result.profile = profileFromVaultPath(canonicalVault || vaultPath, target);
   if (result.profile && result.profile === selected) {
     const source = projectedInstructionsSource(vaultPath, selected, destination);
     const [actual, expected] = await Promise.all([
-      realpath(destination).catch(nullIfMissing),
+      realpath(destination).catch(nullIfBrokenLink),
       realpath(source).catch(nullIfMissing),
     ]);
     result.matches = actual !== null && actual === expected;
@@ -347,7 +351,7 @@ export async function discoverGlobalInstructions({
       destination,
       exists: Boolean(info),
       profile,
-      hash: info ? await globalInstructionsHash(destination).catch(nullIfMissing) : null,
+      hash: info ? await globalInstructionsHash(destination).catch(nullIfBrokenLink) : null,
     });
   }
   return discovered;
@@ -386,6 +390,9 @@ async function reconcileProviders({
     const backup = info && !owned ? await backupPath(destination) : null;
     let provisionalLink;
     try {
+      if (backup && !await sameContents(source, backup)) {
+        throw new Error(`Claude instructions changed during automatic adoption: ${destination}`);
+      }
       if (!info || backup) {
         provisionalLink = await createOwnedInstructionsSymlink(source, destination, { backup });
       }
@@ -581,7 +588,7 @@ export async function inspectGlobalInstructions({
   ]);
   const [content, localContent] = await Promise.all([
     sourceInfo?.isFile() ? projectedInstructionsContent(vaultPath, profile, targetPath) : null,
-    link.info ? readOptionalFile(destination) : null,
+    link.info ? readFile(destination).catch(nullIfBrokenLink) : null,
   ]);
   return {
     profile,
@@ -597,23 +604,21 @@ export async function inspectGlobalInstructions({
 
 // Leaves the original in place, so an interruption before its replacement loses nothing.
 async function copyInstructions(destination, backup) {
-  if ((await lstat(destination)).isSymbolicLink()) {
+  const info = await lstat(destination);
+  if (info.isSymbolicLink()) {
     await symlink(await readlink(destination), backup);
     return;
   }
-  await link(destination, backup).catch(async (error) => {
-    // Some filesystems have no hard links.
-    if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EMLINK'].includes(error.code)) throw error;
-    await copyFile(destination, backup, constants.COPYFILE_EXCL);
-  });
+  if (!info.isFile()) throw new Error(`Cannot back up non-regular instructions: ${destination}`);
+  // A hard link would let an in-place editor save change the backup too.
+  await copyFile(destination, backup, constants.COPYFILE_EXCL);
 }
 
 async function sameInstructionFile(left, right) {
-  const [first, second] = await Promise.all([left, right].map((file) => pathInfo(file, { bigint: true })));
+  const [first, second] = await Promise.all([pathInfo(left), pathInfo(right)]);
   if (!first || !second || first.isSymbolicLink() !== second.isSymbolicLink()) return false;
   if (first.isSymbolicLink()) return await readlink(left) === await readlink(right);
   if (!first.isFile() || !second.isFile()) return false;
-  if (first.ino > 0n && first.dev === second.dev && first.ino === second.ino) return true;
   return sameContents(left, right);
 }
 
@@ -652,7 +657,7 @@ async function createOwnedInstructionsSymlink(source, destination, { backup, pre
   const temporary = path.join(parent, `.skillsync-link-${randomUUID()}`);
   await symlink(relative, temporary, 'file');
   try {
-    // An editor can save by renaming a new file over the one we backed up.
+    // Check for editor saves after making the backup, just before replacement.
     const unchanged = backup
       ? await sameInstructionFile(destination, backup)
       : await readlink(destination) === previousLink;

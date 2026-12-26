@@ -10,6 +10,7 @@ import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import {
   addGlobalInstructionsPath,
   applyGlobalInstructions,
+  discoverGlobalInstructions,
   forkGlobalInstructionsProfile,
   importGlobalInstructionsProfile,
   reconcileGlobalInstructionProviders,
@@ -65,37 +66,50 @@ test('sync keeps your link when ".." reaches another file through a linked folde
   assert.equal(await readlink(first), link);
 });
 
-test('a broken link through a missing directory does not belong to SkillSync', async (t) => {
-  const { root, options, first } = await fixture(t);
-  const link = `${root}/missing/../vault/globals/agents/personal.md`;
-  await unlink(first);
-  await symlink(link, first);
-  await assert.rejects(readFile(first), { code: 'ENOENT' });
+test('broken links stay unmanaged and do not interrupt other instruction updates', async (t) => {
+  const { root, options, first, second, added } = await fixture(t);
+  await writeFile(path.join(root, 'plain'), 'plain file');
+  await symlink('loop', path.join(root, 'loop'));
+  for (const [name, code] of [['missing', 'ENOENT'], ['plain', 'ENOTDIR'], ['loop', 'ELOOP']]) {
+    const link = `${root}/${name}/../vault/globals/agents/personal.md`;
+    await unlink(first);
+    await symlink(link, first);
+    await unlink(second);
+    await assert.rejects(readFile(first), { code });
 
-  const { blockedPaths } = await applyGlobalInstructions({ ...options, skipBlockedPaths: true });
-  assert.equal(await readlink(first), link);
-  assert.equal(blockedPaths.length, 1);
-  assert.ok(blockedPaths[0].includes(first));
+    const { blockedPaths } = await applyGlobalInstructions({ ...options, skipBlockedPaths: true });
+    assert.equal(await readlink(first), link);
+    assert.equal(await readFile(second, 'utf8'), '# Shared\n');
+    assert.equal(blockedPaths.length, 1);
+    assert.ok(blockedPaths[0].includes(first));
+    const [entry] = await discoverGlobalInstructions({ ...options, configuredPaths: [first], providerPaths: [] });
+    assert.equal(entry.profile, null);
+    assert.equal(entry.hash, null);
+    await symlink(link, added);
+    const result = await reconcileGlobalInstructionProviders({ ...options, claudePath: added, commandExistsFn: async () => true });
+    assert.deepEqual(result.conflicts, [added]);
+    await unlink(added);
+  }
 });
 
-for (const operation of ['instructions link', 'automatic Claude adoption', 'Claude rollback']) {
+for (const operation of ['instructions link', 'instructions link in place', 'automatic Claude adoption', 'automatic Claude adoption in place', 'Claude rollback']) {
   test(`${operation} preserves an editor save and the backup made before it`, async (t) => {
     const { options, added } = await fixture(t);
-    const manual = operation === 'instructions link';
+    const manual = operation.startsWith('instructions link');
     const destination = manual ? added : path.join(path.dirname(added), 'CLAUDE.md');
     const original = manual ? '# Local\n' : '# Shared\n';
     const edit = '# New local edit\n';
     await writeFile(destination, original);
     await writeFile(destination + '.save', edit);
-    const save = () => rename(destination + '.save', destination);
+    const save = () => operation.endsWith('in place') ? writeFile(destination, edit) : rename(destination + '.save', destination);
     const linking = () => manual
       ? addGlobalInstructionsPath({ ...options, targetPath: destination })
       : reconcileGlobalInstructionProviders({ ...options, claudePath: destination, commandExistsFn: async () => true });
     let backup;
     const rollback = operation === 'Claude rollback';
     const localState = path.join(options.vaultPath, '.skillsync-local', 'devices', 'local.json');
-    await scopedMock(t, 'link', async (link, from, to) => {
-      await link(from, to);
+    await scopedMock(t, 'copyFile', async (copy, from, to, flags) => {
+      await copy(from, to, flags);
       if (from !== destination) return;
       backup = to;
       if (!rollback) await save();
@@ -125,10 +139,10 @@ test('a link operation killed after its backup leaves the original in place', as
     import fs from 'node:fs/promises';
     import { syncBuiltinESMExports } from 'node:module';
     import { addGlobalInstructionsPath } from ${JSON.stringify(new URL('../src/core/instructions.js', import.meta.url).href)};
-    for (const name of ['link', 'rename']) {
+    for (const name of ['copyFile', 'rename']) {
       const original = fs[name];
-      fs[name] = async (from, to) => {
-        await original(from, to);
+      fs[name] = async (from, to, flags) => {
+        await original(from, to, flags);
         if (to.includes('.skillsync-backup-')) process.kill(process.pid, 'SIGKILL');
       };
     }
