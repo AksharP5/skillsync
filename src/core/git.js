@@ -407,7 +407,13 @@ async function protectNestedCheckouts(repoPath, tree, env) {
       if (checked.has(relative)) continue;
       const folder = path.join(repoPath, relative);
       if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) break;
-      if (lstatSync(path.join(folder, '.git'), { throwIfNoEntry: false })) throw nestedRepositoryError(relative);
+      // A linked worktree has a .git file. A leftover .git directory can
+      // contain only ignored files that normal deletion recovery must save.
+      const metadata = path.join(folder, '.git');
+      const marker = lstatSync(metadata, { throwIfNoEntry: false });
+      if (marker && (!marker.isDirectory() || lstatSync(path.join(metadata, 'HEAD'), { throwIfNoEntry: false }))) {
+        throw nestedRepositoryError(relative);
+      }
       checked.add(relative);
     }
   }
