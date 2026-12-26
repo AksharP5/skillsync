@@ -566,7 +566,7 @@ for (const { name, pull, commits } of [
   });
 }
 
-test('a failed resolution preserves the primary failure and supports recovery after a blocked abort', async (t) => {
+test('a failed resolution leaves the live checkout and a concurrent Git lock untouched', async (t) => {
   const root = await tempDir(t);
   const remote = path.join(root, 'remote.git');
   const local = path.join(root, 'local');
@@ -592,28 +592,15 @@ test('a failed resolution preserves the primary failure and supports recovery af
   await writeFile(path.join(local, 'notes.txt'), 'uncommitted notes\n');
   const indexLock = path.join(local, '.git', 'index.lock');
   const resolverFailure = new Error('cannot rebuild registry');
-  for (const [resolution, lockIndex] of [['throw', false], ['throw', true], ['stage', true]]) {
+  for (const lockIndex of [false, true]) {
     const resolveConflicts = async () => {
       if (lockIndex) await writeFile(indexLock, 'held by another Git operation', { flag: 'wx' });
-      if (resolution === 'throw') throw resolverFailure;
-      return true;
+      throw resolverFailure;
     };
-    await assert.rejects(pullRebase(local, { resolvable: () => true, resolveConflicts }), (error) => {
-      if (lockIndex) assert.ok(error instanceof AggregateError);
-      const primary = lockIndex ? error.errors[0] : error;
-      if (resolution === 'throw') assert.equal(primary, resolverFailure);
-      if (resolution === 'stage') assert.match(primary.message, /git add .*failed/);
-      if (lockIndex) {
-        assert.match(error.errors[1].message, /git rebase --abort failed/);
-        assert.ok(error.message.includes(primary.message));
-        assert.ok(error.message.includes(error.errors[1].message));
-      }
-      return true;
-    });
+    await assert.rejects(pullRebase(local, { resolvable: () => true, resolveConflicts }), (error) => error === resolverFailure);
     if (lockIndex) {
-      await assert.rejects(pullRebase(local), /rebase is already in progress/);
+      assert.equal(await readFile(indexLock, 'utf8'), 'held by another Git operation');
       await unlink(indexLock);
-      await git(['rebase', '--abort'], local);
     }
     assert.equal((await git(['symbolic-ref', '--short', 'HEAD'], local)).stdout.trim(), 'main');
     assert.equal((await git(['rev-parse', 'HEAD'], local)).stdout, beforePull);
@@ -881,4 +868,30 @@ test('invalid private local path state fails closed', async () => {
     () => migrateLegacyLocalPathState({ vaultPath: vault, deviceId }),
     /Unsupported local device path state version/,
   );
+});
+
+test('push checks reject new Claude marketplace credentials even after a later commit removes them', async (t) => {
+  const root = await tempDir(t);
+  const upstream = path.join(root, 'upstream');
+  const local = path.join(root, 'local');
+  await initializeVaultRepo(upstream);
+  const directory = 'plugins/claude/profiles';
+  await mkdir(path.join(upstream, directory), { recursive: true });
+  const legacy = JSON.stringify({ plugins: ['notes@team'], marketplaces: { team: 'https://me:synthetic-password@example.org/team' } });
+  await commitFile(upstream, directory + '/legacy.json', legacy, 'legacy profile');
+  await git(['clone', upstream, local]);
+  await ensureVault(local);
+  await commitFile(local, 'notes.txt', 'ordinary change', 'unrelated edit');
+  await checkVaultForPush(local);
+
+  const file = directory + '/new.json';
+  await commitFile(local, file, legacy, 'add unsafe profile');
+  const blocked = () => assert.rejects(checkVaultForPush(local), (error) => {
+    assert.match(error.message, /marketplace.*plugins\/claude\/profiles\/new.json/);
+    assert.doesNotMatch(error.message, /synthetic-password/);
+    return true;
+  });
+  await blocked();
+  await commitFile(local, file, '{}', 'clear unsafe source');
+  await blocked();
 });

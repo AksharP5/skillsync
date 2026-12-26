@@ -19,6 +19,7 @@ const SLOW_INSPECTION_TIMEOUT_MS = 5 * 60 * 1000;
 const PROVIDERS = {
   codex: {
     label: 'Codex',
+    cacheVersion: 1,
     command: 'codex',
     ui: 'Codex /plugins',
     uninstall: 'codex plugin remove',
@@ -32,6 +33,8 @@ const PROVIDERS = {
   },
   claude: {
     label: 'Claude Code',
+    // Older inventories, warnings and install failures can contain private marketplace URLs.
+    cacheVersion: 2,
     command: 'claude',
     ui: 'Claude Code /plugin',
     uninstall: 'claude plugin uninstall',
@@ -103,15 +106,21 @@ function selectorMarketplace(selector) {
 }
 
 // Profiles and reports reach every device, so a source must work there and carry no credentials.
-function isMarketplaceSource(source) {
-  if (typeof source !== 'string' || !source.trim()) return false;
-  if (!URL.canParse(source)) return !/^(\.{0,2}\/|~)/.test(source);
-  const { protocol, username, password, search } = new URL(source);
-  return protocol !== 'file:' && !password && !search && !(username && /^https?:$/.test(protocol));
+export function isMarketplaceSource(source) {
+  if (typeof source !== 'string' || /[\s\\?\x00-\x1f]/.test(source)) return false;
+  const [location, ref, extra] = source.split('#');
+  if (extra !== undefined || (ref !== undefined && !/^[\w./-]+$/.test(ref))) return false;
+  if (/^[a-z0-9][a-z0-9-]*\/(?!\.{1,2}\/?$)[\w.-]+\/?$/i.test(location)) return true;
+  if (/^\w[\w.-]*@[\w.-]+:\/?[\w.-][\w./-]*$/.test(location)) return true;
+  if (!/^(?:https?|ssh):\/\/[^/]+\/[^/]/i.test(location) || !URL.canParse(location)) return false;
+  const { protocol, username, password, hostname, pathname } = new URL(location);
+  return Boolean(hostname && pathname !== '/' && !password
+    && (!username || (protocol === 'ssh:' && /^[\w.-]+$/.test(username))));
 }
 
 // GitHub shorthand, HTTPS and SSH name the same repository.
 function canonicalSource(source) {
+  if (/^https?:\/\//i.test(source)) source = new URL(source).href;
   const github = /^(?:https:\/\/github\.com\/|(?:ssh:\/\/)?git@github\.com[:/])?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?(#.*)?$/i.exec(source);
   return github ? `${github[1].toLowerCase()}${github[2] ?? ''}` : source;
 }
@@ -130,13 +139,8 @@ function normalizeMarketplaces(plugins, value = {}) {
   const used = new Set(plugins.map(selectorMarketplace));
   return Object.fromEntries(Object.entries(value)
     .filter(([name]) => used.has(name))
-    .map(([name, source]) => {
-      if (typeof source !== 'string' || !source.trim()) {
-        throw new Error(`Plugin marketplace source must be a non-empty string: ${name}`);
-      }
-      return [assertSafePathSegment(name, 'Plugin marketplace'), source];
-    })
-    .filter(([, source]) => isMarketplaceSource(source))
+    // Absent sources can be supplied by another device. A rejected source must stay blocked.
+    .map(([name, source]) => [name, isMarketplaceSource(source) ? source : null])
     .sort(([left], [right]) => comparePluginNames(left, right)));
 }
 
@@ -187,7 +191,17 @@ export async function savePluginProfile({
   return writePluginProfile(vaultPath, profile);
 }
 
-async function writePluginProfile(vaultPath, profile) {
+function marketplaceProblems(profile) {
+  return Object.entries(profile.marketplaces ?? {}).filter(([, source]) => source === null)
+    .map(([name]) => `The ${name} marketplace in ${profile.name} has an unsupported source. Re-import the profile with a portable source.`);
+}
+
+async function writePluginProfile(vaultPath, profile, removed) {
+  const problems = marketplaceProblems(profile);
+  if (problems.length) throw new Error(problems.join('\n'));
+  if (removed) {
+    await saveRemovedPlugins({ vaultPath, profile: profile.name, plugins: removed, agent: profile.provider });
+  }
   await writeJson(pluginProfilePath(vaultPath, profile.name, profile.provider), profile);
   return profile;
 }
@@ -314,8 +328,9 @@ function marketplaceSource({ source, repo, url, ref, path: manifestPath, sparseP
   if (manifestPath !== undefined && (source === 'github' || source === 'git')) return null;
   if (sparsePaths?.length) return null;
   const location = source === 'github' ? repo : source === 'git' || source === 'url' ? url : null;
-  if (!isMarketplaceSource(location)) return null;
-  return typeof ref === 'string' && ref ? `${location}#${ref}` : location;
+  if (typeof location !== 'string') return null;
+  const value = typeof ref === 'string' && ref ? `${location}#${ref}` : location;
+  return isMarketplaceSource(value) ? value : null;
 }
 
 /**
@@ -432,7 +447,7 @@ export function effectivePluginProfile(profile, {
   for (const { reporter, portable, offered: reportedSources } of reports) {
     const offered = new Map(Object.entries(reportedSources));
     for (const { selector, marketplace, enabled } of portable) {
-      if (!enabled || plugins.has(selector)) continue;
+      if (!enabled || plugins.has(selector) || sources.get(marketplace) === null) continue;
       const reported = offered.get(marketplace);
       if (!reported || matchesMarketplaceSource(reported, sources.get(marketplace))) plugins.add(selector);
       else if (!removed.includes(selector)) {
@@ -441,7 +456,9 @@ export function effectivePluginProfile(profile, {
     }
   }
   for (const selector of removed) plugins.delete(selector);
-  return profileWithPlugins(normalized, [...plugins], Object.fromEntries(sources));
+  const effective = profileWithPlugins(normalized, [...plugins], Object.fromEntries(sources));
+  warnings.push(...marketplaceProblems(effective));
+  return effective;
 }
 
 /**
@@ -489,20 +506,25 @@ function parsePluginReport(raw, deviceId, agent, warnings) {
   };
   const marketplaces = isPlainObject(raw.marketplaces ?? {}) ? Object.entries(raw.marketplaces ?? {}) : [];
   if (!isPlainObject(raw.marketplaces ?? {})) ignore('marketplaces');
+  const installed = list('installed', (entry) => reportedPlugin(normalizeInstalledPlugin(entry, label)));
+  const rejected = new Set();
+  const sources = Object.fromEntries(marketplaces.filter(([name, source]) => {
+    if (isMarketplaceSource(source) && isSafeSegment(name)) return true;
+    ignore('marketplaces entry');
+    rejected.add(name);
+    return false;
+  }));
+  const portable = installed.filter(({ marketplace }) => !rejected.has(marketplace));
   return {
     version: 1,
     device_id: deviceId,
     provider: agent,
     profile: text('profile'),
     profile_hash: text('profile_hash'),
-    applied_profile: text('applied_profile'),
-    applied_profile_hash: text('applied_profile_hash'),
-    installed: list('installed', (entry) => reportedPlugin(normalizeInstalledPlugin(entry, label))),
-    marketplaces: Object.fromEntries(marketplaces.filter(([name, source]) => {
-      const valid = isMarketplaceSource(source) && isSafeSegment(name);
-      if (!valid) ignore('marketplaces entry');
-      return valid;
-    })),
+    applied_profile: portable.length === installed.length ? text('applied_profile') : null,
+    applied_profile_hash: portable.length === installed.length ? text('applied_profile_hash') : null,
+    installed: portable,
+    marketplaces: sources,
     missing: list('missing', normalizePluginSelector),
     disabled: list('disabled', normalizePluginSelector),
   };
@@ -561,8 +583,7 @@ export async function removePluginFromProfile({ vaultPath, deviceId, selector, a
       && state.installed.some((plugin) => plugin.selector === target))
     .map((state) => state.device_id);
   const remaining = profile.plugins.filter((plugin) => plugin !== target);
-  await saveRemovedPlugins({ vaultPath, profile: profile.name, plugins: [...removed, target], agent });
-  await writePluginProfile(vaultPath, profileWithPlugins(profile, remaining));
+  await writePluginProfile(vaultPath, profileWithPlugins(profile, remaining), [...removed, target]);
   return { profile: profile.name, installedOn };
 }
 
@@ -620,7 +641,10 @@ async function inventoryPath(vaultPath, agent) {
 async function readInventory({ vaultPath, agent, claudeConfigDir, now }) {
   const stored = await readJson(await inventoryPath(vaultPath, agent), null).catch(() => null);
   const age = now - Date.parse(stored?.inspected_at);
-  if (stored?.version !== 1 || !Array.isArray(stored.installed) || !(age >= 0 && age < INVENTORY_REUSE_MS)) return null;
+  if (stored?.version !== pluginProvider(agent).cacheVersion || !Array.isArray(stored.installed)
+    || !(age >= 0 && age < INVENTORY_REUSE_MS)) return null;
+  if (agent === 'claude' && (!isPlainObject(stored.marketplaces)
+    || Object.values(stored.marketplaces).some((source) => source !== null && !isMarketplaceSource(source)))) return null;
   if (stored.fingerprint !== await inventoryFingerprint(agent, { claudeConfigDir })) return null;
   const { installed, marketplaces, warnings } = stored;
   return { inspection: { available: true, installed, marketplaces, warnings, error: null }, age };
@@ -633,7 +657,7 @@ async function inspectAndRemember({ vaultPath, agent, claudeConfigDir, now, ...o
   if (inspection.available) {
     const { installed, marketplaces, warnings } = inspection;
     await writePrivateJson(await inventoryPath(vaultPath, agent), {
-      version: 1, inspected_at: new Date(now).toISOString(), fingerprint, installed, marketplaces, warnings,
+      version: pluginProvider(agent).cacheVersion, inspected_at: new Date(now).toISOString(), fingerprint, installed, marketplaces, warnings,
     });
   }
   return inspection;
@@ -696,6 +720,7 @@ async function installCodexPlugins({ missing, runCommand }) {
 
 // Inspection uses null for device-only sources and omits marketplaces it did not list.
 function matchesMarketplaceSource(configured, expected) {
+  if (expected === null) return false;
   if (!configured) return configured === expected;
   return expected === undefined || canonicalSource(configured) === canonicalSource(expected);
 }
@@ -706,6 +731,7 @@ function pluginsFromOtherSources(profile, { installed = [], marketplaces = {} } 
   const configured = new Map(Object.entries(marketplaces));
   const expected = new Map(Object.entries(profile?.marketplaces ?? {}));
   return installed.filter(({ selector, marketplace, enabled }) => enabled && wanted.has(selector)
+    && expected.get(marketplace) !== null
     && configured.has(marketplace)
     && !matchesMarketplaceSource(configured.get(marketplace), expected.get(marketplace)))
     .map(({ selector, marketplace }) => ({
@@ -841,7 +867,7 @@ export async function updatePlugins({
   const provider = pluginProvider(agent);
   if (!provider.update || !targets) return null;
   const localPath = await localPluginStatePath(vaultPath, agent);
-  const local = await readLocalPluginState(localPath);
+  const local = await readLocalPluginState(localPath, agent);
   const previousFailure = await readUpdateFailure(localPath, local.update_failure);
   // Runs after the sync has pushed, so a failure here is recorded and reported, never thrown.
   const recordFailure = async (failure) => {
@@ -893,7 +919,7 @@ async function localPluginStatePath(vaultPath, agent) {
 export async function loadLocalPluginState(vaultPath, agent = 'codex') {
   const localPath = await localPluginStatePath(vaultPath, agent);
   const [local, update] = await Promise.all([
-    readLocalPluginState(localPath),
+    readLocalPluginState(localPath, agent),
     readUpdateState(await pluginUpdateRoot(vaultPath, agent)),
   ]);
   const updateFailure = await readUpdateFailure(localPath, local.update_failure);
@@ -905,11 +931,12 @@ export async function loadLocalPluginState(vaultPath, agent = 'codex') {
   };
 }
 
-async function readLocalPluginState(filePath) {
+async function readLocalPluginState(filePath, agent) {
   const state = await readJson(filePath, null).catch(() => null);
+  const current = state?.version === pluginProvider(agent).cacheVersion;
   return {
-    failed: isPlainObject(state?.failed) ? state.failed : {},
-    warnings: Array.isArray(state?.warnings) ? state.warnings : [],
+    failed: current && isPlainObject(state.failed) ? state.failed : {},
+    warnings: current && Array.isArray(state.warnings) ? state.warnings : [],
     timed_out_at: typeof state?.timed_out_at === 'string' ? state.timed_out_at : null,
     // Keep reading failures recorded by clients that shared this file with the updater.
     update_failure: typeof state?.update_failure === 'string' ? state.update_failure : null,
@@ -920,7 +947,8 @@ export function pluginProfileStatus(profile, inspection) {
   const installed = inspection?.installed;
   const desired = profile?.plugins || [];
   const elsewhere = new Set(pluginsFromOtherSources(profile, inspection).map(({ selector }) => selector));
-  const bySelector = new Map((installed ?? []).filter(({ selector }) => !elsewhere.has(selector))
+  const bySelector = new Map((installed ?? []).filter(({ selector, marketplace }) => !elsewhere.has(selector)
+    && profile?.marketplaces?.[marketplace] !== null)
     .map((plugin) => [plugin.selector, plugin]));
   const missing = desired.filter((selector) => !bySelector.has(selector));
   const disabled = desired.filter((selector) => bySelector.get(selector)?.enabled === false);
@@ -974,7 +1002,8 @@ function currentFailures(profile, failed) {
 function installable(profile, inspection, failures, retryFailed) {
   const installed = new Set(inspection.installed.map((plugin) => plugin.selector));
   const failed = currentFailures(profile, failures);
-  return profile.plugins.filter((selector) => !installed.has(selector) && (retryFailed || !failed.has(selector)));
+  return profile.plugins.filter((selector) => !installed.has(selector)
+    && profile.marketplaces?.[selectorMarketplace(selector)] !== null && (retryFailed || !failed.has(selector)));
 }
 
 /**
@@ -1004,7 +1033,7 @@ export async function syncPlugins({
   // Older clients reject a vault holding invalid JSON, so an unreadable report of our own is
   // replaced with a valid one: a fresh report, or the unavailable status when there is none.
   let ownReportUnreadable = false;
-  const previousState = await loadPluginState(vaultPath, deviceId, agent).catch(() => {
+  let previousState = await loadPluginState(vaultPath, deviceId, agent).catch(() => {
     ownReportUnreadable = true;
     return null;
   });
@@ -1023,7 +1052,7 @@ export async function syncPlugins({
   }
 
   const localPath = await localPluginStatePath(vaultPath, agent);
-  const local = await readLocalPluginState(localPath);
+  const local = await readLocalPluginState(localPath, agent);
   const sinceTimeout = now - Date.parse(local.timed_out_at);
   const remembered = reuseInventory && await commandAvailable(provider.command)
     ? await readInventory({ vaultPath, agent, claudeConfigDir, now })
@@ -1077,6 +1106,11 @@ export async function syncPlugins({
     warnings.push(`${selector} on this device comes from ${source || 'a local or private source'}, not ${expected || 'a source its profile knows'}`);
   }
   if (ownReportUnreadable) warnings.push(rewrote);
+  if (!inspection.available && previousState && agent === 'claude') {
+    previousState = Object.values(profile?.marketplaces ?? {}).includes(null)
+      ? null
+      : parsePluginReport(previousState, deviceId, agent, warnings);
+  }
 
   const inspectionErrors = inspection.error ? [inspection.error] : [];
   // A manual sync gives up sooner than the slow listing that only the daemon runs, so it must not delay that one.
@@ -1089,7 +1123,7 @@ export async function syncPlugins({
   };
   // Lets the daemon log a problem once instead of every cycle.
   const errorsChanged = !isDeepStrictEqual({ ...nextLocal, timed_out_at: null }, { ...local, timed_out_at: null });
-  if (!isDeepStrictEqual(nextLocal, local)) await writePrivateJson(localPath, { version: 1, ...nextLocal });
+  if (!isDeepStrictEqual(nextLocal, local)) await writePrivateJson(localPath, { version: provider.cacheVersion, ...nextLocal });
   const { available } = inspection;
   const report = pluginReport({ agent, deviceId, assignment, profile, inspection: available ? inspection : undefined });
   // Without a live inspection, only replace an unreadable report.

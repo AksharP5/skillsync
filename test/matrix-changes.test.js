@@ -134,3 +134,26 @@ test('matrix rows tell skills with a long shared prefix apart', () => {
   assert.match(rows[0], /^quarterly.*….*-for-one +\| ·/);
   assert.match(rows[1], /^quarterly.*….*-for-two +\| ✓/);
 });
+
+test('a narrow matrix identifies skills and pending devices that differ only in the middle', () => {
+  const skills = ['a', 'b'].map((letter) => `abcdefghijklmnopqrstuvwxyz---------------${letter}-installation-guide`);
+  const devices = ['east', 'west'].map((side) => ({
+    device_id: `workstation-london-${side}-development-server`,
+    global_installed: side === 'east' ? [skills[0]] : [], blocked: true,
+  }));
+  for (const maxWidth of [27, 80]) {
+    const matrix = renderSkillDeviceMatrix({ skills, devices, maxWidth });
+    const [table, ...rest] = matrix.split('\n\n');
+    const [header, , first, second] = table.split('\n');
+    const label = (row) => row.split(' | ')[0].trim();
+    assert.notEqual(label(first), label(second));
+    assert.match(first, /\| ✓/);
+    assert.match(second, /\| ·/);
+    const notes = rest.join('').replaceAll('\n', '');
+    assert.ok(notes.includes(`${label(first)} ${skills[0]}`));
+    assert.ok(notes.includes(`${label(second)} ${skills[1]}`));
+    assert.ok(notes.includes(`Pending sync: ${devices[0].device_id}, ${devices[1].device_id}`));
+    if (maxWidth === 27) assert.ok(notes.includes(`${header.split(' | ')[1].trim()} ${devices[0].device_id}`));
+    for (const line of matrix.split('\n')) assert.ok(line.length <= maxWidth, line);
+  }
+});

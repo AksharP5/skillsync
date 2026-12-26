@@ -204,19 +204,17 @@ function keepOwnersReport(vaultPath, file, deviceId) {
 
 // Any device can change any device's assignments, so two of them can change the same file.
 async function mergeAssignmentsConflict(vaultPath, file) {
-  const versions = await Promise.all([1, 2, 3].map((stage) => (
-    git(['show', `:${stage}:${file}`], vaultPath).then(({ stdout }) => stdout, () => null)
-  )));
-  if (versions[1] === null || versions[2] === null) return false;
-  let merged;
-  try {
-    const states = versions.map((text) => (text === null ? null : JSON.parse(text)));
-    // A damaged list would merge as an empty one and unassign its skills.
-    for (const state of states) if (state) assertDeviceState(state);
-    merged = mergeDesiredStates(...states, ASSIGNMENTS_FILE.exec(file)[1]);
-  } catch {
-    return false;
-  }
+  const { stdout } = await git(['--literal-pathspecs', 'ls-files', '--unmerged', '-z', '--', file], vaultPath);
+  const stages = stdout.split('\0').filter(Boolean).map((entry) => Number(entry.split('\t')[0].split(' ')[2]));
+  if (!stages.includes(2) || !stages.includes(3)) return false;
+  const states = await Promise.all([1, 2, 3].map(async (stage) => {
+    if (!stages.includes(stage)) return null;
+    const { stdout: text } = await git(['show', `:${stage}:${file}`], vaultPath);
+    const state = JSON.parse(text);
+    assertDeviceState(state);
+    return state;
+  }));
+  const merged = mergeDesiredStates(...states, ASSIGNMENTS_FILE.exec(file)[1]);
   if (!merged) return false;
   await writeJson(path.join(vaultPath, file), merged);
   return true;
@@ -293,14 +291,14 @@ async function sync({
   pluginCommands = {},
 } = {}) {
   const resolvable = (file) => file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file) || REPORT_FILE.test(file);
-  async function resolveConflicts(paths) {
+  async function resolveConflicts(paths, checkout = vaultPath) {
     if (!paths.every(resolvable)) return false;
     for (const file of paths) {
-      if (ASSIGNMENTS_FILE.test(file) && !await mergeAssignmentsConflict(vaultPath, file)) return false;
-      if (REPORT_FILE.test(file) && !await keepOwnersReport(vaultPath, file, deviceId)) return false;
+      if (ASSIGNMENTS_FILE.test(file) && !await mergeAssignmentsConflict(checkout, file)) return false;
+      if (REPORT_FILE.test(file) && !await keepOwnersReport(checkout, file, deviceId)) return false;
     }
     // The registry is generated from skill folders, so concurrent additions can be merged by rebuilding it.
-    if (paths.includes(REGISTRY_FILE)) await mergeRegistryConflict(vaultPath);
+    if (paths.includes(REGISTRY_FILE)) await mergeRegistryConflict(checkout);
     return true;
   }
   await finishInterruptedPull(vaultPath, resolveConflicts);
