@@ -1473,6 +1473,7 @@ export async function previewSkillSync({ vaultPath, deviceId, discardLocalChange
 async function runAutoImport({ vaultPath, deviceId, device, preview }) {
   const adopted = [];
   const conflicts = [];
+  const adoptionConflicts = device.sharing ? [] : undefined;
   const replaceUnmanagedPaths = [];
   const seen = new Map();
 
@@ -1538,7 +1539,6 @@ async function runAutoImport({ vaultPath, deviceId, device, preview }) {
 
       const { name, sourceHash } = comparison;
       const targets = [targetName];
-      const adoptionConflicts = device.sharing ? conflicts : undefined;
       const adoption = { name, target: targetName, status: status === 'identical' ? 'consolidated' : 'added' };
       if (preview) {
         if (status === 'new') {
@@ -1558,6 +1558,13 @@ async function runAutoImport({ vaultPath, deviceId, device, preview }) {
     }
   }
 
+  // An occupied sharing destination may have its own adoption result later in this scan.
+  if (adoptionConflicts?.length) {
+    const reported = new Set([...replaceUnmanagedPaths, ...conflicts.map(({ path }) => path)]);
+    for (const conflict of adoptionConflicts) {
+      if (!reported.has(path.resolve(conflict.path))) conflicts.push(conflict);
+    }
+  }
   return { adopted, conflicts, replaceUnmanagedPaths, seen };
 }
 
