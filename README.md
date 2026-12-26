@@ -629,7 +629,9 @@ Agents do not read conflict markers while sync sets an uncommitted edit aside. I
 
 Conflicts in `registry.json`, `devices/` or device reports, such as two devices adding skills at once or both changing one device's assignments, are merged automatically. A merged device keeps every skill that either side assigned and drops every skill that either side unassigned. Each device's own version of its report wins. That includes changes left uncommitted by an earlier failed sync.
 
-Sync stops if it finds conflicts from a pull or merge you ran yourself, unless they are only in files it can merge. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check. If a restart or crash interrupts a sync during its pull, a later sync undoes the unfinished pull and starts again. It keeps a copy of the conflicting files in `.git/skillsync/interrupted-pulls/`, and stops instead if you edited or staged other files in the meantime. A rebase you started yourself is left alone. Git's own lock files, such as `.git/index.lock`, are removed once they are an hour old.
+Sync stops if it finds conflicts from a pull or merge you ran yourself, unless they are only in files it can merge. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check. If a restart or crash interrupts a sync during its pull, a later sync undoes the unfinished pull and starts again. It keeps a copy of the conflicting files in `.git/skillsync/interrupted-pulls/`, and stops instead if you edited or staged other files in the meantime. A rebase you started yourself is left alone.
+
+`skillsync doctor` reports Git locks on the vault index and current branch. Finish any active Git operation first. If Git crashed, confirm no process still owns the reported lock before removing it and retrying sync.
 
 Preview local skill projection changes without pulling or writing:
 

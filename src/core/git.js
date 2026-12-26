@@ -100,21 +100,8 @@ export async function commandExists(command) {
   }
 }
 
-const ABANDONED_LOCK_MS = 60 * 60 * 1000;
-
-// Git killed by a crash or power loss leaves its lock file behind, and every later command stops at it.
-async function removeAbandonedLock({ message }, cwd) {
-  const lock = /^(?!.*remote:).*Unable to create '(.+\.lock)': File exists/m.exec(message)?.[1];
-  if (!lock) return false;
-  const lockPath = path.resolve(cwd ?? '.', lock);
-  const info = await pathInfo(lockPath);
-  if (!info?.isFile() || Date.now() - info.mtimeMs < ABANDONED_LOCK_MS) return false;
-  await rm(lockPath);
-  return true;
-}
-
 export async function git(args, cwd, { env, ...options } = {}) {
-  const start = () => run('git', args, {
+  return run('git', args, {
     cwd,
     ...options,
     // Git hooks inherit their repository's checkout, object store, and history selectors.
@@ -135,10 +122,6 @@ export async function git(args, cwd, { env, ...options } = {}) {
       GIT_NAMESPACE: undefined,
       ...env,
     },
-  });
-  return start().catch(async (error) => {
-    if (!await removeAbandonedLock(error, cwd)) throw error;
-    return start();
   });
 }
 
