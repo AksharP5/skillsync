@@ -435,6 +435,8 @@ New targets automatically adopt new skills created inside their managed folder. 
 
 SkillSync first records the skills that already exist when a target is added. It only auto-adopts skills that appear after that baseline, so connecting an existing folder does not unexpectedly upload everything in it. Changing a target or scan path establishes a fresh baseline for the new location.
 
+Running `target add` again for the same folder keeps its mode and any parent folder it scans. For example, changing Hermes to copy mode keeps scanning the rest of `~/.hermes/skills`. For a separate scan location, supply `--scan-path` again. An existing target with adoption off stays off until you turn it on with `skillsync target auto-adopt <name> on`.
+
 The baseline tracks each skill's path, including same-name folders and directory aliases. Removing one path does not make another pre-existing path eligible for adoption.
 
 If the final sync report cannot be saved, repair the reported storage error and run sync again. Newly adopted skills remain eligible for retry after their original folders are restored.
