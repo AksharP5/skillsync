@@ -634,9 +634,10 @@ async function identityForCheckout(repoPath) {
     })),
   );
   // Copy ownership markers include the saved vault path.
-  return configuredLocation === selectedLocation
-    ? { repoPath: configuredPath, deviceId: config.deviceId }
-    : { repoPath, deviceId: defaultDeviceId() };
+  if (configuredLocation === selectedLocation) return { repoPath: configuredPath, deviceId: config.deviceId };
+  // Sync refuses a vault path that is itself a link.
+  const linked = (await pathInfo(repoPath))?.isSymbolicLink();
+  return { repoPath: linked ? selectedLocation : repoPath, deviceId: defaultDeviceId() };
 }
 
 async function requireGitHubTools() {
@@ -1710,12 +1711,9 @@ async function addSkillWithConflictResolution({ config, sourcePath, name, flags,
       replaceUnmanagedPaths: managed.replaceUnmanagedPaths,
     };
   }
-  if (comparison.status === 'new') {
-    const added = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
-    return installResult(added.name, 'added', 'added-and-linked', true);
-  }
-  if (comparison.status === 'identical') {
-    return installResult(comparison.name, 'identical', 'consolidated');
+  if (comparison.status !== 'different') {
+    const { name: skillName, status } = await addSkillToVault({ vaultPath: config.repoPath, sourcePath, name });
+    return installResult(skillName, status, status === 'identical' ? 'consolidated' : 'added-and-linked', true);
   }
 
   console.log(`\n${comparison.name} already exists in the vault with different content.`);
@@ -1746,10 +1744,26 @@ async function addSkillWithConflictResolution({ config, sourcePath, name, flags,
   return { name: comparison.name, status: 'skipped-conflict' };
 }
 
-// One folder whose name the vault refuses does not stop the rest of a multi-skill add or import.
-function refusedNameResult(error, name) {
-  if (error.code !== 'SKILLSYNC_DECOMPOSED_NAME') throw error;
-  return { name, status: 'refused-name' };
+async function addSkills({ config, skills, flags }) {
+  // One folder whose name the vault refuses does not stop the rest.
+  const refusedNameResult = (error, name) => {
+    if (error.code !== 'SKILLSYNC_DECOMPOSED_NAME') throw error;
+    return { name, status: 'refused-name' };
+  };
+  // Any other problem stops the command before it changes something.
+  for (const { sourcePath, name } of skills) {
+    await compareSkillToVault({ vaultPath: config.repoPath, sourcePath, name })
+      .catch((error) => refusedNameResult(error, name));
+  }
+  const results = [];
+  for (const skill of skills) {
+    results.push(await addSkillWithConflictResolution({ config, flags, ...skill })
+      .catch((error) => refusedNameResult(error, skill.name)));
+  }
+  await publishLocalChanges(config, results.map(({ name }) => name), {
+    replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []),
+  });
+  return results;
 }
 
 function resultSummary(result) {
@@ -1827,19 +1841,10 @@ async function addRemoteSkills(source, flags, menuConfig) {
 
     const config = await configured({ config: menuConfig });
     const targets = await chooseInstallTargets(config, flags);
-    const results = [];
-    for (const skill of selected) {
-      const result = await addSkillWithConflictResolution({
-        config,
-        sourcePath: skill.path,
-        name: name || skill.name,
-        flags,
-        targets,
-      }).catch((error) => refusedNameResult(error, skill.name));
-      results.push(result);
-    }
-    await publishLocalChanges(config, results.map(({ name }) => name), {
-      replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []),
+    const results = await addSkills({
+      config,
+      flags,
+      skills: selected.map((skill) => ({ sourcePath: skill.path, name: name || skill.name, targets })),
     });
 
     console.log(`Processed ${results.length} skill${results.length === 1 ? '' : 's'} from ${source}:`);
@@ -1876,27 +1881,14 @@ async function importSkills({ args: [agent], flags, config: menuConfig }) {
       choices: found.map((skill) => ({ name: `${skill.name} (${skill.relative})`, value: skill })),
     });
   }
-  const results = [];
-  for (const skill of selected) {
-    const targets = await targetsMatchingSourcePath({
-      config,
-      skillName: skill.name,
-      sourcePath: skill.path,
-      preferredTargets: [importSource.name],
-    });
-    const result = await addSkillWithConflictResolution({
-      config,
-      sourcePath: skill.path,
-      name: skill.name,
-      flags,
-      targets,
-    }).catch((error) => refusedNameResult(error, skill.name));
-    results.push(result);
-    console.log(resultSummary(result));
-  }
-  await publishLocalChanges(config, results.map(({ name }) => name), {
-    replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []),
-  });
+  const skills = await Promise.all(selected.map(async ({ name, path: sourcePath }) => ({
+    name,
+    sourcePath,
+    targets: await targetsMatchingSourcePath({
+      config, skillName: name, sourcePath, preferredTargets: [importSource.name],
+    }),
+  })));
+  for (const result of await addSkills({ config, skills, flags })) console.log(resultSummary(result));
 }
 
 async function chooseImportSource() {

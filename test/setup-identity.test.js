@@ -2,7 +2,7 @@ import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -262,4 +262,16 @@ test('connect accepts its own checkout when Git rewrites the vault URL to a mirr
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://github.com/test/skills',
   });
   assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, vaultPath);
+});
+
+test('connecting through a link to a checkout saves the checkout, so later syncs work', async (t) => {
+  const { root, configPath, cli } = await fixture(t);
+  const checkout = path.join(root, 'checkout');
+  await cli(['connect', 'test/skills', '--path', checkout], { GIT_ALLOW_PROTOCOL: 'file' });
+  await rm(configPath);
+  const link = path.join(root, 'link');
+  await symlink(checkout, link);
+  await cli(['connect', 'test/skills', '--path', link], { GIT_ALLOW_PROTOCOL: 'file' });
+  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, await realpath(checkout));
+  await cli(['sync', '--no-pull'], { GIT_ALLOW_PROTOCOL: 'file' });
 });

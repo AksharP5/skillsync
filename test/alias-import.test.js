@@ -173,3 +173,29 @@ test('add does not authorize replacing an unmanaged target symlink to an externa
   assert.equal(await readlink(destination), source);
   assert.equal(await readFile(path.join(source, 'SKILL.md'), 'utf8'), '# Demo\n');
 });
+
+test('an import with one broken skill changes nothing', async (t) => {
+  const { root, targetPath, vaultPath, options, cli } = await fixture(t, { alias: false });
+  for (const name of ['alpha', 'bravo']) await writeSkill(path.join(targetPath, name), `# ${name}\n`);
+  await symlink(root, path.join(targetPath, 'bravo', 'link'));
+
+  await assert.rejects(cli(['import', 'codex']), (error) => (
+    /Symlinks are not allowed: link/.test(error.stderr) && !/alpha/.test(error.stdout)
+  ));
+  assert.deepEqual((await loadDevice(vaultPath, options.deviceId)).installed, {});
+  assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills), []);
+  assert.equal((await lstat(path.join(targetPath, 'alpha'))).isDirectory(), true);
+});
+
+test('adding a skill again publishes files its author committed despite an ignore rule', async (t) => {
+  const { root, vaultPath, cli } = await fixture(t);
+  const source = await writeSkill(path.join(root, 'legacy'), '# Legacy\n');
+  await writeFile(path.join(source, '.gitignore'), 'asset.txt\n');
+  await writeFile(path.join(source, 'asset.txt'), 'asset\n');
+  await cli(['add', source, '--no-install']);
+  await git(['init', '--quiet', source]);
+  await git(['add', '--force', '.'], source);
+
+  assert.match((await cli(['add', source, '--no-install'])).stdout, /legacy: already identical in vault/);
+  assert.equal((await git(['show', 'origin/main:skills/legacy/asset.txt'], vaultPath)).stdout, 'asset\n');
+});
