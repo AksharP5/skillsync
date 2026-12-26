@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.19.0](https://github.com/AksharP5/skillsync/compare/v0.18.0...v0.19.0) (2026-12-26)
+
+
+### Features
+
+* keep syncing everything else when two devices edit the same skill ([#408](https://github.com/AksharP5/skillsync/issues/408)) ([b249d2b](https://github.com/AksharP5/skillsync/commit/b249d2b204b771d13a7aa5f003e7202dd6792ed2))
+
+
+### Bug Fixes
+
+* check every skill in an import before changing anything ([#416](https://github.com/AksharP5/skillsync/issues/416)) ([9730dd0](https://github.com/AksharP5/skillsync/commit/9730dd04fb9d2df11d7ba3da24720d5296364675))
+* keep edits made to deployed copies while sync is replacing them ([#410](https://github.com/AksharP5/skillsync/issues/410)) ([1c70a78](https://github.com/AksharP5/skillsync/commit/1c70a78c243a777573892f4910440ba6bea21f05))
+* keep marketplace credentials out of the vault and match plugins to their repository ([#419](https://github.com/AksharP5/skillsync/issues/419)) ([71588e2](https://github.com/AksharP5/skillsync/commit/71588e2c988c9e770d5277061e0a64e7a604649e))
+* keep menu actions on the vault shown and recheck folders before uninstalling ([#415](https://github.com/AksharP5/skillsync/issues/415)) ([858d5e9](https://github.com/AksharP5/skillsync/commit/858d5e9d7e0ad0aae344acdb735736911575c1f4))
+* keep staged edits and assignments when recovering from a conflict ([#409](https://github.com/AksharP5/skillsync/issues/409)) ([038d75b](https://github.com/AksharP5/skillsync/commit/038d75bd4b0f726669e1092f62cb26e0b7a6d0d7))
+* keep your own shortcuts to vault skills when syncing ([#411](https://github.com/AksharP5/skillsync/issues/411)) ([5de5e44](https://github.com/AksharP5/skillsync/commit/5de5e44023c22e283d4717aa9200836733a31627))
+* replace generated group files instead of writing through hard links ([#417](https://github.com/AksharP5/skillsync/issues/417)) ([ed168d2](https://github.com/AksharP5/skillsync/commit/ed168d206fc1595778685613f52022038b9ecc2e))
+* replace only the instruction files a command names, and never leave one missing ([#420](https://github.com/AksharP5/skillsync/issues/420)) ([083d6c2](https://github.com/AksharP5/skillsync/commit/083d6c2a3898e0221b50ecb25b19f52dc307d04a))
+* report skills assigned to a removed target instead of calling them applied ([#412](https://github.com/AksharP5/skillsync/issues/412)) ([505788f](https://github.com/AksharP5/skillsync/commit/505788fde73cbf96dffce99c49bcc6b565f24ac3))
+* report when the background service stops right after it starts ([#421](https://github.com/AksharP5/skillsync/issues/421)) ([5c1a56a](https://github.com/AksharP5/skillsync/commit/5c1a56a18ce5d91c091e1322270dbd423e38de21))
+* show Git locks in doctor and leave active commits alone ([#413](https://github.com/AksharP5/skillsync/issues/413)) ([b97fe50](https://github.com/AksharP5/skillsync/commit/b97fe50f8c6e31cd374520d6f1e996068e4343ca))
+* stop vault add and delete from touching files that are not skills ([#414](https://github.com/AksharP5/skillsync/issues/414)) ([d0ab60d](https://github.com/AksharP5/skillsync/commit/d0ab60d1686b32ee112ed1bbc389f65f598010d4))
+* tell long skill names apart in the matrix and refuse commas in target names ([#418](https://github.com/AksharP5/skillsync/issues/418)) ([afc31f4](https://github.com/AksharP5/skillsync/commit/afc31f41b24df41d2c1e166a2a95794fcc5e0f58))
+
 ## [0.18.0](https://github.com/AksharP5/skillsync/compare/v0.17.2...v0.18.0) (2026-12-25)
 
 
