@@ -219,8 +219,8 @@ for (const [mode, aliasTarget] of [['symlink', false], ['copy', true]]) {
   });
 }
 
-test('sync --dry-run matches real sync when two targets create the same skill name at once', async (t) => {
-  const { roots, cli, snapshot } = await createDryRunFixture(t);
+test('sync --dry-run matches real sync when two sharing targets create the same skill name at once', async (t) => {
+  const { roots, cli, snapshot } = await createDryRunFixture(t, { sharing: true });
   await makeSkill(roots.claude, 'same-both', '# Identical\n');
   await makeSkill(roots.codex, 'same-both', '# Identical\n');
   await makeSkill(roots.claude, 'diff-both', '# From claude\n');
@@ -228,11 +228,11 @@ test('sync --dry-run matches real sync when two targets create the same skill na
 
   const before = await snapshot();
   const preview = await cli('sync', '--dry-run');
-  assert.match(preview.stdout, /Would auto-adopt same-both from claude:/);
+  assert.match(preview.stdout, /Would auto-adopt same-both from claude \(and share with antigravity\):/);
   assert.match(preview.stdout, /Would auto-adopt same-both from codex:/);
   assert.match(preview.stdout, /replace symlink: .*\.claude\/skills\/same-both/);
   assert.match(preview.stdout, /replace symlink: .*\.codex\/skills\/same-both/);
-  assert.match(preview.stdout, /Would auto-adopt diff-both from claude:/);
+  assert.match(preview.stdout, /Would auto-adopt diff-both from claude \(and share with antigravity\):/);
   assert.match(preview.stdout, /Would skip auto-adoption conflict for diff-both at .*\.codex\/skills\/diff-both\./);
   assert.match(preview.stdout, /replace symlink: .*\.claude\/skills\/diff-both/);
   assert.doesNotMatch(preview.stdout, /replace symlink: .*\.codex\/skills\/diff-both/);
@@ -243,6 +243,10 @@ test('sync --dry-run matches real sync when two targets create the same skill na
   assert.match(synced.stdout, /Auto-adopted same-both from codex\./);
   assert.match(synced.stdout, /Auto-adopted diff-both from claude\./);
   assert.match(synced.stdout, /Skipped auto-adoption conflict for diff-both at .*\.codex\/skills\/diff-both\./);
+  for (const { stdout } of [preview, synced]) {
+    assert.doesNotMatch(stdout, /conflict for same-both/);
+    assert.equal(stdout.match(/conflict for diff-both/g)?.length, 1);
+  }
   assert.equal((await lstat(path.join(roots.codex, 'same-both'))).isSymbolicLink(), true);
   assert.equal((await lstat(path.join(roots.codex, 'diff-both'))).isDirectory(), true);
 });
