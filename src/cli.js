@@ -1772,10 +1772,16 @@ async function addSkills({ config, skills, flags }) {
   }
   const results = [];
   for (const plan of plans) results.push(await applySkillAdd(config, plan));
-  await publishLocalChanges(config, results.map(({ name }) => name), {
-    replaceUnmanagedPaths: results.flatMap((result) => result.replaceUnmanagedPaths || []),
-  });
+  await publishSkillAdds(config, results);
   return results;
+}
+
+async function publishSkillAdds(config, results) {
+  const applied = results.filter(({ status }) => status !== 'skipped-conflict' && status !== 'refused-name');
+  if (!applied.length) return;
+  await publishLocalChanges(config, applied.map(({ name }) => name), {
+    replaceUnmanagedPaths: applied.flatMap((result) => result.replaceUnmanagedPaths || []),
+  });
 }
 
 function resultSummary(result) {
@@ -1811,7 +1817,7 @@ async function addSkill({ args: [source], flags, config: menuConfig }) {
   const targets = await chooseInstallTargets(config, flags);
   const plan = await planSkillAdd({ config, sourcePath, name: flags['--name'], flags, targets });
   const result = await applySkillAdd(config, plan);
-  await publishLocalChanges(config, [result.name], { replaceUnmanagedPaths: result.replaceUnmanagedPaths });
+  await publishSkillAdds(config, [result]);
   console.log(resultSummary(result));
 }
 
