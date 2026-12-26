@@ -2523,7 +2523,6 @@ async function runUi() {
   }
 
   while (true) {
-    await refreshChangedRegistryEntries(config.repoPath);
     const health = await readSyncHealth(config.repoPath);
     if (health?.failing_since) console.warn(`\nSync is ${syncFailure(health)}`);
     const menuChoices = [
@@ -2546,6 +2545,8 @@ async function runUi() {
     });
     if (!choice || choice === 'quit') return;
     try {
+      // Installed refreshes its own inventory. Scan checks the vault without writing the registry.
+      if (choice !== 'installed' && choice !== 'scan') await refreshChangedRegistryEntries(config.repoPath);
       if (choice === 'skills') await skillsScreen(config);
       if (choice === 'installed') await installedScreen(config);
       if (choice === 'matrix') await matrixScreen(config);
