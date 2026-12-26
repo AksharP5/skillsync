@@ -607,10 +607,16 @@ export async function addTarget({
   await initializeLocalPathState({ vaultPath, deviceId });
   const device = await loadLocalDevice(vaultPath, deviceId);
   const previousTarget = Object.hasOwn(device.targets, name) ? device.targets[name] : undefined;
+  const samePath = previousTarget && path.resolve(expandHome(previousTarget.path)) === path.resolve(expandHome(targetPath));
+  // Hermes installs into a subfolder of the directory it scans. A separate
+  // scan location still resets to the target when it is omitted on re-add.
+  const parentScan = samePath && previousTarget.scan_path
+    && pathInside(expandHome(targetPath), expandHome(previousTarget.scan_path));
+  const nextScanPath = scanPath ?? (parentScan ? previousTarget.scan_path : undefined);
   const nextTarget = {
     path: targetPath,
-    mode: resolvedMode,
-    ...(scanPath ? { scan_path: scanPath } : {}),
+    mode: samePath && !mode && !requiresCopy ? previousTarget.mode : resolvedMode,
+    ...(nextScanPath ? { scan_path: nextScanPath } : {}),
     auto_import: typeof autoImport === 'boolean'
       ? autoImport
       : previousTarget?.auto_import ?? true,

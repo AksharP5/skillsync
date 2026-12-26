@@ -2079,15 +2079,14 @@ async function target({ subcommand, args: [name, value], flags, config: menuConf
   let message;
   if (subcommand === 'add') {
     const scanPath = flags['--scan-path'];
-    const autoImport = !flags['--no-auto-adopt'];
-    await addTarget({
+    const device = await addTarget({
       ...targetOptions,
       targetPath: path.resolve(expandHome(value)),
       mode: flags['--mode'],
       scanPath: scanPath ? path.resolve(expandHome(scanPath)) : undefined,
-      autoImport,
+      autoImport: flags['--no-auto-adopt'] ? false : undefined,
     });
-    message = `Added target ${name}: ${value} (auto-adopt ${autoImport ? 'on' : 'off'})`;
+    message = `Added target ${name}: ${value} (auto-adopt ${device.targets[name].auto_import ? 'on' : 'off'})`;
   } else if (subcommand === 'remove') {
     await removeTarget(targetOptions);
     message = `Removed target ${name}`;

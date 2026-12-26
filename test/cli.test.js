@@ -414,6 +414,24 @@ for (const command of ['setup', 'connect']) {
   });
 }
 
+test('updating a Hermes target keeps its scan root, copy mode and disabled adoption', async (t) => {
+  const home = await tempDir(t);
+  const vault = path.join(home, 'vault');
+  await seedConfiguredVault(home, vault);
+  const scan = path.join(home, '.hermes', 'skills');
+  const personal = path.join(scan, 'personal');
+  const add = ['target', 'add', 'hermes', personal];
+  await makeSkill(scan, 'shared');
+  await runCli(home, [...add, '--scan-path', scan, '--no-auto-adopt']);
+  await runCli(home, [...add, '--mode', 'copy']);
+  const { stdout } = await runCli(home, add);
+  assert.match(stdout, /auto-adopt off/);
+  const device = await loadLocalDevice(vault, 'test-device');
+  assert.deepEqual(device.targets.hermes, { path: personal, scan_path: scan, mode: 'copy', auto_import: false });
+  const report = await runCli(home, ['scan', '--json']);
+  assert.deepEqual(JSON.parse(report.stdout).skills.map((skill) => skill.name), ['shared']);
+});
+
 test('relative target and scan paths stay anchored when syncing and scanning elsewhere', async (t) => {
   const home = await tempDir(t);
   const vault = path.join(home, '.skillsync', 'repo');
