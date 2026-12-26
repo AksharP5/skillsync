@@ -445,6 +445,29 @@ for (const here of ['docs', 'docs/a.md']) {
   });
 }
 
+test('a pull leaves untracked children alone when a staged deletion becomes a directory', async (t) => {
+  const { vaultPath, other } = await twoDevices(t);
+  await writeFile(skillFile(other, 'beta'), '# remote beta\n');
+  await syncVault({ vaultPath: other });
+
+  const original = 'skills/alpha/tool.md';
+  const folder = path.join(vaultPath, original);
+  await git(['rm', original], vaultPath);
+  await mkdir(folder);
+  await writeFile(path.join(folder, 'staged [1].md'), 'staged\n');
+  await git(['--literal-pathspecs', 'add', '--', original + '/staged [1].md'], vaultPath);
+  await writeFile(path.join(folder, 'local.md'), 'untracked\n');
+  const status = async () => (await git(['status', '--porcelain', '-uall', '-z'], vaultPath)).stdout;
+  const before = await status();
+  assert.ok(before.includes('?? skills/alpha/tool.md/local.md'));
+
+  await pullRebase(vaultPath);
+  assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# remote beta\n');
+  assert.equal(await status(), before);
+  assert.equal(await readFile(path.join(folder, 'local.md'), 'utf8'), 'untracked\n');
+  assert.equal((await git(['show', ':' + original + '/staged [1].md'], vaultPath)).stdout, 'staged\n');
+});
+
 test('an unrelated pull preserves a staged directory-to-file replacement', async (t) => {
   const { vaultPath, other } = await twoDevices(t);
   await mkdir(path.join(vaultPath, 'docs'));

@@ -25,7 +25,7 @@ export function run(command, args, options = {}) {
     const child = spawn(command, args, {
       cwd: options.cwd,
       env: { ...process.env, ...(options.env || {}) },
-      stdio: options.inherit ? 'inherit' : ['ignore', 'pipe', 'pipe'],
+      stdio: options.inherit ? 'inherit' : [options.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     });
     let timedOut = false;
     let settled = false;
@@ -62,9 +62,11 @@ export function run(command, args, options = {}) {
       child.stdout?.on('data', options.onStdout ?? ((chunk) => { stdout += chunk; }));
       child.stderr?.on('data', (chunk) => { stderr += chunk; });
     }
-    child.on('error', (error) => {
-      fail(error);
-    });
+    child.on('error', fail);
+    if (child.stdin) {
+      child.stdin.on('error', fail);
+      child.stdin.end(options.input);
+    }
     const finish = (code) => {
       clearTimers();
       if (settled) return;
@@ -606,12 +608,25 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
     // Prepare the new index separately so the live index only ever sees the complete result.
     let nextIndex = await revision(repoPath, rebased + '^{tree}');
     if (changed.size) {
-      const restage = (await paths(rebased, tree)).filter((file) => changed.has(file));
-      if (restage.length) {
+      // A pathspec for a deleted file can also select every untracked child of its
+      // replacement directory. Apply exact index entries, removing old names first.
+      const { stdout } = await git(['diff-tree', '-r', '--raw', '--no-renames', '--no-abbrev', '-z', rebased, tree], repoPath);
+      const entries = stdout.split('\0');
+      const removals = [];
+      const updates = [];
+      for (let i = 0; i + 1 < entries.length; i += 2) {
+        const file = entries[i + 1];
+        if (!changed.has(file)) continue;
+        const [, mode, , oid] = entries[i].split(' ');
+        if (mode === '000000') removals.push(`0 ${oid}\t${file}\0`);
+        else updates.push(`${mode} ${oid}\t${file}\0`);
+      }
+      if (removals.length || updates.length) {
         const index = { GIT_INDEX_FILE: path.join(folder, 'staged') };
         await git(['read-tree', rebased], repoPath, { env: index });
-        // A path-limited reset also handles deleted children when a staged file replaces their directory.
-        await git(['--literal-pathspecs', 'reset', '--quiet', tree, '--', ...restage], repoPath, { env: index });
+        await git(['update-index', '-z', '--index-info'], repoPath, {
+          env: index, input: removals.join('') + updates.join(''),
+        });
         nextIndex = (await git(['write-tree'], repoPath, { env: index })).stdout.trim();
       }
     }
