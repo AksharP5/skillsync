@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, copyFile, cp, mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { withContentCache } from './content-cache.js';
@@ -100,29 +101,29 @@ export async function commandExists(command) {
   }
 }
 
+// Git hooks inherit their repository's checkout, object store, and history selectors.
+function gitEnvironment(env) {
+  return {
+    GIT_DIR: undefined,
+    GIT_COMMON_DIR: undefined,
+    GIT_WORK_TREE: undefined,
+    GIT_IMPLICIT_WORK_TREE: undefined,
+    GIT_INDEX_FILE: undefined,
+    GIT_PREFIX: undefined,
+    GIT_OBJECT_DIRECTORY: undefined,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
+    GIT_QUARANTINE_PATH: undefined,
+    GIT_GRAFT_FILE: undefined,
+    GIT_SHALLOW_FILE: undefined,
+    GIT_NO_REPLACE_OBJECTS: undefined,
+    GIT_REPLACE_REF_BASE: undefined,
+    GIT_NAMESPACE: undefined,
+    ...env,
+  };
+}
+
 export async function git(args, cwd, { env, ...options } = {}) {
-  return run('git', args, {
-    cwd,
-    ...options,
-    // Git hooks inherit their repository's checkout, object store, and history selectors.
-    env: {
-      GIT_DIR: undefined,
-      GIT_COMMON_DIR: undefined,
-      GIT_WORK_TREE: undefined,
-      GIT_IMPLICIT_WORK_TREE: undefined,
-      GIT_INDEX_FILE: undefined,
-      GIT_PREFIX: undefined,
-      GIT_OBJECT_DIRECTORY: undefined,
-      GIT_ALTERNATE_OBJECT_DIRECTORIES: undefined,
-      GIT_QUARANTINE_PATH: undefined,
-      GIT_GRAFT_FILE: undefined,
-      GIT_SHALLOW_FILE: undefined,
-      GIT_NO_REPLACE_OBJECTS: undefined,
-      GIT_REPLACE_REF_BASE: undefined,
-      GIT_NAMESPACE: undefined,
-      ...env,
-    },
-  });
+  return run('git', args, { cwd, ...options, env: gitEnvironment(env) });
 }
 
 const STALL_SECONDS = 60;
@@ -327,8 +328,8 @@ const ORPHANED_PULL_MS = 120_000;
 // Skills can be so alike that Git takes one deleted and one new skill for a rename, and moves edits between them.
 // Git before 2.50 ignores this for its default merge strategy.
 const rebaseGit = (args, repoPath) => git([
-  '-c', 'merge.renames=false', '-c', 'core.editor=true', '-c', 'rebase.updateRefs=false', 'rebase', ...args,
-], repoPath);
+  '-c', 'merge.renames=false', '-c', 'rebase.updateRefs=false', 'rebase', ...args,
+], repoPath, { env: { GIT_EDITOR: 'true' } });
 const KEEP_NAMES = ['--strategy=recursive', '--strategy-option=no-renames'];
 
 // A skill is one unit, because half of one version and half of another may not work together.
@@ -356,25 +357,25 @@ async function revision(repoPath, name) {
 }
 
 // Git silently replaces ignored files, even when a directory on one side is a file on the other.
-async function ignoredCollisions(repoPath, remote, env) {
+async function ignoredCollisions(repoPath, tree, env) {
   const { stdout } = await git(['ls-files', '--others', '-z'], repoPath, { env });
   if (!stdout) return [];
   const ignoreCase = await git(['config', '--bool', 'core.ignorecase'], repoPath)
     .then(({ stdout }) => stdout.trim() === 'true', () => false);
   const spelling = ignoreCase ? (file) => file.normalize('NFC').toLowerCase() : (file) => file;
-  const { stdout: files } = await git(['ls-tree', '-r', '-t', '-z', remote], repoPath);
+  const { stdout: files } = await git(['ls-tree', '-r', '-t', '-z', tree], repoPath);
   const paths = new Map();
   for (const entry of files.split('\0').filter(Boolean)) {
     paths.set(spelling(entry.slice(entry.indexOf('\t') + 1)), !entry.startsWith('040000 '));
   }
-  return stdout.split('\0').filter(Boolean).filter((file) => {
-    const name = spelling(file);
-    if (paths.has(name)) return true;
-    for (let parent = path.posix.dirname(name); parent !== '.'; parent = path.posix.dirname(parent)) {
-      if (paths.get(parent)) return true;
+  const collisions = new Set();
+  for (const file of stdout.split('\0').filter(Boolean)) {
+    if (paths.has(spelling(file))) collisions.add(conflictUnit(file));
+    for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
+      if (paths.get(spelling(parent))) collisions.add(conflictUnit(parent));
     }
-    return false;
-  });
+  }
+  return collisions;
 }
 
 // The live checkout hasn't changed. Copy it directly to keep untracked and ignored siblings and executable bits.
@@ -398,13 +399,16 @@ async function saveConflicts(repoPath, units) {
 }
 
 // Only the disposable checkout sees conflict markers or a paused rebase. A killed replay can simply start over.
-async function replay(repoPath, scratch, { head, remote, base, original, working, units, resolvable, resolveConflicts }) {
+async function replay(repoPath, scratch, { head, remote, base, original, working, units, resolvable, resolveConflicts, env }) {
   const start = base === head ? remote : head;
   await git(['worktree', 'add', '--quiet', '--detach', scratch, start], repoPath);
-  async function restoreWinners() {
+  async function restoreWinners(relocated = []) {
     if (!units.size) return;
-    const paths = [...units];
-    await git(['--literal-pathspecs', 'rm', '--quiet', '--force', '-r', '--ignore-unmatch', '--', ...paths], scratch);
+    const paths = [...units, ...relocated];
+    // A directory can have a conflicting file at its own name in the index.
+    // Clear the index first and discard leftovers only in the private checkout.
+    await git(['--literal-pathspecs', 'rm', '--cached', '--quiet', '--force', '-r', '--ignore-unmatch', '--', ...paths], scratch);
+    await git(['--literal-pathspecs', 'clean', '-qfdx', '--', ...paths], scratch);
     const { stdout } = await git(['--literal-pathspecs', 'ls-tree', '--name-only', '-z', remote, '--', ...paths], scratch);
     if (stdout) {
       await git(['--literal-pathspecs', 'checkout', '--quiet', remote, '--', ...stdout.split('\0').filter(Boolean)], scratch);
@@ -414,8 +418,17 @@ async function replay(repoPath, scratch, { head, remote, base, original, working
     const conflicts = await conflictedPaths(scratch);
     if (!conflicts.length) throw error;
     const mergeable = conflicts.filter(resolvable);
-    for (const file of conflicts) if (!resolvable(file)) units.add(conflictUnit(file));
-    await restoreWinners();
+    const relocated = [];
+    for (const file of conflicts) {
+      if (resolvable(file)) continue;
+      // Git's ort strategy relocates a file obstructing a directory to name~HEAD or name~<commit>.
+      const directory = file.replace(/~(?:HEAD|[a-f0-9]{4,}(?: .*)?)$/, '');
+      if (directory !== file && (await pathInfo(path.join(scratch, directory)))?.isDirectory()) {
+        relocated.push(file);
+        units.add(conflictUnit(directory));
+      } else units.add(conflictUnit(file));
+    }
+    await restoreWinners(relocated);
     if (mergeable.length) {
       if (!await resolveConflicts(mergeable, scratch)) throw error;
       await git(['--literal-pathspecs', 'add', '--', ...mergeable], scratch);
@@ -439,11 +452,87 @@ async function replay(repoPath, scratch, { head, remote, base, original, working
     }
     // Later local commits may have changed a sibling of a losing file.
     await restoreWinners();
-    const tree = (await git(['write-tree'], scratch)).stdout.trim();
+    let tree = (await git(['write-tree'], scratch)).stdout.trim();
+    // A local commit may have stopped tracking a file that still exists upstream.
+    const previous = units.size;
+    for (const unit of await ignoredCollisions(repoPath, tree, env)) units.add(unit);
+    if (units.size !== previous) {
+      await restoreWinners();
+      tree = (await git(['write-tree'], scratch)).stdout.trim();
+    }
     return { rebased, tree };
   } finally {
     await git(['worktree', 'remove', '--force', scratch], repoPath);
   }
+}
+
+// Have Git lock the branch and verify its old value before changing a single live file.
+// EOF aborts a prepared ref transaction if this process dies during the checkout.
+async function withBranchUpdate(repoPath, { head, rebased }, apply) {
+  const child = spawn('git', ['update-ref', '--stdin', '-m', 'skillsync: pull'], {
+    cwd: repoPath, env: { ...process.env, ...gitEnvironment() },
+  });
+  const done = once(child, 'close');
+  let stderr = '';
+  child.stderr.setEncoding('utf8').on('data', (chunk) => { stderr += chunk; });
+  child.stdin.on('error', (error) => { stderr += error.message; });
+  child.stdin.write(`start\nupdate HEAD ${rebased} ${head}\nprepare\n`);
+  let response = '';
+  let prepared = false;
+  let failure;
+  for await (const chunk of child.stdout) {
+    response += chunk;
+    if (prepared || !response.includes('prepare: ok\n')) continue;
+    prepared = true;
+    try {
+      await apply();
+      child.stdin.end('commit\n');
+    } catch (error) {
+      failure = error;
+      child.stdin.end('abort\n');
+    }
+  }
+  const [code] = await done;
+  if (failure) throw failure;
+  if (code !== 0 || !response.includes('commit: ok\n')) throw new Error(`Git could not update HEAD: ${stderr.trim() || response}`);
+}
+
+async function publishCheckout(repoPath, plan, env, beforeWrite) {
+  const { staged, working, tree, nextIndex } = plan;
+  await withBranchUpdate(repoPath, plan, async () => {
+    const current = (await git(['write-tree'], repoPath)).stdout.trim();
+    if (current !== staged && (beforeWrite || current !== nextIndex)) {
+      throw new Error('The vault index changed during sync. Check your staged changes before retrying.');
+    }
+    // Two-tree checkout carries forward unrelated edits and refuses to overwrite a third version.
+    await git(['read-tree', '-n', '-m', '-u', working, tree], repoPath, { env });
+    await beforeWrite?.();
+    await git(['read-tree', '-m', '-u', working, tree], repoPath, { env });
+    if (current !== nextIndex) await git(['read-tree', '--reset', nextIndex], repoPath);
+  });
+}
+
+async function resumeCheckout(repoPath, journal) {
+  const plan = await readJson(journal, null);
+  if (!plan) return;
+  for (const field of ['head', 'staged', 'working', 'rebased', 'nextIndex', 'tree']) {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(plan[field])) throw new Error(`Invalid interrupted checkout record: ${journal}`);
+  }
+  if (await revision(repoPath, 'HEAD') !== plan.rebased) {
+    const folder = await mkdtemp(path.join(path.dirname(journal), 'pull-'));
+    const env = { GIT_INDEX_FILE: path.join(folder, 'index') };
+    try {
+      // Rebuild the private index from the interrupted checkout. Files already at their
+      // destination need no work. Git refuses a new edit at a path still to be replaced.
+      await git(['read-tree', plan.working], repoPath, { env });
+      await git(['add', '-A'], repoPath, { env });
+      await publishCheckout(repoPath, plan, env);
+    } finally {
+      await rm(folder, { recursive: true, force: true });
+    }
+  }
+  await recordInventoryPublication(repoPath);
+  await rm(journal);
 }
 
 async function incorporateRemote(repoPath, { head, remote, resolvable, resolveConflicts }) {
@@ -457,7 +546,12 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
     const previous = path.join(root, entry.name);
     if (Date.now() - (await pathInfo(previous)).mtimeMs < ORPHANED_PULL_MS) continue;
     const scratch = path.join(previous, 'vault');
-    if (await isGitRepo(scratch)) await git(['worktree', 'remove', '--force', scratch], repoPath);
+    if (await isGitRepo(scratch)) {
+      const { stdout } = await git(['worktree', 'list', '--porcelain', '-z'], repoPath);
+      if (stdout.split('\0').includes('worktree ' + await realpath(scratch))) {
+        await git(['worktree', 'remove', '--force', scratch], repoPath);
+      }
+    }
     await rm(previous, { recursive: true, force: true });
   }
   const folder = await mkdtemp(path.join(root, 'pull-'));
@@ -465,37 +559,45 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
   try {
     // Snapshot the worktree in a separate index. Nothing becomes staged in the live vault.
     const staged = (await git(['write-tree'], repoPath)).stdout.trim();
-    const { gitDir } = await checkoutOf(repoPath);
-    await copyFile(path.join(gitDir, 'index'), env.GIT_INDEX_FILE);
+    // Copying the index would give it a newer timestamp and could hide same-size edits from Git.
+    await git(['read-tree', staged], repoPath, { env });
     await git(['add', '-A'], repoPath, { env });
     const working = (await git(['write-tree'], repoPath, { env })).stdout.trim();
     const original = await revision(repoPath, head + '^{tree}');
-    const units = new Set((await ignoredCollisions(repoPath, remote, env)).map(conflictUnit));
-    const { rebased, tree } = base === head && original === working
+    const fastForward = base === head && original === working;
+    const units = new Set(fastForward ? await ignoredCollisions(repoPath, remote, env) : []);
+    const { rebased, tree } = fastForward
       ? { rebased: remote, tree: await revision(repoPath, remote + '^{tree}') }
       : await replay(repoPath, path.join(folder, 'vault'), {
-        head, remote, base, original, working, units, resolvable, resolveConflicts,
+        head, remote, base, original, working, units, resolvable, resolveConflicts, env,
       });
     const paths = async (from, to) => (await git(['diff', '--no-renames', '--name-only', '-z', from, to], repoPath))
       .stdout.split('\0').filter(Boolean);
     const changed = new Set(staged === original ? [] : await paths(original, staged));
-    // Retain the index version when the same path has both staged and unstaged edits.
-    if (changed.size && staged !== working && (await paths(staged, working)).some((file) => changed.has(file))) {
-      const { stdout } = await git(['stash', 'create'], repoPath);
-      if (stdout.trim()) await git(['stash', 'store', '-m', 'autostash', stdout.trim()], repoPath);
-    }
-    const undeleted = await saveConflicts(repoPath, units);
-    if (head !== await revision(repoPath, 'HEAD') || staged !== (await git(['write-tree'], repoPath)).stdout.trim()) {
-      throw new Error('The vault index or branch changed during sync. Sync again.');
-    }
-    // Two-tree checkout refuses to overwrite edits made since the snapshot, unlike reset --hard.
-    await git(['read-tree', '-m', '-u', working, tree], repoPath, { env });
-    await git(['read-tree', '--reset', rebased], repoPath);
+    // Prepare the new index separately so the live index only ever sees the complete result.
+    let nextIndex = await revision(repoPath, rebased + '^{tree}');
     if (changed.size) {
       const restage = (await paths(rebased, tree)).filter((file) => changed.has(file));
-      if (restage.length) await git(['--literal-pathspecs', 'restore', '--staged', '--source=' + tree, '--', ...restage], repoPath);
+      if (restage.length) {
+        const index = { GIT_INDEX_FILE: path.join(folder, 'staged') };
+        await git(['read-tree', rebased], repoPath, { env: index });
+        await git(['--literal-pathspecs', 'restore', '--staged', '--source=' + tree, '--', ...restage], repoPath, { env: index });
+        nextIndex = (await git(['write-tree'], repoPath, { env: index })).stdout.trim();
+      }
     }
-    await git(['update-ref', '-m', 'skillsync: pull', 'HEAD', rebased, head], repoPath);
+    const plan = { head, staged, working, rebased, nextIndex, tree };
+    const journal = path.join(root, 'checkout.json');
+    let undeleted;
+    await publishCheckout(repoPath, plan, env, async () => {
+      // Retain the index version when a file has both staged and unstaged edits.
+      if (changed.size && staged !== working && (await paths(staged, working)).some((file) => changed.has(file))) {
+        const { stdout } = await git(['stash', 'create'], repoPath);
+        if (stdout.trim()) await git(['stash', 'store', '-m', 'autostash', stdout.trim()], repoPath);
+      }
+      undeleted = await saveConflicts(repoPath, units);
+      await writePrivateJson(journal, plan);
+    });
+    await rm(journal);
     return undeleted;
   } finally {
     await rm(folder, { recursive: true, force: true });
@@ -506,6 +608,7 @@ export async function pullRebase(repoPath, { beforePull, resolvable = () => fals
   if (!await isGitRepo(repoPath)) return [];
   return withVaultReferences(repoPath, async () => {
     await assertNoGitRebase(repoPath);
+    await resumeCheckout(repoPath, await gitPrivatePath(repoPath, 'pulls', 'checkout.json'));
     await beginInventoryUpdate(repoPath);
     let failure;
     try {
@@ -546,6 +649,11 @@ export async function assertNoGitConflicts(repoPath) {
 // Current pulls run in a private worktree. A stale record from an older release cannot
 // prove who started a rebase in the live checkout, even if both started at the same commit.
 export async function finishInterruptedPull(repoPath, resolveConflicts) {
+  const journal = await gitPrivatePath(repoPath, 'pulls', 'checkout.json');
+  if (journal && await pathInfo(journal)) {
+    await assertNoGitConflicts(repoPath);
+    await withVaultReferences(repoPath, () => resumeCheckout(repoPath, journal));
+  }
   await assertNoGitConflicts(repoPath).catch(async (error) => {
     await withVaultReferences(repoPath, async () => {
       if (await rebaseInProgress(repoPath)) throw error;
