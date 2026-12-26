@@ -636,7 +636,7 @@ skillsync sync
 
 Sync leaves `registry.json` untouched when its entries and metadata are unchanged.
 
-A Git checkout accepts one SkillSync sync at a time, through pull, local reconciliation, and push. A command that needs the vault while the background service or another terminal is syncing waits up to a minute for it, then reports that it is still running. Linked worktrees have their own locks, and optional agent plugin updates run after the sync lock is released.
+A Git checkout accepts one SkillSync sync at a time, through pull, local reconciliation, and push. When a sync is already running, both terminal commands and the background service wait up to a minute for it to finish. If the vault is still busy, the service reports the conflict and retries on its next cycle. Linked worktrees have their own locks, and optional agent plugin updates run after the sync lock is released.
 
 Sync includes new vault files even if `status.showUntrackedFiles` hides them from `git status`. To keep an untracked file local, add it to the vault's `.git/info/exclude` before syncing.
 
