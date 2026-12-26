@@ -7,7 +7,7 @@ import path from 'node:path';
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { tempDir } from '../test-support/temp-dir.js';
-import { git, run, savedConflicts } from '../src/core/git.js';
+import { git, pullRebase, run, savedConflicts } from '../src/core/git.js';
 import { deleteSkillFromVault } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -444,3 +444,26 @@ for (const here of ['docs', 'docs/a.md']) {
     assert.deepEqual((await readdir(vaultPath)).filter((name) => name.startsWith('docs~')), []);
   });
 }
+
+test('an unrelated pull preserves a staged directory-to-file replacement', async (t) => {
+  const { vaultPath, other } = await twoDevices(t);
+  await mkdir(path.join(vaultPath, 'docs'));
+  await writeFile(path.join(vaultPath, 'docs', 'a.md'), 'a\n');
+  await writeFile(path.join(vaultPath, 'docs', 'b.md'), 'b\n');
+  await commitAll(vaultPath, 'add docs');
+  await git(['push', '--quiet'], vaultPath);
+  await git(['pull', '--quiet', '--ff-only'], other);
+
+  await writeFile(skillFile(other, 'beta'), '# remote beta\n');
+  await syncVault({ vaultPath: other });
+
+  await rm(path.join(vaultPath, 'docs'), { recursive: true });
+  await writeFile(path.join(vaultPath, 'docs'), 'staged file\n');
+  await git(['add', '-A'], vaultPath);
+
+  await pullRebase(vaultPath);
+  assert.equal(await readFile(path.join(vaultPath, 'docs'), 'utf8'), 'staged file\n');
+  assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# remote beta\n');
+  assert.equal((await git(['show', ':docs'], vaultPath)).stdout, 'staged file\n');
+  assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, 'A  docs\nD  docs/a.md\nD  docs/b.md\n');
+});
