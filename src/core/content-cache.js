@@ -80,6 +80,12 @@ export async function readUnlessUnchanged(kind, source, stats, read, { fresh = f
   return value;
 }
 
+/** Returns the remembered result for `source` with these `stats`, or undefined when there is none. */
+export function recall(kind, source, stats) {
+  const cached = activeCache.getStore()?.entries.get(`${kind}:${source}`);
+  return cached?.signature === signatureOf(stats) ? cached.value : undefined;
+}
+
 function signatureOf(stats) {
   return hash('sha256', stats.map(([name, info]) => (info
     ? `${name}\0${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}\0`

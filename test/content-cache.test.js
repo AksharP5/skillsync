@@ -121,6 +121,34 @@ test('a blocked copy is rechecked without rereading other settled skills', async
   assert.equal(reads, 0);
 });
 
+test('editing a skill does not read its large files again', async (t) => {
+  const { vaultPath, options, notes } = await createVault(t);
+  const asset = path.join(path.dirname(notes), 'asset.bin');
+  await writeFile(asset, Buffer.alloc(2 * 1024 * 1024));
+  await refreshChangedRegistryEntries(vaultPath);
+  settleFiles(t);
+  const check = () => withVaultContentCache(vaultPath, () => checkVault(vaultPath, { verifyRegistry: false }));
+  await syncVault(options);
+  await writeFile(notes, 'other version\n');
+  assert.equal(await countReads(t, [asset], check), 0);
+  await appendFile(asset, `ghp_${'a'.repeat(25)}\n`);
+  await assert.rejects(check(), /Possible GitHub token: skills\/demo\/asset\.bin/);
+});
+
+test('a skill file added or removed since the last sync is noticed', async (t) => {
+  const { vaultPath, options, copy, notes } = await createVault(t);
+  const added = path.join(path.dirname(notes), 'added.md');
+  settleFiles(t);
+  await syncVault(options);
+  await writeFile(added, 'new\n');
+  await syncVault(options);
+  assert.equal(await readFile(path.join(path.dirname(copy), 'added.md'), 'utf8'), 'new\n');
+  await rm(added);
+  await syncVault(options);
+  await assert.rejects(readFile(path.join(path.dirname(copy), 'added.md')), { code: 'ENOENT' });
+  await checkVault(vaultPath);
+});
+
 test('sync rejects a secret added to a skill whose earlier contents passed the check', async (t) => {
   const { options, notes } = await createVault(t);
   settleFiles(t);
@@ -132,10 +160,10 @@ test('sync rejects a secret added to a skill whose earlier contents passed the c
   }
 });
 
-async function corruptCache(vaultPath, source, value) {
+async function corruptCache(vaultPath, key, value) {
   const cachePath = path.join(vaultPath, '.git', 'skillsync', 'content-cache.json');
   const cache = JSON.parse(await readFile(cachePath, 'utf8'));
-  const entry = cache.entries.find(([key]) => key.endsWith(`:${source}`));
+  const entry = cache.entries.find(([stored]) => stored === key);
   entry[1].value = value;
   await writeFile(cachePath, JSON.stringify(cache));
 }
@@ -145,7 +173,7 @@ test('a wrong remembered result cannot commit a secret', async (t) => {
   settleFiles(t);
   await appendFile(notes, `ghp_${'a'.repeat(25)}\n`);
   await assert.rejects(syncVault(options), /Possible GitHub token/);
-  await corruptCache(vaultPath, notes, []);
+  await corruptCache(vaultPath, `skill:${path.dirname(notes)}`, []);
   await assert.rejects(syncVault({ ...options, pushChanges: true }), /Possible GitHub token: skills\/demo\/notes\.md/);
   assert.equal((await git(['rev-list', '--all', '--count'], vaultPath)).stdout.trim(), '0');
 });
@@ -161,7 +189,7 @@ test('a wrong remembered result cannot replace or remove an edited copy', async 
     () => removeTarget({ vaultPath, deviceId: 'local', name: 'copies' }),
   ]) {
     await assert.rejects(syncVault(options), /Managed copy has local changes/);
-    await corruptCache(vaultPath, path.dirname(copy), original.split(':')[1]);
+    await corruptCache(vaultPath, `sha256-exec-v2:${path.dirname(copy)}`, original.split(':')[1]);
     await assert.rejects(change(), /Managed copy has local changes/);
     assert.equal(await readFile(copy, 'utf8'), 'local change!\n');
   }
@@ -214,4 +242,20 @@ test('an unreadable or older cache file is ignored and replaced', async (t) => {
     assert.ok(entries.length > 0);
     assert.ok(entries.every(([key]) => key !== 'file:x'));
   }
+});
+
+test('processes with different locales share remembered results', async (t) => {
+  const { vaultPath, notes } = await createVault(t);
+  const skill = path.dirname(notes);
+  await writeFile(path.join(skill, 'check.md'), 'x\n');
+  await writeFile(path.join(skill, 'form.md'), 'x\n');
+  await refreshChangedRegistryEntries(vaultPath);
+  settleFiles(t);
+  const check = () => withVaultContentCache(vaultPath, () => checkVault(vaultPath));
+  const compare = String.prototype.localeCompare;
+  // Czech sorts "ch" after "h".
+  t.mock.method(String.prototype, 'localeCompare', function inEnglish(other) { return compare.call(this, other, 'en'); });
+  await check();
+  t.mock.method(String.prototype, 'localeCompare', function inCzech(other) { return compare.call(this, other, 'cs'); });
+  assert.equal(await countReads(t, [notes], check), 0);
 });

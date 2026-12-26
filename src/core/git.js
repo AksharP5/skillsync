@@ -202,7 +202,7 @@ export async function ignoredSkillPaths(repoPath) {
   return bySkill;
 }
 
-export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, { legacy = false } = {}) {
+export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, { legacy = false, inspected } = {}) {
   const directory = path.resolve(repoPath, relativePath);
   const relativeDirectory = path.relative(repoPath, directory).split(path.sep).join(path.posix.sep);
   const ignored = ignoredPaths ?? await ignoredGitPaths(repoPath, relativeDirectory);
@@ -210,6 +210,7 @@ export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, 
   return hashDirectory(directory, {
     exclude: ignored.filter((file) => file.startsWith(prefix)).map((file) => file.slice(prefix.length)),
     legacy,
+    inspected,
   });
 }
 
