@@ -151,3 +151,17 @@ test('sharing skips occupied paths and follows target removal without re-enrolli
   await cli('target', 'add', 'codex', codex);
   assert.match((await cli('share')).stdout, /off/);
 });
+
+test('comma lists never silently select different targets or exclude the wrong skills', async (t) => {
+  const { vaultPath, cli, device } = await fixture(t, { 'a,b': ['claude'] });
+  await addTarget({ vaultPath, deviceId: 'local', name: 'claude,codex', targetPath: path.join(vaultPath, '..', 'legacy') });
+  await assert.rejects(cli('install', 'a,b', '--target', 'claude,codex'), /Ambiguous --target/);
+  await assert.rejects(cli(...group, '--include-existing'), /Ambiguous --target/);
+  const share = ['share', 'set', '-t', 'claude', '-t', 'codex', '--include-existing', '--exclude'];
+  await assert.rejects(cli(...share, 'a,b'), /Ambiguous --exclude/);
+  await cli(...share, 'a\\,b');
+  assert.deepEqual((await device()).installed['a,b'], ['claude']);
+  assert.match((await cli('share', 'show')).stdout, /Excluded skills: a,b$/m);
+  await cli('install', 'a,b', '--target', 'claude\\,codex');
+  assert.deepEqual((await device()).installed['a,b'], ['claude', 'claude,codex']);
+});
