@@ -27,7 +27,7 @@ for (const custom of [false, true]) {
     process.env.PATH = `${bin}${path.delimiter}${previous}`;
     t.after(() => { process.env.PATH = previous; });
 
-    await assert.rejects(syncVault({ vaultPath }), /git pull --rebase --autostash failed/);
+    await assert.rejects(syncVault({ vaultPath }), /git fetch --quiet failed/);
     const used = await readFile(log, 'utf8');
     if (custom) {
       assert.match(used, /ConnectTimeout=7 /);

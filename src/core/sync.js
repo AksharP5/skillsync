@@ -25,6 +25,7 @@ import {
   isGitRepo,
   pullRebase,
   readInventoryRevision,
+  savedConflicts,
   recoverPendingMatrixAssignments,
   pushWithPullRebaseRetry,
   statusPorcelain,
@@ -283,11 +284,9 @@ async function sync({
   relistPlugins = false,
   pluginCommands = {},
 } = {}) {
-  const resolvable = (paths) => paths.every((file) => (
-    file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file) || REPORT_FILE.test(file)
-  ));
+  const resolvable = (file) => file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file) || REPORT_FILE.test(file);
   async function resolveConflicts(paths) {
-    if (!resolvable(paths)) return false;
+    if (!paths.every(resolvable)) return false;
     for (const file of paths) {
       if (ASSIGNMENTS_FILE.test(file) && !await mergeAssignmentsConflict(vaultPath, file)) return false;
       if (REPORT_FILE.test(file) && !await keepOwnersReport(vaultPath, file, deviceId)) return false;
@@ -361,6 +360,7 @@ async function sync({
     blockedPaths: [],
     brokenLinks: [],
     restoredSkills: [],
+    undeleted: [],
     autoImportConflicts: [],
     instructionProviderConflicts: [],
     instructionProviderBackups: [],
@@ -375,11 +375,12 @@ async function sync({
     const restored = await restoreReferencedSweptInstructionProfiles({ vaultPath });
     result.prunedInstructionProfiles = result.prunedInstructionProfiles.filter((profile) => !restored.includes(profile));
   }
-  if (pull && await isGitRepo(vaultPath)) {
-    await pullRebase(vaultPath, { beforePull, resolvable, resolveConflicts });
+  async function pullChanges() {
+    result.undeleted.push(...await pullRebase(vaultPath, { beforePull, resolvable, resolveConflicts }));
     await afterPull();
     await restoreSweptItems();
   }
+  if (pull && await isGitRepo(vaultPath)) await pullChanges();
   let pluginsReconciled = false;
   async function reconcileLocalState() {
     await ensureVault(vaultPath);
@@ -462,11 +463,8 @@ async function sync({
     committed = await commitChanges();
     if (committed || await hasLocalCommitsToPush(vaultPath)) {
       const pushResult = await pushWithPullRebaseRetry(vaultPath, {
-        beforePullRebase: beforePull,
-        resolveConflicts,
-        afterPullRebase: async () => {
-          await afterPull();
-          await restoreSweptItems();
+        pull: async () => {
+          await pullChanges();
           await reconcileLocalState();
           committed = await commitChanges() || committed;
         },
@@ -485,5 +483,6 @@ async function sync({
     pushed,
     rebasedBeforePush,
     ...result,
+    conflicts: await savedConflicts(vaultPath),
   };
 }

@@ -560,7 +560,7 @@ test('rerunning stale setup preserves remote additions, edits, and deletions whe
   const { stdout: gitPath } = await execFileAsync('sh', ['-c', 'command -v git']);
   const gitShim = path.join(home, 'bin', 'git');
   await writeFile(gitShim, `#!/bin/sh
-if [ "$1" = "pull" ]; then
+if [ "$1" = "fetch" ]; then
   exec "$SKILLSYNC_TEST_GIT" -c "url.file://$SKILLSYNC_TEST_REMOTE.insteadOf=${repoUrl}" "$@"
 fi
 exec "$SKILLSYNC_TEST_GIT" "$@"

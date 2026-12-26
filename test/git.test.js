@@ -430,7 +430,7 @@ test('a push never introduces an unreadable plugin report but tolerates one alre
 });
 
 for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, true]) {
-  test(`sync preserves a ${staged ? 'staged' : 'working-tree'} edit conflicting with an upstream ${remoteChange}`, async (t) => {
+  test(`sync leaves a conflict from someone's own pull alone (${staged ? 'staged' : 'working-tree'} edit, upstream ${remoteChange})`, async (t) => {
     const root = await tempDir(t);
     const remote = path.join(root, 'remote.git');
     const local = path.join(root, 'local');
@@ -464,13 +464,6 @@ for (const remoteChange of ['edit', 'deletion']) for (const staged of [false, tr
     await writeFile(path.join(local, notes), 'Local instruction\n');
     if (staged) await git(['add', notes], local);
 
-    const status = async () => (await git(['status', '--porcelain'], local)).stdout;
-    const edited = await status();
-    await assert.rejects(syncVault({ vaultPath: local }), /Your edits are still in place/);
-    assert.equal(await status(), edited);
-    assert.equal(await readFile(path.join(local, notes), 'utf8'), 'Local instruction\n');
-
-    // A pull made outside sync can still leave its conflict in the checkout.
     await git(['pull', '--rebase', '--autostash'], local);
     await assert.rejects(syncVault({ vaultPath: local }), /Unresolved Git conflicts/);
     const conflicts = (await git(['ls-files', '--unmerged'], local)).stdout;
@@ -573,7 +566,7 @@ for (const { name, pull, commits } of [
   });
 }
 
-test('an unresolved rebase preserves the primary failure and supports recovery after a blocked abort', async (t) => {
+test('a failed resolution preserves the primary failure and supports recovery after a blocked abort', async (t) => {
   const root = await tempDir(t);
   const remote = path.join(root, 'remote.git');
   const local = path.join(root, 'local');
@@ -595,26 +588,20 @@ test('an unresolved rebase preserves the primary failure and supports recovery a
   await commitFile(other, skillPath, '# Demo\nRemote\n', 'remote edit');
   await git(['push'], other);
   await commitFile(local, skillPath, '# Demo\nLocal\n', 'local edit');
-  const localHead = (await git(['rev-parse', 'HEAD'], local)).stdout;
-
-  await assert.rejects(syncVault({ vaultPath: local, pull: false }), /skills\/demo\/SKILL\.md/);
-
-  await git(['merge-base', '--is-ancestor', localHead.trim(), 'HEAD'], local);
   const beforePull = (await git(['rev-parse', 'HEAD'], local)).stdout;
   await writeFile(path.join(local, 'notes.txt'), 'uncommitted notes\n');
   const indexLock = path.join(local, '.git', 'index.lock');
   const resolverFailure = new Error('cannot rebuild registry');
-  for (const [resolution, lockIndex] of [['decline', false], ['throw', false], ['throw', true], ['stage', true]]) {
+  for (const [resolution, lockIndex] of [['throw', false], ['throw', true], ['stage', true]]) {
     const resolveConflicts = async () => {
       if (lockIndex) await writeFile(indexLock, 'held by another Git operation', { flag: 'wx' });
       if (resolution === 'throw') throw resolverFailure;
-      return resolution === 'stage';
+      return true;
     };
-    await assert.rejects(pullRebase(local, { resolveConflicts }), (error) => {
+    await assert.rejects(pullRebase(local, { resolvable: () => true, resolveConflicts }), (error) => {
       if (lockIndex) assert.ok(error instanceof AggregateError);
       const primary = lockIndex ? error.errors[0] : error;
       if (resolution === 'throw') assert.equal(primary, resolverFailure);
-      if (resolution === 'decline') assert.match(primary.message, /skills\/demo/);
       if (resolution === 'stage') assert.match(primary.message, /git add .*failed/);
       if (lockIndex) {
         assert.match(error.errors[1].message, /git rebase --abort failed/);
