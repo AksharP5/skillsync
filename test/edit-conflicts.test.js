@@ -401,6 +401,28 @@ test('pruned private worktree metadata cannot block later pulls', async (t) => {
   assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# updated\n');
 });
 
+for (const committed of [false, true]) {
+  test(`an edited child and a replacement file share one conflict backup (${committed ? 'committed' : 'uncommitted'})`, async (t) => {
+    const { vaultPath, other, options } = await twoDevices(t);
+    const docs = path.join(vaultPath, 'docs');
+    await mkdir(docs);
+    await writeFile(path.join(docs, 'existing.md'), 'base\n');
+    await syncVault(options);
+    await git(['pull', '--quiet', '--ff-only'], other);
+    await writeFile(path.join(other, 'docs', 'existing.md'), 'remote edit\n');
+    await syncVault({ vaultPath: other });
+
+    await rm(docs, { recursive: true });
+    await writeFile(docs, 'local file\n');
+    if (committed) await commitAll(vaultPath, 'replace docs with a file');
+    const { conflicts, undeleted } = await syncVault(options);
+    assert.equal(await readFile(path.join(docs, 'existing.md'), 'utf8'), 'remote edit\n');
+    assert.deepEqual(conflicts.map(({ unit }) => unit), ['docs']);
+    assert.equal(await readFile(conflicts[0].savedPath, 'utf8'), 'local file\n');
+    assert.deepEqual(undeleted, []);
+  });
+}
+
 for (const here of ['docs', 'docs/a.md']) {
   test(`a file and directory conflict preserves the local ${here}`, async (t) => {
     const { vaultPath, other, options } = await twoDevices(t);
