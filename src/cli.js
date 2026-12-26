@@ -374,10 +374,12 @@ const commands = {
   '-h': { run: help },
 };
 
-// The daemon holds these for a few seconds in every cycle. It retries on its own, so only commands wait.
-if (args[0] !== 'daemon') {
-  waitForLeases({ waitMs: 60_000, onWait: (label) => console.error(`Waiting for another SkillSync ${label} to finish...`) });
-}
+const LEASE_WAIT_MS = 60_000;
+// The service waits to start a sync, but yields to other writers once it holds the sync lock.
+waitForLeases({
+  waitMs: args[0] === 'daemon' ? 0 : LEASE_WAIT_MS,
+  onWait: (label) => console.error(`Waiting for another SkillSync ${label} to finish...`),
+});
 
 runCommand(args).catch((error) => {
   console.error(`\nskillsync: ${error.message}`);
@@ -2460,6 +2462,7 @@ async function daemon({ flags }) {
         const config = await configured();
         return syncVault({
           vaultPath: config.repoPath, deviceId: config.deviceId, skipBlockedPaths: true, updatePlugins: true,
+          waitForSyncMs: LEASE_WAIT_MS,
         });
       });
       const warnings = new Set([
