@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.19.3](https://github.com/AksharP5/skillsync/compare/v0.19.2...v0.19.3) (2026-12-26)
+
+
+### Bug Fixes
+
+* show one device without loading every other report ([#470](https://github.com/AksharP5/skillsync/issues/470)) ([b395622](https://github.com/AksharP5/skillsync/commit/b395622dc95c54cfc457d1e8398820ac68136466))
+* sync new vault files even when Git status hides them ([#466](https://github.com/AksharP5/skillsync/issues/466)) ([2e5522d](https://github.com/AksharP5/skillsync/commit/2e5522ddbaaee6e14964f1a4b7afe19ac97852fd))
+
+
+### Performance Improvements
+
+* avoid validating each skill twice at the start of sync ([#468](https://github.com/AksharP5/skillsync/issues/468)) ([4b2025c](https://github.com/AksharP5/skillsync/commit/4b2025c5addb74159b2f5f02932d7cf2f13c49ce))
+* skip long skill bodies when reading names ([#467](https://github.com/AksharP5/skillsync/issues/467)) ([7418c44](https://github.com/AksharP5/skillsync/commit/7418c44e0d6fa765bf16f4224c2a062a5b945584))
+
 ## [0.19.2](https://github.com/AksharP5/skillsync/compare/v0.19.1...v0.19.2) (2026-12-26)
 
 
