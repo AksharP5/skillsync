@@ -2220,14 +2220,11 @@ async function syncCommand({ flags, config: menuConfig }) {
   const { '--dry-run': dryRun, '--no-pull': noPull, '--discard-local-changes': discardLocalChanges = false } = flags;
   const config = await configured({ initialize: !dryRun, config: menuConfig });
   if (dryRun) {
-    const plan = await withVaultContentCache(config.repoPath, async () => {
-      await checkVault(config.repoPath, { verifyRegistry: false });
-      return previewSkillSync({
-        vaultPath: config.repoPath,
-        deviceId: config.deviceId,
-        discardLocalChanges,
-      });
-    });
+    const plan = await withVaultContentCache(config.repoPath, () => previewSkillSync({
+      vaultPath: config.repoPath,
+      deviceId: config.deviceId,
+      discardLocalChanges,
+    }));
     printBrokenLinks(plan.brokenLinks);
     console.log('Dry run uses the current local vault and does not pull remote changes.');
     for (const adopted of plan.autoImported) {

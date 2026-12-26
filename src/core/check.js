@@ -223,7 +223,12 @@ function validateNamedJsonFiles(entries, directory, label, errors) {
   }
 }
 
-export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
+export async function checkVault(vaultPath, options) {
+  const { files, skillNames } = await inspectVault(vaultPath, options);
+  return { files, skills: skillNames.length };
+}
+
+export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
   const root = path.resolve(vaultPath);
   const rootInfo = await pathInfo(root);
   if (!rootInfo?.isDirectory()) {
@@ -323,10 +328,7 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
   }
 
   if (errors.length) throw validationError('Vault check', [...new Set(errors)]);
-  return {
-    files: inspected.files.length,
-    skills: skillNames.length,
-  };
+  return { files: inspected.files.length, skillNames, registry };
 }
 
 // Inspect each version being pushed, even if the source was removed again before HEAD.
