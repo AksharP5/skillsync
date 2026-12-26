@@ -9,6 +9,7 @@ import {
   realpath,
   rename,
   rm,
+  stat,
   symlink,
   unlink,
 } from 'node:fs/promises';
@@ -301,7 +302,11 @@ async function inspectInstructionLink(destination, vaultPath, selected) {
   result.link = link;
   // The filesystem follows links in the folders before it applies "..", so ask it instead of collapsing them.
   const linked = path.isAbsolute(link) ? link : `${parent}${path.sep}${link}`;
-  const folder = await realpath(path.dirname(linked)).catch(nullIfBrokenLink);
+  const directory = path.dirname(linked);
+  // On macOS realpath can simplify a missing component followed by "..".
+  // Require the kernel to traverse the original path before claiming the link.
+  if (link.split(path.sep).includes('..') && !await stat(directory).catch(nullIfBrokenLink)) return result;
+  const folder = await realpath(directory).catch(nullIfBrokenLink);
   if (!folder) return result;
   const target = path.join(folder, path.basename(linked));
   result.profile = profileFromVaultPath(canonicalVault || vaultPath, target);
