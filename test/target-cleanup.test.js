@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { lstat, mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -24,6 +26,26 @@ async function pendingUninstall(t, mode = 'symlink') {
   await uninstallSkill({ ...options, skillName: 'example' });
   return { root, targetPath, options };
 }
+
+test('removing one target first recovers an interrupted apply across both targets', async (t) => {
+  const root = await tempDir(t, 'skillsync-remove-after-interruption-');
+  const { options } = await seedAssignedTarget(root, { skills: { example: '# Example' } });
+  const other = path.join(root, 'other');
+  await addTarget({ ...options, name: 'claude', targetPath: other });
+  await installSkill({ ...options, skillName: 'example', targets: ['claude'] });
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', `
+    import { applyLinks } from ${JSON.stringify(new URL('../src/core/device.js', import.meta.url).href)};
+    await applyLinks({ ...${JSON.stringify(options)}, fault: () => process.kill(process.pid, 'SIGKILL') });
+  `], { stdio: 'inherit' });
+  assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+  const file = path.join(other, 'example', 'SKILL.md');
+  assert.equal(await readFile(file, 'utf8'), '# Example');
+
+  await removeTarget({ ...options, name: 'codex' });
+  await assert.rejects(lstat(path.dirname(file)), { code: 'ENOENT' });
+  await applyLinks(options);
+  assert.equal(await readFile(file, 'utf8'), '# Example');
+});
 
 for (const mode of ['symlink', 'copy']) {
   test(`removing a target cleans a ${mode} projection with a pending uninstall`, async (t) => {

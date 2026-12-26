@@ -697,7 +697,8 @@ async function removeOwnedTargetProjections({ vaultPath, device, name, afterAppl
   await applyFilesystemPlan({
     vaultPath,
     deviceId: device.device_id,
-    roots: [targetPath],
+    // A previous sync may have stopped while updating several of this device's targets.
+    roots: approvedProjectionRoots(device),
     afterApply,
     plan: async () => {
       const registry = await loadRegistry(vaultPath);
@@ -1272,7 +1273,7 @@ function canonicalTargetRoot(targetPath) {
 }
 
 export async function applyLinks(options) {
-  const roots = await approvedProjectionRoots(options.vaultPath, options.deviceId || defaultDeviceId());
+  const roots = approvedProjectionRoots(await loadLocalDevice(options.vaultPath, options.deviceId || defaultDeviceId()));
   let preparedPlan = null;
   const transaction = await applyFilesystemPlan({
     vaultPath: options.vaultPath,
@@ -1291,8 +1292,7 @@ export async function applyLinks(options) {
   return { ...preparedPlan, ...transaction };
 }
 
-async function approvedProjectionRoots(vaultPath, deviceId) {
-  const device = await loadLocalDevice(vaultPath, deviceId);
+function approvedProjectionRoots(device) {
   return Object.values(device.targets).map((target) => path.resolve(expandHome(target.path)));
 }
 
@@ -1303,7 +1303,7 @@ export async function rollbackLinks({
   return rollbackLatestFilesystemBackup({
     vaultPath,
     deviceId,
-    roots: await approvedProjectionRoots(vaultPath, deviceId),
+    roots: approvedProjectionRoots(await loadLocalDevice(vaultPath, deviceId)),
   });
 }
 
