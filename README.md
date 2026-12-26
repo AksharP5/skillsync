@@ -736,9 +736,12 @@ Inspect the current configuration:
 
 ```bash
 skillsync status
+skillsync list
 skillsync installed
 skillsync installed --device workstation
 ```
+
+In `skillsync list` and **Browse/install skills**, `managed: codex | local: claude` means the skill is assigned to Codex. SkillSync also detected it in Claude, where it has no assignment. Run `skillsync scan` to inspect individual folders.
 
 On the current device, `skillsync installed` shows when sync will switch a managed skill between copy and symlink mode. If a managed copy contains local edits, it reports them before suggesting a mode change.
 
