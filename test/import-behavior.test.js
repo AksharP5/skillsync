@@ -395,6 +395,45 @@ test('renaming an add conflict honors target and global assignments while preser
   assert.equal(await readFile(path.join(original, 'SKILL.md'), 'utf8'), '---\nname: shared\n---\n# Vault\n');
 });
 
+test('skipping a local add leaves an edited copy alone without publishing', async (t) => {
+  const { home, vault, managed, cli } = await managedImportFixture(t);
+  await cli(['sync']);
+  const heads = await gitHeads(home, vault);
+  const copy = path.join(managed, 'SKILL.md');
+  await writeFile(copy, '# Local edit\n');
+  const source = await makeSkill(path.join(home, 'incoming'), 'a-managed', '# Incoming');
+
+  const { stdout } = await cli(['add', source, '--target', 'codex', '--conflict', 'skip']);
+
+  assert.match(stdout, /a-managed: skipped because vault version differs/);
+  assert.equal(await readFile(copy, 'utf8'), '# Local edit\n');
+  assert.deepEqual(await gitHeads(home, vault), heads);
+});
+
+test('import links and publishes earlier skills when a skipped conflict has an edited copy', async (t) => {
+  const { home, vault, managed, cli } = await managedImportFixture(t);
+  const targetPath = path.join(home, '.hermes', 'skills');
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'hermes', targetPath, autoImport: false });
+  await cli(['sync']);
+  const copy = path.join(managed, 'SKILL.md');
+  await writeFile(copy, '# Local edit\n');
+  const first = await makeSkill(targetPath, '01-first', '# First');
+  const skipped = await makeSkill(targetPath, 'a-managed', '# Incoming');
+
+  await assert.rejects(cli(['import', 'hermes', '--conflict', 'skip']), {
+    code: 1,
+    stderr: /Skipped: Managed copy has local changes: .*a-managed/,
+    stdout: /01-first: added to vault and linked locally\na-managed: skipped because vault version differs/,
+  });
+  assert.equal(await realpath(first), await realpath(path.join(vault, 'skills', '01-first')));
+  assert.equal(await readFile(copy, 'utf8'), '# Local edit\n');
+  assert.match(await readFile(path.join(skipped, 'SKILL.md'), 'utf8'), /# Incoming/);
+  assert.match(await readFile(path.join(vault, 'skills', 'a-managed', 'SKILL.md'), 'utf8'), /# Managed/);
+  const remote = path.join(home, 'vault.git');
+  assert.match((await git(['show', 'main:skills/01-first/SKILL.md'], remote)).stdout, /# First/);
+  assert.equal((await git(['status', '--porcelain'], vault)).stdout, '');
+});
+
 test('interactive import asks once before copying the first skill and keeps the renamed source', async (t) => {
   const { home, vault, cli } = await fixture(t);
   const targetPath = path.join(home, '.codex', 'skills');

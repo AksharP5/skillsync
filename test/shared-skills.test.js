@@ -155,13 +155,21 @@ test('sharing skips occupied paths and follows target removal without re-enrolli
 test('comma lists never silently select different targets or exclude the wrong skills', async (t) => {
   const { vaultPath, cli, device } = await fixture(t, { 'a,b': ['claude'] });
   await addTarget({ vaultPath, deviceId: 'local', name: 'claude,codex', targetPath: path.join(vaultPath, '..', 'legacy') });
-  await assert.rejects(cli('install', 'a,b', '--target', 'claude,codex'), /Ambiguous --target/);
+  await assert.rejects(cli('install', 'a,b', '--target', 'other, claude,codex'), /Ambiguous --target/);
+  await assert.rejects(cli('install', 'a,b', '-t', 'other', '--target', 'claude,,codex'), /Ambiguous --target/);
   await assert.rejects(cli(...group, '--include-existing'), /Ambiguous --target/);
   const share = ['share', 'set', '-t', 'claude', '-t', 'codex', '--include-existing', '--exclude'];
-  await assert.rejects(cli(...share, 'a,b'), /Ambiguous --exclude/);
+  await assert.rejects(cli(...share, 'other, a, b'), /Ambiguous --exclude/);
   await cli(...share, 'a\\,b');
   assert.deepEqual((await device()).installed['a,b'], ['claude']);
   assert.match((await cli('share', 'show')).stdout, /Excluded skills: a,b$/m);
-  await cli('install', 'a,b', '--target', 'claude\\,codex');
-  assert.deepEqual((await device()).installed['a,b'], ['claude', 'claude,codex']);
+});
+
+test('target lists respect escaped commas and repeated option boundaries', async (t) => {
+  const { vaultPath, cli, device } = await fixture(t, { demo: ['claude'] });
+  for (const name of ['claude,codex', 'codex,other', 'other,agents']) {
+    await addTarget({ vaultPath, deviceId: 'local', name, targetPath: path.join(vaultPath, '..', name) });
+  }
+  await cli('install', 'demo', '--target', 'claude\\,codex,other', '-t', 'agents,antigravity');
+  assert.deepEqual((await device()).installed.demo, ['agents', 'antigravity', 'claude', 'claude,codex', 'other']);
 });
