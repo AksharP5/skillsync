@@ -46,8 +46,8 @@ function isPresent(source) {
 }
 
 /**
- * Makes the rest of this operation read every file again. Call it before publishing, replacing or
- * deleting anything, so a remembered result can only decide that there is nothing to do.
+ * Drops all remembered results before rechecking the vault for import or publication.
+ * For a single copy, request a fresh hash instead.
  */
 export function forgetContent() {
   const cache = activeCache.getStore();
@@ -62,16 +62,17 @@ export function forgetContent() {
  * Like Git's index, this trusts file identity, size and change time. Take the stats before calling:
  * any write after the read starts then gets a later change time than the recorded one.
  */
-export async function readUnlessUnchanged(kind, source, stats, read) {
+export async function readUnlessUnchanged(kind, source, stats, read, { fresh = false } = {}) {
   const cache = activeCache.getStore();
   if (!cache) return read();
   const key = `${kind}:${source}`;
   const signature = signatureOf(stats);
   const cached = cache.entries.get(key);
-  if (cached?.signature === signature) return cached.value;
+  if (!fresh && cached?.signature === signature) return cached.value;
   // A file changed this recently could change again before its change time does.
   const settled = Date.now() - SETTLED_MS;
   const value = await read();
+  if (cached?.signature === signature && cached.value === value) return value;
   if (stats.every(([, info]) => !info || Number(info.ctimeMs) < settled)) {
     cache.entries.set(key, { signature, value });
     cache.changed = true;
