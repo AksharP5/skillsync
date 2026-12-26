@@ -187,6 +187,28 @@ test('an import with one broken skill changes nothing', async (t) => {
   assert.equal((await lstat(path.join(targetPath, 'alpha'))).isDirectory(), true);
 });
 
+for (const name of ['taken', 'alpha']) {
+  test(`import leaves every skill alone when a rename conflicts with ${name === 'taken' ? 'a vault skill' : 'another selected skill'}`, async (t) => {
+    const { root, vaultPath, targetPath, options, cli } = await fixture(t);
+    for (const skill of ['bravo', 'taken']) {
+      const sourcePath = await writeSkill(path.join(root, 'source', skill), `# Vault ${skill}\n`);
+      await addSkillToVault({ vaultPath, sourcePath });
+    }
+    await cli(['sync']);
+    for (const skill of ['alpha', 'bravo']) await writeSkill(path.join(targetPath, skill), `# Local ${skill}\n`);
+    const head = await git(['rev-parse', 'HEAD'], vaultPath);
+
+    await assert.rejects(cli(['import', 'codex', '--conflict', 'rename', '--as', name]),
+      new RegExp(`Skill already exists in vault with different content: ${name}`));
+
+    assert.deepEqual((await loadDevice(vaultPath, options.deviceId)).installed, {});
+    assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills).sort(), ['bravo', 'taken']);
+    assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
+    assert.deepEqual(await git(['rev-parse', 'HEAD'], vaultPath), head);
+    assert.equal((await lstat(path.join(targetPath, 'alpha'))).isDirectory(), true);
+  });
+}
+
 test('adding a skill again publishes files its author committed despite an ignore rule', async (t) => {
   const { root, vaultPath, cli } = await fixture(t);
   const source = await writeSkill(path.join(root, 'legacy'), '# Legacy\n');

@@ -186,7 +186,7 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   });
 
   const pending = sortedDevices
-    .filter((device) => device.desired_generation !== device.applied_generation)
+    .filter((device) => device.blocked || device.desired_generation !== device.applied_generation)
     .map((device) => cellText(device.device_id));
   return `${sections.join('\n\n')}\n\n✓ assigned  ○ detected locally  · absent${pending.length ? `\nPending sync: ${pending.join(', ')}` : ''}`;
 }
