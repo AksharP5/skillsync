@@ -516,6 +516,32 @@ test('pending recovery survives no-pull sync and failed transport', async (t) =>
   assert.deepEqual(await preservedSkills(fixture.local), [['demo', { 'cache.bin': cache }]]);
 });
 
+test('a failed fetch stays recoverable when two directory names decode to the same text', {
+  skip: process.platform !== 'linux',
+}, async (t) => {
+  const name = 'name-\uFFFD';
+  const fixture = await deletionFixture(t, { extraSkills: [name] });
+  const { local, remote, options } = fixture;
+  const legacy = Buffer.concat([Buffer.from(path.join(local, 'skills', 'name-')), Buffer.from([0xff])]);
+  await mkdir(legacy);
+  await deleteRemotely(fixture);
+  await git(['remote', 'set-url', 'origin', path.join(fixture.root, 'offline.git')], local);
+  await assert.rejects(syncVault(options), /git fetch --quiet failed/);
+  const checkpoint = await gitPrivatePath(local, 'remnant-recovery.json');
+  const saved = JSON.parse(await readFile(checkpoint, 'utf8'));
+  const matching = saved.candidates.filter((entry) => entry.name === name);
+  assert.equal(matching.length, 1);
+
+  // Older clients recorded the same directory twice. Resume their checkpoint too.
+  saved.candidates.push(matching[0]);
+  await writeFile(checkpoint, JSON.stringify(saved));
+  await fs.rmdir(legacy);
+  await git(['remote', 'set-url', 'origin', remote], local);
+  await syncVault(options);
+  await assertDeletionApplied(fixture, 'root');
+  assert.equal(await readFile(path.join(local, 'skills', name, 'SKILL.md'), 'utf8'), `# ${name}\n`);
+});
+
 test('malformed pending recovery is rejected before pulling or moving data', async (t) => {
   const fixture = await deletionFixture(t);
   await deleteRemotely(fixture);
@@ -533,6 +559,7 @@ test('malformed pending recovery is rejected before pulling or moving data', asy
     { ...valid, pending: [{ ...entry, birthtime: 0 }] },
     { ...valid, pending: [{ ...entry, name: '../demo' }] },
     { ...valid, candidates: [{ ...entry, name: 'a\\demo' }] },
+    { ...valid, candidates: [entry, { ...entry, ino: '3' }] },
     { ...valid, pending: [entry, entry] },
   ];
   for (const value of invalid) {
