@@ -131,8 +131,8 @@ export function assertSafePathSegment(value, label = 'Path segment') {
   return value;
 }
 
-export async function readSkillName(skillDir) {
-  const raw = await readFile(path.join(skillDir, 'SKILL.md'), 'utf8');
+export async function readSkillName(skillDir, size = Infinity) {
+  const raw = await readFileForScan(path.join(skillDir, 'SKILL.md'), size, 'utf8');
   const frontmatter = raw.match(/^---\s*\n([\s\S]*?)\n---\s*\n?/);
   if (frontmatter) {
     const nameLine = frontmatter[1].split(/\r?\n/).find((line) => /^name\s*:/i.test(line));
@@ -171,8 +171,8 @@ function statContent(filePath) {
 export const OWNERSHIP_MARKER = '.skillsync-owned.json';
 
 // For small files, handing each open, stat, read and close to the thread pool costs more than the read.
-export async function readFileForScan(filePath, size) {
-  return size <= 64 * 1024 ? readFileSync(filePath) : readFile(filePath);
+export async function readFileForScan(filePath, size, encoding) {
+  return size <= 64 * 1024 ? readFileSync(filePath, encoding) : readFile(filePath, encoding);
 }
 
 export async function hashDirectory(dirPath, { exclude = [], includeExecutableBits = false, legacy = false } = {}) {
