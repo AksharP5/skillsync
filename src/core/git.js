@@ -523,8 +523,12 @@ async function halfDeletedSkills(repoPath, remote, tree) {
   ], repoPath);
   const units = stdout.split('\0').filter(Boolean).map(conflictUnit);
   if (!units.length) return [];
-  const { stdout: left } = await git(['--literal-pathspecs', 'ls-tree', '-d', '--name-only', '-z', tree, '--', ...units], repoPath);
-  return left.split('\0').filter(Boolean);
+  const [theirs, merged] = await Promise.all([remote, tree].map(async (revision) => (
+    (await git(['--literal-pathspecs', 'ls-tree', '-r', '--name-only', '-z', revision, '--', ...units], repoPath)).stdout.split('\0')
+  )));
+  // A folder that only holds this device's own files is not the other device's skill.
+  const shared = new Set(theirs);
+  return merged.filter((file) => file && shared.has(file)).map(conflictUnit);
 }
 
 // Only the disposable checkout sees conflict markers or a paused rebase. A killed replay can simply start over.
