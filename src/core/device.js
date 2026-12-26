@@ -50,6 +50,7 @@ import {
   loadRegistry,
   loadVaultConfig,
   registryForSync,
+  vaultSkillNames,
 } from './registry.js';
 import {
   applyFilesystemPlan,
@@ -1377,14 +1378,14 @@ export async function managedProjections(options) {
   return withVaultContentCache(options.vaultPath, () => inspectManagedProjections(options));
 }
 
-async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId() }) {
+async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId(), available }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
-  const registry = await loadRegistry(vaultPath);
+  available ??= new Set(await vaultSkillNames(vaultPath));
   const projections = [];
 
   for (const [skillName, targets] of Object.entries(device.installed || {})) {
     assertSafePathSegment(skillName, 'Skill name');
-    const registered = Object.hasOwn(registry.skills, skillName);
+    const registered = available.has(skillName);
     let sourceHash;
     for (const targetName of Array.isArray(targets) ? targets : []) {
       const targetConfig = Object.hasOwn(device.targets, targetName) ? device.targets[targetName] : null;
@@ -1415,8 +1416,8 @@ async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId
   return projections.sort((a, b) => a.skillName.localeCompare(b.skillName) || a.targetName.localeCompare(b.targetName));
 }
 
-async function detectTargets(vaultPath, targets) {
-  const registry = await loadRegistry(vaultPath);
+async function detectTargets(vaultPath, targets, available) {
+  available ??= new Set(Object.keys((await loadRegistry(vaultPath)).skills));
   const detected = {};
   const brokenLinks = [];
   const scans = new Map();
@@ -1431,7 +1432,7 @@ async function detectTargets(vaultPath, targets) {
     for (const link of links) brokenLinks.push({ target: targetName, ...link });
     detected[targetName] = skills.map((skill) => ({
       ...skill,
-      in_vault: Object.hasOwn(registry.skills, skill.name),
+      in_vault: available.has(skill.name),
     }));
   }
   return { detected, brokenLinks };
@@ -1616,9 +1617,10 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
   return info.ownedCopy && path.basename(detectedPath) === skill.name;
 }
 
-export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId() }) {
+export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId(), available }) {
   const device = await loadLocalDevice(vaultPath, deviceId, { ensure: false });
-  const { detected, brokenLinks } = await detectTargets(vaultPath, device.targets);
+  available ??= new Set(await vaultSkillNames(vaultPath));
+  const { detected, brokenLinks } = await detectTargets(vaultPath, device.targets, available);
   const skills = [];
   for (const [targetName, entries] of Object.entries(detected)) {
     const previous = new Set((device.detected[targetName] || []).map(detectedSkillKey));

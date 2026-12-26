@@ -694,7 +694,9 @@ Copy-mode updates, removal, and rollback support read-only skill directories, in
 
 Vault and copy hashes use bounded memory for large files. If a large file grows or shrinks while it is being hashed, sync stops. Retry after the file stops changing.
 
-`status` and `list` show the current skill folders with a regular `SKILL.md`. They skip attachments and leave registry hashes alone. Run `skillsync check` to validate contents or `skillsync sync` to refresh the registry.
+`status`, `list`, `installed`, and `scan` use the current skill folders with a regular `SKILL.md` to tell which skills are in the vault. Renames show up even before the next sync. These commands leave existing registry hashes alone.
+
+`status` and `list` skip attachments. `installed` checks the contents of managed copies and their source folders for changes. `scan` still validates the vault. Run `skillsync check` to check registry hashes or `skillsync sync` to refresh them.
 
 Sync, `installed`, `scan`, and `sync --dry-run` do not reread files that are unchanged since an earlier command. Like Git's index, SkillSync recognizes them by file identity, size, and change time, and it rereads anything changed in the last minute. It also rereads the vault before committing or pushing, and a local skill or managed copy before replacing or removing it. It keeps this record in `.git/skillsync/content-cache.json`, which is safe to delete, and starts a new one after every SkillSync update. `skillsync check` and `skillsync doctor` always read every file.
 
