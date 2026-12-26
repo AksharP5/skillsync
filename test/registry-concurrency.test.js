@@ -103,17 +103,13 @@ test('initialization cannot replace a registry or policy published after a missi
     await mkdir(vaultPath);
     if (file === 'vault.json') await writeFile(path.join(vaultPath, 'registry.json'), '{"version":1,"skills":{}}');
     let published = false;
-    await scopedMock(t, 'stat', async (stat, target, ...args) => {
-      try {
-        return await stat(target, ...args);
-      } catch (error) {
-        if (!published && target === path.join(vaultPath, file) && error.code === 'ENOENT') {
-          published = true;
-          if (file === 'registry.json') await addSkillToVault({ vaultPath, sourcePath });
-          else await setVaultPolicy({ vaultPath, name: 'delete_unassigned_skills', enabled: true });
-        }
-        throw error;
+    await scopedMock(t, 'link', async (link, source, destination) => {
+      if (!published && destination === path.join(vaultPath, file)) {
+        published = true;
+        if (file === 'registry.json') await addSkillToVault({ vaultPath, sourcePath });
+        else await setVaultPolicy({ vaultPath, name: 'delete_unassigned_skills', enabled: true });
       }
+      return link(source, destination);
     }, () => ensureVault(vaultPath));
     assert.ok(published);
     if (file === 'registry.json') assert.deepEqual(Object.keys((await loadRegistry(vaultPath)).skills), ['demo']);
