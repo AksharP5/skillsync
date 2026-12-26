@@ -1638,7 +1638,11 @@ async function shouldRemoveProjection({
   vaultPath, registry, destination, skillName, discardLocalChanges = false,
 }) {
   const info = await projectionInfo(destination, vaultPath);
-  if (!info.ownedCopy) return info.ownedSymlink;
+  // SkillSync names its links after the skill. A link with another name is the user's own shortcut.
+  if (!info.ownedCopy) {
+    const spelling = (name) => name.normalize('NFC').toLowerCase();
+    return info.ownedSymlink && spelling(path.basename(info.resolved)) === spelling(skillName);
+  }
   forgetContent();
   const { drifted } = await copyState({
     destination,
