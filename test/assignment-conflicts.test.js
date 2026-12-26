@@ -109,6 +109,34 @@ test('a damaged assignment file never unassigns skills in a merge', async (t) =>
   assert.deepEqual((await readdir(path.join(root, 'codex'))).sort(), ['alpha']);
 });
 
+test('sync leaves a manual merge of device reports alone, even after staging', async (t) => {
+  const root = await tempDir(t, 'skillsync-manual-merge-');
+  const [remote, vaultPath, other] = ['remote.git', 'vault', 'other'].map((name) => path.join(root, name));
+  const file = 'state/desktop.json';
+  const options = { vaultPath, deviceId: 'laptop', pull: false };
+  await initGitVault(vaultPath, remote);
+  await rebuildRegistry(vaultPath);
+  await syncVault({ ...options, deviceId: 'desktop', pushChanges: false });
+  await publishGitVault(vaultPath, remote, 'seed');
+  await git(['clone', '--quiet', remote, other]);
+  for (const [vault, name] of [[vaultPath, 'local'], [other, 'remote']]) {
+    const report = JSON.parse(await readFile(path.join(vault, file), 'utf8'));
+    await writeFile(path.join(vault, file), JSON.stringify({ ...report, display_name: name }));
+    await git(['commit', '--quiet', '-am', name], vault);
+  }
+  await git(['push', '--quiet'], other);
+  await assert.rejects(git(['pull', '--no-rebase'], vaultPath), { stdout: /CONFLICT/ });
+  const stages = (await git(['ls-files', '--unmerged'], vaultPath)).stdout;
+  const original = await readFile(path.join(vaultPath, file), 'utf8');
+  await assert.rejects(syncVault(options), /Unresolved Git conflicts/);
+  assert.equal((await git(['ls-files', '--unmerged'], vaultPath)).stdout, stages);
+  assert.equal(await readFile(path.join(vaultPath, file), 'utf8'), original);
+  await git(['checkout', '--theirs', '--', file], vaultPath);
+  await git(['add', '--', file], vaultPath);
+  await assert.rejects(syncVault({ ...options, pull: true }), /Git merge is already in progress/);
+  assert.equal((await git(['rev-parse', 'MERGE_HEAD'], vaultPath)).stdout, (await git(['rev-parse', 'HEAD'], other)).stdout);
+});
+
 test('sync takes each device report from its own device when reports conflict', async (t) => {
   const root = await tempDir(t, 'skillsync-report-conflict-');
   const [remote, vaultPath, other] = ['remote.git', 'vault', 'other'].map((name) => path.join(root, name));
