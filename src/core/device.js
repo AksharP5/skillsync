@@ -43,13 +43,13 @@ import {
 import {
   addSkillToVault,
   aliasesOfSkillEntry,
-  buildRegistry,
   compareSkillToVault,
   deleteSkillFromVault,
   ensureVault,
   hasAmbiguousSkillIdentity,
   loadRegistry,
   loadVaultConfig,
+  registryForSync,
 } from './registry.js';
 import {
   applyFilesystemPlan,
@@ -1452,7 +1452,7 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
 }
 
 export async function previewSkillSync({ vaultPath, deviceId, discardLocalChanges }) {
-  const registry = await buildRegistry(vaultPath);
+  const registry = await registryForSync(vaultPath, { dryRun: true });
   const device = await loadLocalDevice(vaultPath, deviceId, { ensure: false });
   const preview = { registry, sourceHashes: new Map(), brokenLinks: [] };
   const { adopted, conflicts, replaceUnmanagedPaths } = await runAutoImport({ vaultPath, deviceId, device, preview });
