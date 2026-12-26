@@ -332,6 +332,9 @@ async function restoreBackup(backupPath, manifest, deviceId, allowedRoots, { kee
         await rename(displaced, entry.destination);
         continue;
       }
+      // Recovery can reach a copy the interrupted sync never touched. Replacing
+      // it would disconnect editors that still have its files open.
+      if (entry.type === 'directory' && await pathInfo(entry.destination) && await matchesBackup(entry.destination, entry)) continue;
       if (!await isUneditedDeployment(entry)) continue;
     }
     if (entry.type === 'missing') {
