@@ -14,6 +14,9 @@ test('a worker cannot replace a live lease held by another worker in the same pr
   const root = await tempDir(t);
   const release = await acquireDirectoryLease(root);
   t.after(release);
+  const earlier = new Date(Date.now() - 60_000);
+  await fs.utimes(root, earlier, earlier);
+  const before = await fs.stat(root);
   const moduleUrl = new URL('../src/core/lease.js', import.meta.url);
   const source = `
     import { parentPort, workerData } from 'node:worker_threads';
@@ -36,6 +39,7 @@ test('a worker cannot replace a live lease held by another worker in the same pr
   assert.equal(exitCode, 0, 'Lease worker exited unsuccessfully');
   assert.equal(typeof message, 'string', 'Lease worker exited without a result');
   assert.match(message, /Another SkillSync apply is already running/);
+  assert.equal((await fs.stat(root)).mtimeMs, before.mtimeMs, 'a busy check must leave the lock directory alone');
 });
 
 test('a stale lock is reclaimed after its PID is reused during the same boot', {
