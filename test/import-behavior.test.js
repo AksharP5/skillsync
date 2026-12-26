@@ -395,7 +395,36 @@ test('renaming an add conflict honors target and global assignments while preser
   assert.equal(await readFile(path.join(original, 'SKILL.md'), 'utf8'), '---\nname: shared\n---\n# Vault\n');
 });
 
-test('remote add assigns every reusable skill and keeps earlier additions assigned when a later one fails', async (t) => {
+test('interactive import asks once before copying the first skill and keeps the renamed source', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const targetPath = path.join(home, '.codex', 'skills');
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath, autoImport: false });
+  await makeSkill(path.join(vault, 'skills'), 'bravo', '# Vault');
+  await rebuildRegistry(vault);
+  await makeSkill(targetPath, 'alpha', '# First');
+  const original = await makeSkill(targetPath, 'bravo', '# Local');
+  const preload = await writePromptPreload(home, `
+import { existsSync } from 'node:fs';
+export async function checkbox({ choices }) { return choices.map(({ value }) => value); }
+let asked = false;
+export async function select() {
+  if (asked || existsSync(${JSON.stringify(path.join(vault, 'skills', 'alpha'))})) throw Error('Late or repeated conflict prompt');
+  asked = true;
+  return 'rename';
+}
+export async function input() { return 'bravo-local'; }
+`);
+
+  const { stdout } = await cli(['import', 'codex'], { NODE_OPTIONS: `--import=${preload}` });
+
+  assert.match(stdout, /bravo-local: saved under a different vault name/);
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, { alpha: ['codex'], 'bravo-local': ['codex'] });
+  assert.equal((await lstat(original)).isDirectory(), true);
+  assert.match(await readFile(path.join(targetPath, 'bravo-local', 'SKILL.md'), 'utf8'), /# Local/);
+  assert.match(await readFile(path.join(vault, 'skills', 'bravo', 'SKILL.md'), 'utf8'), /# Vault/);
+});
+
+test('remote add resolves all conflicts before copying or assigning any skills', async (t) => {
   const { home, vault, cli } = await fixture(t);
   const target = path.join(home, '.codex', 'skills');
   await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: target, autoImport: false });
@@ -418,11 +447,12 @@ test('remote add assigns every reusable skill and keeps earlier additions assign
     () => cli(['add', 'example/mixed', '--target', 'codex', '--conflict', 'rename'], env),
     /--conflict rename requires --as <new-name> for differs/,
   );
-  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, { alpha: ['codex'] });
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, {});
+  assert.deepEqual((await readdir(path.join(vault, 'skills'))).sort(), ['differs', 'same']);
   assert.deepEqual(await gitHeads(home, vault), heads);
 
   const { stdout } = await cli(['add', 'example/mixed', '--target', 'codex'], env);
-  assert.match(stdout, /- alpha: already identical in vault\n- differs: skipped because vault version differs\n- same: already identical in vault\n- zeta: added to vault\n/);
+  assert.match(stdout, /- alpha: added to vault\n- differs: skipped because vault version differs\n- same: already identical in vault\n- zeta: added to vault\n/);
   assert.deepEqual((await loadDevice(vault, 'test-device')).installed, {
     alpha: ['codex'], same: ['codex'], zeta: ['codex'],
   });

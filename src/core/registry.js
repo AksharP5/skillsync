@@ -208,9 +208,10 @@ async function trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName }) 
   }
   if (!files.length) return [];
   const { stdout: tracked } = await git(['--literal-pathspecs', 'ls-files', '-z', '--', ...files], vaultPath);
-  await git(['--literal-pathspecs', 'add', '--force', '--', ...files], vaultPath);
   const known = new Set(tracked.split('\0'));
-  return files.filter((file) => !known.has(file));
+  const newlyTracked = files.filter((file) => !known.has(file));
+  if (newlyTracked.length) await git(['--literal-pathspecs', 'add', '--force', '--', ...newlyTracked], vaultPath);
+  return newlyTracked;
 }
 
 async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
@@ -219,19 +220,10 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
   if (comparison.status === 'different' && !overwrite) {
     throw new Error(`Skill already exists in vault with different content: ${comparison.name}`);
   }
-  if (comparison.status === 'identical') {
-    await trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName: comparison.name });
-    await updateSkillEntry(vaultPath, comparison.name);
-    return { name: comparison.name, path: comparison.path, status: 'identical' };
-  }
-  const backup = await publishSkillChange({
-    vaultPath,
-    skillPath: comparison.path,
-    sourcePath,
-    originalName: comparison.status === 'different' ? 'original' : null,
-  }, async () => {
+  async function register() {
     const newlyTracked = await trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName: comparison.name });
     try {
+      if (comparison.status === 'identical') return await updateSkillEntry(vaultPath, comparison.name);
       const registry = await loadRegistry(vaultPath);
       registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name);
       await saveRegistry(vaultPath, registry);
@@ -241,7 +233,17 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
       }
       throw error;
     }
-  });
+  }
+  if (comparison.status === 'identical') {
+    await register();
+    return { name: comparison.name, path: comparison.path, status: 'identical' };
+  }
+  const backup = await publishSkillChange({
+    vaultPath,
+    skillPath: comparison.path,
+    sourcePath,
+    originalName: comparison.status === 'different' ? 'original' : null,
+  }, register);
   return {
     name: comparison.name,
     path: comparison.path,

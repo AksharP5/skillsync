@@ -625,11 +625,13 @@ If the filesystem cannot prove a folder's identity after an interrupted backup, 
 
 When two devices change the same skill or file at once and Git cannot combine the changes, everything else still syncs. The version that reached the remote first stays in the vault, and the other device saves its own version under `.git/skillsync/conflicts/`. A skill counts as one unit, so agents never get half of each version. `sync`, `status`, `doctor` and the service log name the saved copy until you delete it. To combine the two, copy what you still want into the vault, sync, and delete the saved copy. If you deleted a skill that another device changed, the skill stays in the vault and sync says so.
 
-Agents do not read conflict markers while sync sets an uncommitted edit aside. If the conflicting edit is already in an unpushed commit, markers can appear for a moment. Sync never treats a deleted skill and a similar new one as a rename, so an edit stays with the skill it was made in.
+Sync resolves conflicts in a private Git worktree. Agents keep reading the live files without conflict markers. If a file has distinct staged and unstaged edits, sync keeps the staged version in a Git stash named `autostash`. Sync treats a deleted skill and a similar new one as separate skills so edits stay with the right one.
 
 Conflicts in `registry.json`, `devices/` or device reports, such as two devices adding skills at once or both changing one device's assignments, are merged automatically. A merged device keeps every skill that either side assigned and drops every skill that either side unassigned. Each device's own version of its report wins. That includes changes left uncommitted by an earlier failed sync.
 
-Sync stops if it finds conflicts from a pull or merge you ran yourself, unless they are only in files it can merge. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check. If a restart or crash interrupts a sync during its pull, a later sync undoes the unfinished pull and starts again. It keeps a copy of the conflicting files in `.git/skillsync/interrupted-pulls/`, and stops instead if you edited or staged other files in the meantime. A rebase you started yourself is left alone. Git's own lock files, such as `.git/index.lock`, are removed once they are an hour old.
+Sync stops if it finds conflicts from a pull or merge you ran yourself, unless they are only in files it can merge. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check. If a restart interrupts conflict resolution, the next sync retries in a fresh private worktree. SkillSync leaves a rebase in the live checkout alone, including one started by an older release. Finish or abort it yourself before syncing again.
+
+`skillsync doctor` reports Git locks on the vault index and current branch. Finish any active Git operation first. If Git crashed, confirm no process still owns the reported lock before removing it and retrying sync.
 
 Preview local skill projection changes without pulling or writing:
 
@@ -645,7 +647,7 @@ SkillSync checks every destination before applying the plan. It backs up changed
 - a managed copy with local edits
 - a skill assigned to a target this device no longer has
 
-`skillsync sync` then exits with status 1, and other devices see this one's latest changes as pending until nothing is skipped. Move or remove an unmanaged path to let the next sync fill it. Other commands skip blocked paths the same way, but a command that installs, moves or removes a skill still fails when that skill's own path is blocked. After reviewing edits in a managed copy, discard them explicitly with:
+`skillsync sync` then exits with status 1, and other devices see this one's latest changes as pending until nothing is skipped. The report shares only a blocked flag. The affected paths stay on this device. Move or remove an unmanaged path to let the next sync fill it. Other commands skip blocked paths the same way, but a command that installs, moves or removes a skill still fails when that skill's own path is blocked. After reviewing edits in a managed copy, discard them explicitly with:
 
 ```bash
 skillsync sync --discard-local-changes
