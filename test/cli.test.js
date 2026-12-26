@@ -698,6 +698,27 @@ test('status and list show current skill folders without changing the registry o
   await assert.rejects(runCli(home, ['check']), /Invalid JSON: .*unfinished.json/);
 });
 
+test('scan and installed show current vault membership without rewriting a stale registry', async (t) => {
+  const { home, vault, deviceId } = await configuredVault(t);
+  const target = path.join(home, 'target');
+  const previous = await makeSkill(path.join(vault, 'skills'), 'old');
+  await rebuildRegistry(vault);
+  await makeSkill(target, 'old');
+  await makeSkill(target, 'new');
+  await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath: target, autoImport: false });
+  await scanTargets({ vaultPath: vault, deviceId });
+  const registry = path.join(vault, 'registry.json');
+  const before = await readFile(registry);
+  await rename(previous, path.join(vault, 'skills', 'new'));
+
+  const { skills } = JSON.parse((await runCli(home, ['scan', '--json'])).stdout);
+  const { stdout } = await runCli(home, ['installed']);
+  assert.deepEqual(skills.map((s) => [s.name, s.in_vault]), [['new', true], ['old', false]]);
+  assert.match(stdout, /new  \[local: codex \| in vault\]/);
+  assert.match(stdout, /old  \[local: codex \| local only\]/);
+  assert.deepEqual(await readFile(registry), before);
+});
+
 test('status counts detected folders separately from distinct managed skills', async (t) => {
   for (const detected of [0, 2]) {
     const { home, vault } = await configuredVault(t, { checkout: 'vault' });
@@ -756,6 +777,14 @@ test('installed command marks missing managed projections', async (t) => {
 
   assert.match(stdout, /paper-mcp  \[managed: codex \| in vault\]/);
   assert.match(stdout, /codex: .*paper-mcp \(missing; run skillsync sync\)/);
+});
+
+test('installed distinguishes a missing vault source from a missing projection', async (t) => {
+  const { home, vault } = await linkedSkillVault(t, 'notes', '# Notes\n');
+  await rename(path.join(vault, 'skills', 'notes'), path.join(vault, 'skills', 'memos'));
+  const { stdout } = await runCli(home, ['installed']);
+  assert.match(stdout, /codex: notes is no longer in the vault/);
+  assert.ok((await loadRegistry(vault)).skills.notes);
 });
 
 async function vaultWithTwoDevices(t, skillName, body, {

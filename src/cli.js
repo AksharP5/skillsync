@@ -36,7 +36,7 @@ import {
   validateRequestedTargets,
   withoutLocalVendorSkills,
 } from './core/device.js';
-import { checkSkillFolder, checkVault, checkVaultForPush } from './core/check.js';
+import { checkSkillFolder, checkVault, checkVaultForPush, inspectVault } from './core/check.js';
 import {
   ANTIGRAVITY_TARGET_PATHS,
   assignedTargets,
@@ -860,7 +860,7 @@ async function listSkills() {
     console.log('No skills in vault yet. Add one with: skillsync add <skill-folder>');
     return;
   }
-  const localByName = await localSkillsByName(device, names);
+  const localByName = await localSkillsByName(device, new Set(names));
   for (const name of names) {
     const label = localTargetLabel(localByName.get(name));
     console.log(`${label ? '✓' : '○'} ${name}${label}`);
@@ -868,8 +868,7 @@ async function listSkills() {
 }
 
 // Only the TUI removal flows read `managed`; pass vaultPath to inspect each detected folder for it.
-async function localSkillsByName(device, names, vaultPath) {
-  const available = new Set(names);
+async function localSkillsByName(device, available, vaultPath) {
   const byName = new Map();
   const globalSkills = new Set(device.global_installed);
   function entryFor(name) {
@@ -891,12 +890,10 @@ async function localSkillsByName(device, names, vaultPath) {
       // Vendor skills belong to their plugin or Claude account sync; never offer to manage or remove them.
       if (skill.vendor) continue;
       const entry = entryFor(skill.name);
-      const inVault = Boolean(skill.in_vault) || available.has(skill.name);
-      entry.inVault ||= inVault;
       entry.detectedTargets.push({
         targetName,
         path: skill.path,
-        inVault,
+        inVault: entry.inVault,
         ...(vaultPath && { managed: await isManagedSkillPath({ vaultPath, device, targetName, skill }) }),
       });
     }
@@ -1147,14 +1144,14 @@ function deviceApplyState(device) {
 
 async function installedCommand({ flags }) {
   const config = await configured();
-  const registry = await refreshChangedRegistryEntries(config.repoPath);
   const deviceId = requestedDeviceId(config, flags);
   const known = await requireKnownDevice(config.repoPath, deviceId, { forDisplay: true });
   const device = deviceId === config.deviceId ? await withoutLocalVendorSkills(config.repoPath, known) : known;
-  const localByName = await localSkillsByName(device, Object.keys(registry.skills));
+  const available = new Set(await vaultSkillNames(config.repoPath));
+  const localByName = await localSkillsByName(device, available);
   const isLocalDevice = deviceId === config.deviceId;
   const projectionsBySkill = isLocalDevice
-    ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, deviceId }))
+    ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, deviceId, available }))
     : new Map();
   if (!localByName.size) {
     console.log(`No skills are recorded for ${device.display_name}.`);
@@ -2279,10 +2276,13 @@ async function syncCommand({ flags, config: menuConfig }) {
 
 async function scanCommand({ flags, config: menuConfig }) {
   const config = await configured({ initialize: false, config: menuConfig });
-  await withVaultContentCache(config.repoPath, () => checkVault(config.repoPath, { verifyRegistry: false }));
+  const { skillNames } = await withVaultContentCache(config.repoPath, () => (
+    inspectVault(config.repoPath, { verifyRegistry: false })
+  ));
   const report = await inspectTargets({
     vaultPath: config.repoPath,
     deviceId: config.deviceId,
+    available: new Set(skillNames),
   });
   if (flags['--json']) {
     console.log(JSON.stringify(report, null, 2));
@@ -2580,7 +2580,7 @@ async function skillsScreen(config) {
     console.log('\nNo skills in vault yet. Use Add/import first.\n');
     return;
   }
-  const localByName = await localSkillsByName(device, names, config.repoPath);
+  const localByName = await localSkillsByName(device, new Set(names), config.repoPath);
   const selectionChanges = (selectedNames) => skillSelectionChanges({
     skills: names,
     selected: selectedNames,
@@ -2643,7 +2643,7 @@ async function installedScreen(config) {
   const { confirm } = await import('@inquirer/prompts');
   const registry = await refreshChangedRegistryEntries(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
-  const localByName = await localSkillsByName(device, Object.keys(registry.skills), config.repoPath);
+  const localByName = await localSkillsByName(device, new Set(Object.keys(registry.skills)), config.repoPath);
   if (!localByName.size) {
     await promptMenu('select', {
       message: `Local skills on ${device.display_name}`,
