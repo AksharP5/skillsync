@@ -129,7 +129,7 @@ const invalid = [
   ['pack', 'install', 'demo', '--target'], ['pack', 'install', 'demo', '-t', ' , '], ['pack', 'install', '../bad'],
   ['target'], ['target', 'unknown'], ['target', 'add', 'extra'], ['target', 'add', 'extra', 'extra-skills', '--bogus'],
   ['target', 'add', 'extra', 'extra-skills', '--mode'], ['target', 'add', 'extra', 'extra-skills', '--mode', 'bogus'],
-  ['target', 'add', 'extra', '--extra-skills'], ['target', 'add', 'extra', ' '], ['target', 'remove'], ['target', 'remove', 'codex', '--bogus'],
+  ['target', 'add', 'extra', '--extra-skills'], ['target', 'add', 'extra', ' '], ['target', 'add', 'one,two', 'extra-skills'], ['target', 'remove'], ['target', 'remove', 'codex', '--bogus'],
   ['target', 'remove', 'codex', 'extra'], ['target', 'auto-adopt', 'codex', 'off', '--bogus'], ['target', 'auto-import', 'codex', 'bogus'],
   ['auto-adopt', 'bogus'], ['auto-adopt', 'off', '--bogus'], ['auto-adopt', 'on', 'extra'],
   ['policy', 'unknown'], ['policy', 'set', 'delete-unassigned-skills'], ['policy', 'set', 'bogus', 'on'],

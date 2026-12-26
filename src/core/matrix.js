@@ -97,20 +97,36 @@ function cellWidth(text) {
 }
 
 let graphemes;
-function padCell(label, width) {
-  const size = cellWidth(label);
-  if (size <= width) return label + ' '.repeat(width - size);
-
-  graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-  let remaining = width - 1;
-  let prefix = '';
-  for (const { segment } of graphemes.segment(label)) {
+function takeCells(segments, limit) {
+  const taken = [];
+  let remaining = limit;
+  for (const segment of segments) {
     const cells = cellWidth(segment);
     if (cells > remaining) break;
-    prefix += segment;
+    taken.push(segment);
     remaining -= cells;
   }
-  return prefix + '…' + ' '.repeat(remaining);
+  return taken;
+}
+
+// Text is usually cut at its end. `keepEnd` cuts the middle instead.
+function padCell(label, width, { keepEnd = false } = {}) {
+  let cell = label;
+  if (cellWidth(label) > width) {
+    graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+    const segments = [...graphemes.segment(label)].map(({ segment }) => segment);
+    const end = keepEnd ? takeCells(segments.toReversed(), Math.floor((width - 1) / 2)).reverse().join('') : '';
+    cell = `${takeCells(segments, width - 1 - cellWidth(end)).join('')}…${end}`;
+  }
+  return cell + ' '.repeat(width - cellWidth(cell));
+}
+
+// Labels that would look the same when cut at their ends keep them instead.
+function padColumn(labels, width) {
+  const cells = labels.map((label) => padCell(label, width));
+  const uses = new Map();
+  for (const cell of cells) uses.set(cell, (uses.get(cell) ?? 0) + 1);
+  return cells.map((cell, index) => (uses.get(cell) > 1 ? padCell(labels[index], width, { keepEnd: true }) : cell));
 }
 
 function deviceChunks(columns, skillWidth, maxWidth) {
@@ -148,6 +164,7 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
     ));
     return {
       label,
+      ambiguous,
       width: Math.min(ambiguous ? tableWidth - 8 : DEVICE_WIDTH, Math.max(3, cellWidth(label))),
       assigned: assignedSkillNames(device),
       detected: detectedSkillNames(device),
@@ -157,9 +174,9 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   const limit = Math.min(40, tableWidth - widestDevice - 3);
   const labels = names.map(cellText);
   const skillWidth = Math.min(limit, labels.reduce((max, label) => Math.max(max, cellWidth(label)), 5));
-  const skillCells = labels.map((label) => padCell(label, skillWidth));
+  const skillCells = padColumn(labels, skillWidth);
   const sections = deviceChunks(deviceColumns, skillWidth, tableWidth).map((columns) => {
-    const header = `${padCell('Skill', skillWidth)} | ${columns.map(({ label, width }) => padCell(label, width)).join(' | ')}`;
+    const header = `${padCell('Skill', skillWidth)} | ${columns.map(({ label, width, ambiguous }) => padCell(label, width, { keepEnd: ambiguous })).join(' | ')}`;
     const separator = `${'-'.repeat(skillWidth)}-+-${columns.map(({ width }) => '-'.repeat(width)).join('-+-')}`;
     const rows = names.map((name, index) => `${skillCells[index]} | ${columns.map(({ width, assigned, detected }) => {
       const marker = assigned.has(name) ? '✓' : detected.has(name) ? '○' : '·';

@@ -135,6 +135,11 @@ class InputError extends Error {}
 const skillNameArg = segment('Skill name');
 const deviceIdArg = segment('Device ID');
 const targetNameArg = segment('Target name');
+// Options that take several targets separate them with commas.
+function newTargetNameArg(value, usage) {
+  if (value.includes(',')) throw new InputError(`Target name cannot contain a comma: ${value}. ${usage}`);
+  return targetNameArg(value, usage);
+}
 const targetList = listArgument('targets', 'target', targetNameArg);
 const packNameArg = segment('Pack name');
 const pluginProfileArg = segment('Plugin profile');
@@ -313,7 +318,7 @@ const commands = {
     subcommands: {
       add: {
         usage: 'skillsync target add <name> <path> [--mode symlink|copy] [--scan-path path] [--no-auto-adopt]',
-        operands: [targetNameArg, pathArgument],
+        operands: [newTargetNameArg, pathArgument],
         options: { '--mode': oneOf('symlink', 'copy'), '--scan-path': text, '--no-auto-adopt': true, '--no-auto-import': '--no-auto-adopt' },
       },
       remove: { usage: 'skillsync target remove <name>', operands: [targetNameArg] },
@@ -3165,7 +3170,7 @@ async function targetsScreen(config) {
     await target({
       config,
       subcommand: 'add',
-      args: [targetNameArg(name), pathArgument(promptPath(targetPath), `Usage: ${usage}`)],
+      args: [newTargetNameArg(name, `Usage: ${usage}`), pathArgument(promptPath(targetPath), `Usage: ${usage}`)],
       flags: {
         '--scan-path': scanPath ? promptOption(promptPath(scanPath), '--scan-path', usage) : undefined,
         '--no-auto-adopt': !autoAdopt,

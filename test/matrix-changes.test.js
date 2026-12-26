@@ -126,3 +126,11 @@ test('matrix headers tell devices with a long shared prefix apart', () => {
   assert.deepEqual(cells(header), ['Skill', 'a-long-but-diff…', 'workstation-development-east', 'workstation-development-west']);
   assert.deepEqual(cells(row), ['demo', '·', '✓', '·']);
 });
+
+test('matrix rows tell skills with a long shared prefix apart', () => {
+  const skills = ['one', 'two'].map((end) => `quarterly-marketing-report-generator-for-${end}`);
+  const devices = [{ device_id: 'laptop', installed: { [skills[1]]: ['codex'] }, detected: {}, global_installed: [] }];
+  const rows = renderSkillDeviceMatrix({ skills, devices, maxWidth: 57 }).split('\n').slice(2, 4);
+  assert.match(rows[0], /^quarterly.*….*-for-one +\| ·/);
+  assert.match(rows[1], /^quarterly.*….*-for-two +\| ✓/);
+});
