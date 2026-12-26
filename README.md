@@ -631,7 +631,7 @@ Conflicts in `registry.json`, `devices/` or device reports, such as two devices 
 
 Finish or abort any merge, rebase, cherry-pick or revert in the vault before syncing. SkillSync leaves those operations alone even after you stage a resolution or run `sync --no-pull`. If a restart interrupts conflict resolution in SkillSync’s private worktree, the next sync retries in a fresh one.
 
-`skillsync doctor` reports Git locks on the vault index and current branch. Finish any active Git operation first. If Git crashed, confirm no process still owns the reported lock before removing it and retrying sync.
+`skillsync doctor` reports Git locks on the vault index, `HEAD`, packed refs, the current branch and its upstream. Finish any active Git operation first. If Git crashed, confirm no process still owns the reported lock before removing it and retrying sync.
 
 Preview local skill projection changes without pulling or writing:
 
