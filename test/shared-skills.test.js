@@ -128,6 +128,20 @@ test('only first auto-adoption shares a skill, and later syncs respect uninstall
   assert.ok((await lstat(path.join(antigravity, 'first'))).isDirectory());
 });
 
+test('adoption by one target keeps the sharing warning for another target at the same path', async (t) => {
+  const { claude, codex, cli, device } = await fixture(t);
+  await cli('target', 'add', 'alternate', codex, '--no-auto-adopt');
+  await cli('share', 'set', '--target', 'claude,codex,alternate');
+  await makeSkill(claude, 'notes');
+  await makeSkill(codex, 'notes');
+
+  for (const { stdout } of [await cli('sync', '--dry-run'), await cli('sync')]) {
+    assert.match(stdout, /Skipped sharing with alternate because the path is occupied/);
+    assert.doesNotMatch(stdout, /Skipped sharing with codex/);
+  }
+  assert.deepEqual((await device()).installed.notes, ['claude', 'codex']);
+});
+
 test('sharing skips occupied paths and follows target removal without re-enrolling a reused name', async (t) => {
   const { claude, codex, antigravity, cli, device } = await fixture(t);
   await makeSkill(codex, 'notes', '# Existing\n');

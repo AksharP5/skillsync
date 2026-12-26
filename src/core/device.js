@@ -1560,9 +1560,10 @@ async function runAutoImport({ vaultPath, deviceId, device, preview }) {
 
   // An occupied sharing destination may have its own adoption result later in this scan.
   if (adoptionConflicts?.length) {
-    const reported = new Set([...replaceUnmanagedPaths, ...conflicts.map(({ path }) => path)]);
+    const key = ({ target, name }) => `${target}\0${name}`;
+    const reported = new Set([...adopted, ...conflicts].map(key));
     for (const conflict of adoptionConflicts) {
-      if (!reported.has(path.resolve(conflict.path))) conflicts.push(conflict);
+      if (!reported.has(key(conflict))) conflicts.push(conflict);
     }
   }
   return { adopted, conflicts, replaceUnmanagedPaths, seen };
