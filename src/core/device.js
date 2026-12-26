@@ -408,6 +408,7 @@ function normalizeReportedState(value, deviceId, { legacy = false } = {}) {
     device_id: deviceId,
     display_name: value?.display_name || value?.device_id || deviceId,
     applied_generation: nonNegativeInteger(value?.applied_generation),
+    ...(value?.blocked === true ? { blocked: true } : {}),
     targets: normalizeTargets(value?.targets, { defaultAutoImport: !legacy }),
     detected: value?.detected && typeof value.detected === 'object' ? value.detected : {},
     instructions: normalizeInstructionFields(value?.instructions, { reported: true }),
@@ -420,6 +421,7 @@ function reportedStateFromDevice(device) {
     device_id: device.device_id,
     display_name: device.display_name,
     applied_generation: device.applied_generation,
+    ...(device?.blocked === true ? { blocked: true } : {}),
     targets: serializeReportedTargets(device.targets),
     detected: serializeReportedDetected(device.detected),
     instructions: reportedInstructionsFromDevice(device.instructions),
@@ -434,6 +436,7 @@ function normalizeDevice(device) {
     display_name: device?.display_name || device?.device_id || normalizedDeviceId,
     desired_generation: nonNegativeInteger(device?.desired_generation),
     applied_generation: nonNegativeInteger(device?.applied_generation),
+    ...(device?.blocked === true ? { blocked: true } : {}),
     targets: normalizeTargets(device?.targets),
     ...(device.sharing ? { sharing: device.sharing } : {}),
     installed: normalizeInstalled(device?.installed),
@@ -1302,7 +1305,10 @@ export async function markDeviceApplied({
     const device = await loadLocalDevice(vaultPath, deviceId);
     // Other devices keep seeing changes as pending until every path has them.
     const appliedGeneration = blocked ? device.applied_generation : generation ?? device.desired_generation;
-    if (detected === undefined && device.applied_generation === appliedGeneration) return device;
+    if (detected === undefined && device.applied_generation === appliedGeneration && Boolean(device.blocked) === blocked) {
+      return device;
+    }
+    device.blocked = blocked;
     if (detected !== undefined) device.detected = detected;
     device.applied_generation = appliedGeneration;
     await persistLocalReportedDevice(vaultPath, device);
