@@ -97,6 +97,11 @@ function cellWidth(text) {
 }
 
 let graphemes;
+function segmentsOf(text) {
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  return [...graphemes.segment(text)].map(({ segment }) => segment);
+}
+
 function takeCells(segments, limit) {
   const taken = [];
   let remaining = limit;
@@ -110,23 +115,69 @@ function takeCells(segments, limit) {
 }
 
 // Text is usually cut at its end. `keepEnd` cuts the middle instead.
-function padCell(label, width, { keepEnd = false } = {}) {
+function truncate(label, width, { keepEnd = false } = {}) {
   let cell = label;
   if (cellWidth(label) > width) {
-    graphemes ??= new Intl.Segmenter(undefined, { granularity: 'grapheme' });
-    const segments = [...graphemes.segment(label)].map(({ segment }) => segment);
+    const segments = segmentsOf(label);
     const end = keepEnd ? takeCells(segments.toReversed(), Math.floor((width - 1) / 2)).reverse().join('') : '';
     cell = `${takeCells(segments, width - 1 - cellWidth(end)).join('')}…${end}`;
   }
+  return cell.trimEnd();
+}
+
+function padCell(cell, width) {
   return cell + ' '.repeat(width - cellWidth(cell));
 }
 
-// Labels that would look the same when cut at their ends keep them instead.
-function padColumn(labels, width) {
-  const cells = labels.map((label) => padCell(label, width));
-  const uses = new Map();
-  for (const cell of cells) uses.set(cell, (uses.get(cell) ?? 0) + 1);
-  return cells.map((cell, index) => (uses.get(cell) > 1 ? padCell(labels[index], width, { keepEnd: true }) : cell));
+function duplicates(cells) {
+  const seen = new Set();
+  const repeated = new Set();
+  for (const cell of cells) {
+    if (seen.has(cell)) repeated.add(cell);
+    seen.add(cell);
+  }
+  return repeated;
+}
+
+// Try the suffix first. If the names differ only in the hidden middle, give
+// those rows or columns a key and show their complete names below the table.
+function columnLabels(labels, width, expandedWidth, key) {
+  const cells = labels.map((label) => truncate(label, width));
+  const repeated = duplicates(cells);
+  for (const [i, cell] of cells.entries()) {
+    if (repeated.has(cell)) cells[i] = truncate(labels[i], expandedWidth, { keepEnd: true });
+  }
+  const ambiguous = duplicates(cells);
+  if (ambiguous.size) {
+    const used = new Set(cells);
+    let number = 0;
+    for (const [i, cell] of cells.entries()) {
+      if (!ambiguous.has(cell)) continue;
+      let id;
+      do { id = '[' + ++number + ']'; } while (used.has(id) || key.has(id));
+      key.set(id, labels[i]);
+      cells[i] = id;
+    }
+  }
+  return cells;
+}
+
+function wrapLine(text, width) {
+  if (cellWidth(text) <= width) return text;
+  const lines = [];
+  let line = '';
+  let cells = 0;
+  for (const segment of segmentsOf(text)) {
+    const size = cellWidth(segment);
+    if (cells + size > width) {
+      lines.push(line);
+      line = '';
+      cells = 0;
+    }
+    line += segment;
+    cells += size;
+  }
+  return [...lines, line].join('\n');
 }
 
 function deviceChunks(columns, skillWidth, maxWidth) {
@@ -155,28 +206,23 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   if (!names.length) return 'No skills in the vault.';
   if (!sortedDevices.length) return 'No devices are registered.';
 
-  const tableWidth = Math.max(40, maxWidth);
-  const deviceColumns = sortedDevices.map((device) => {
-    const label = cellText(device.device_id);
-    // Shortened names must still tell devices apart.
-    const ambiguous = sortedDevices.some((other) => (
-      other !== device && padCell(cellText(other.device_id), DEVICE_WIDTH) === padCell(label, DEVICE_WIDTH)
-    ));
-    return {
-      label,
-      ambiguous,
-      width: Math.min(ambiguous ? tableWidth - 8 : DEVICE_WIDTH, Math.max(3, cellWidth(label))),
-      assigned: assignedSkillNames(device),
-      detected: detectedSkillNames(device),
-    };
-  });
+  const tableWidth = Math.max(11, maxWidth);
+  const key = new Map();
+  const headers = columnLabels(sortedDevices.map((device) => cellText(device.device_id)),
+    Math.min(DEVICE_WIDTH, tableWidth - 8), tableWidth - 8, key);
+  const deviceColumns = sortedDevices.map((device, index) => ({
+    label: headers[index],
+    width: Math.max(3, cellWidth(headers[index])),
+    assigned: assignedSkillNames(device),
+    detected: detectedSkillNames(device),
+  }));
   const widestDevice = deviceColumns.reduce((max, column) => Math.max(max, column.width), 0);
   const limit = Math.min(40, tableWidth - widestDevice - 3);
   const labels = names.map(cellText);
   const skillWidth = Math.min(limit, labels.reduce((max, label) => Math.max(max, cellWidth(label)), 5));
-  const skillCells = padColumn(labels, skillWidth);
+  const skillCells = columnLabels(labels, skillWidth, skillWidth, key).map((cell) => padCell(cell, skillWidth));
   const sections = deviceChunks(deviceColumns, skillWidth, tableWidth).map((columns) => {
-    const header = `${padCell('Skill', skillWidth)} | ${columns.map(({ label, width, ambiguous }) => padCell(label, width, { keepEnd: ambiguous })).join(' | ')}`;
+    const header = `${padCell('Skill', skillWidth)} | ${columns.map(({ label, width }) => padCell(label, width)).join(' | ')}`;
     const separator = `${'-'.repeat(skillWidth)}-+-${columns.map(({ width }) => '-'.repeat(width)).join('-+-')}`;
     const rows = names.map((name, index) => `${skillCells[index]} | ${columns.map(({ width, assigned, detected }) => {
       const marker = assigned.has(name) ? '✓' : detected.has(name) ? '○' : '·';
@@ -186,7 +232,12 @@ export function renderSkillDeviceMatrix({ skills, devices, maxWidth = 120 }) {
   });
 
   const pending = sortedDevices
-    .filter((device) => device.desired_generation !== device.applied_generation)
+    .filter((device) => device.blocked || device.desired_generation !== device.applied_generation)
     .map((device) => cellText(device.device_id));
-  return `${sections.join('\n\n')}\n\n✓ assigned  ○ detected locally  · absent${pending.length ? `\nPending sync: ${pending.join(', ')}` : ''}`;
+  const legend = ['✓ assigned', '○ detected locally', '· absent'];
+  const line = legend.join('  ');
+  const notes = cellWidth(line) > tableWidth ? legend : [line];
+  if (pending.length) notes.push(`Pending sync: ${pending.join(', ')}`);
+  for (const [id, name] of key) notes.push(`${id} ${name}`);
+  return `${sections.join('\n\n')}\n\n${notes.map((line) => wrapLine(line, tableWidth)).join('\n')}`;
 }
