@@ -929,12 +929,15 @@ function localSkillLabel(skill) {
 
 function localTargetLabel(skill) {
   if (!skill) return '';
-  const targets = new Set([
-    ...skill.managedTargets,
-    ...skill.detectedTargets.map((target) => target.targetName),
-  ]);
-  const state = skill.managedTargets.length ? 'managed' : 'local';
-  return `  [${state}: ${[...targets].sort().join(', ')}]`;
+  const managed = new Set(skill.managedTargets);
+  const local = new Set();
+  for (const { targetName } of skill.detectedTargets) {
+    if (!managed.has(targetName)) local.add(targetName);
+  }
+  const parts = [];
+  if (managed.size) parts.push(`managed: ${[...managed].sort().join(', ')}`);
+  if (local.size) parts.push(`local: ${[...local].sort().join(', ')}`);
+  return `  [${parts.join(' | ')}]`;
 }
 
 async function groupsCommand({ flags }) {
