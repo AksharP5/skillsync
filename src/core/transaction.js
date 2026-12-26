@@ -19,7 +19,6 @@ import {
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
-import { forgetContent } from './content-cache.js';
 import {
   OWNERSHIP_MARKER,
   assertSafePathSegment,
@@ -183,14 +182,13 @@ const stagedPath = (destination, id) => path.join(path.dirname(destination), `.s
 const discardedPath = (destination, id) => path.join(path.dirname(destination), `.skillsync-${id}.discard.tmp`);
 const displacedPath = (destination, id, index) => path.join(path.dirname(destination), `.skillsync-${id}-${index}.old.tmp`);
 
-const hashExactly = (directory, exclude) => hashDirectory(directory, { exclude, includeExecutableBits: true });
+const hashExactly = (directory, exclude) => hashDirectory(directory, { exclude, includeExecutableBits: true, fresh: true });
 
 async function matchesBackup(filePath, entry) {
   const info = await lstat(filePath);
   if (entry.type === 'symlink') return info.isSymbolicLink() && await readlink(filePath) === entry.link;
   if (entry.type === 'file') return info.isFile() && (await readFile(filePath)).equals(await readFile(entry.stored));
   if (entry.type !== 'directory' || !info.isDirectory()) return false;
-  forgetContent();
   return await hashExactly(filePath) === await hashExactly(entry.stored);
 }
 
@@ -349,7 +347,6 @@ async function isUneditedDeployment({ destination, deployed_source, deployed_mar
   const marker = await readJson(markerPath, null).catch(() => null);
   // Older backups recorded only symlink destinations.
   if (deployed_marker && !isDeepStrictEqual(marker, deployed_marker)) return false;
-  forgetContent();
   return Boolean(marker) && await hashExactly(file, [OWNERSHIP_MARKER]) === marker.source_hash;
 }
 

@@ -21,7 +21,6 @@ import {
   writeDeviceState,
 } from './device-assignments.js';
 import { blockedPathError, blockedPathHandler } from './blocked-paths.js';
-import { forgetContent } from './content-cache.js';
 import {
   OWNERSHIP_MARKER,
   assertSafePathSegment,
@@ -1254,8 +1253,7 @@ export async function planLinks({
         continue;
       }
       if (info.ownedCopy && !discardLocalChanges) {
-        forgetContent();
-        const { drifted } = await copyState({ destination, marker: info.copyMarker, sourceHash });
+        const { drifted } = await copyState({ destination, marker: info.copyMarker, sourceHash, fresh: true });
         if (drifted) {
           block(copyDriftError(destination));
           continue;
@@ -1744,10 +1742,11 @@ function copyDriftError(destination) {
   return blockedPathError(`Managed copy has local changes: ${destination}. Review it or run skillsync sync --discard-local-changes.`);
 }
 
-async function copyState({ destination, marker, sourceHash }) {
+async function copyState({ destination, marker, sourceHash, fresh }) {
   const expectedHash = marker?.source_hash || sourceHash || null;
   const hashType = typeof expectedHash === 'string' ? expectedHash.split(':', 1)[0] : null;
   const localHash = await hashDirectory(destination, {
+    fresh,
     exclude: [OWNERSHIP_MARKER],
     includeExecutableBits: hashType === 'sha256-exec' || hashType === 'sha256-exec-v2',
     legacy: hashType === 'sha256' || hashType === 'sha256-exec',
@@ -1818,9 +1817,9 @@ function projectionRemovalCheck({ vaultPath, device, registry, discardLocalChang
       }
       return true;
     }
-    forgetContent();
     const { drifted } = await copyState({
       destination,
+      fresh: true,
       marker: info.copyMarker,
       sourceHash: registry.skills[path.basename(destination)]?.hash,
     });

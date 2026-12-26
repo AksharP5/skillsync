@@ -32,7 +32,7 @@ async function createVault(t) {
   await installSkill({ vaultPath, deviceId: 'local', skillName: 'demo', targets: ['copies'] });
   const options = { vaultPath, deviceId: 'local', pull: false, pushChanges: false };
   await syncVault(options);
-  return { vaultPath, options, notes: path.join(skill, 'notes.md'), copy: path.join(copies, 'demo', 'notes.md') };
+  return { vaultPath, options, copies, notes: path.join(skill, 'notes.md'), copy: path.join(copies, 'demo', 'notes.md') };
 }
 
 async function countReads(t, files, operation) {
@@ -58,6 +58,27 @@ test('sync reads a settled skill once, then notices edits that keep its size and
 
   await writeFile(copy, 'local change!\n');
   await assert.rejects(syncVault(options), /Managed copy has local changes/);
+});
+
+test('a blocked copy is rechecked without rereading other settled skills', async (t) => {
+  const { vaultPath, options, copies, copy } = await createVault(t);
+  const other = path.join(vaultPath, 'skills', 'other');
+  await mkdir(other);
+  await writeFile(path.join(other, 'SKILL.md'), '# Other\n');
+  await refreshChangedRegistryEntries(vaultPath);
+  await installSkill({ vaultPath, deviceId: 'local', skillName: 'other', targets: ['copies'] });
+  const otherFiles = [path.join(other, 'SKILL.md'), path.join(copies, 'other', 'SKILL.md')];
+  settleFiles(t);
+  await syncVault(options);
+  await writeFile(copy, 'work in progress\n');
+  const sync = () => syncVault({ ...options, skipBlockedPaths: true });
+  await sync();
+  const reads = await countReads(t, otherFiles, async () => {
+    const { blockedPaths } = await sync();
+    assert.equal(blockedPaths.length, 1);
+  });
+  assert.equal(await readFile(copy, 'utf8'), 'work in progress\n');
+  assert.equal(reads, 0);
 });
 
 test('sync rejects a secret added to a skill whose earlier contents passed the check', async (t) => {

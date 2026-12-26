@@ -201,7 +201,7 @@ export async function readFileForScan(filePath, size, encoding) {
   return size <= 64 * 1024 ? readFileSync(filePath, encoding) : readFile(filePath, encoding);
 }
 
-export async function hashDirectory(dirPath, { exclude = [], includeExecutableBits = false, legacy = false } = {}) {
+export async function hashDirectory(dirPath, { exclude = [], includeExecutableBits = false, legacy = false, fresh = false } = {}) {
   const excluded = new Set(exclude.map((relativePath) => relativePath.split(path.sep).join(path.posix.sep)));
   const files = listFiles(dirPath).sort()
     .filter((relativePath) => !excluded.has(relativePath.split(path.sep).join(path.posix.sep)))
@@ -212,7 +212,7 @@ export async function hashDirectory(dirPath, { exclude = [], includeExecutableBi
   ));
   const digest = await readUnlessUnchanged(algorithm, dirPath, stats, () => (
     hashFiles(dirPath, files, { includeExecutableBits, legacy })
-  ));
+  ), { fresh });
   return `${algorithm}:${digest}`;
 }
 
