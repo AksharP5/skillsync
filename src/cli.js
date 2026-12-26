@@ -124,6 +124,7 @@ import { cloneSkillSource, discoverSkillFolders, importSourceForAgent, isRemoteS
 import { bootstrapLaunchAgent, daemonInvocation, renderLaunchAgent, renderSystemdUserService } from './core/service.js';
 import { syncVault } from './core/sync.js';
 import { readSyncHealth } from './core/sync-health.js';
+import { applyFilesystemPlan } from './core/transaction.js';
 
 const args = process.argv.slice(2);
 
@@ -378,7 +379,8 @@ runCommand(args).catch((error) => {
 });
 
 // Validate command-line tokens before dispatch. Menu fields can enter handlers as validated values.
-async function runCommand([command = 'ui', ...rest]) {
+// The menu passes the vault it is showing, since another terminal may have connected a different one.
+async function runCommand([command = 'ui', ...rest], menuConfig) {
   if (!Object.hasOwn(commands, command)) throw new InputError(`Unknown command: ${command}. Run: skillsync help`);
   const spec = commands[command];
   // Options alone apply to the default subcommand, as in plugins --agent claude.
@@ -399,6 +401,7 @@ async function runCommand([command = 'ui', ...rest]) {
   const name = subSpec ? `skillsync ${command} ${subcommand}` : `skillsync ${command}`;
   const run = () => spec.run({
     subcommand: subSpec ? subcommand : undefined,
+    config: menuConfig,
     ...parseArguments(subSpec ?? spec, subSpec ? tail : rest, name),
   });
   // The menu and daemon outlive the checkout paths they start with, so each of their syncs asks Git again.
@@ -1374,8 +1377,8 @@ async function currentSkillMatrix(config) {
   });
 }
 
-async function instructionsCommand({ subcommand, args: [operand] = [], flags = {} }) {
-  const config = await loadConfig();
+async function instructionsCommand({ subcommand, args: [operand] = [], flags = {}, config: menuConfig }) {
+  const config = menuConfig ?? await loadConfig();
   const { repoPath: vaultPath, deviceId } = config;
   const targetDeviceId = flags['--device'] ?? deviceId;
   if ((subcommand === 'use' || subcommand === 'use-device') && targetDeviceId !== deviceId && flags['--path']) {
@@ -1768,19 +1771,19 @@ function resultSummary(result) {
   return `${result.name}: ${labels[result.status] || result.status}`;
 }
 
-async function addSkill({ args: [source], flags }) {
+async function addSkill({ args: [source], flags, config: menuConfig }) {
   const sourcePath = expandHome(source);
   if (flags['--no-install'] && (flags.targets || flags['--global'] || flags['--all-targets'])) {
     throw new Error('--no-install cannot be combined with install destinations');
   }
 
   if (isRemoteSkillSource(source) && !await exists(sourcePath)) {
-    return addRemoteSkills(source, flags);
+    return addRemoteSkills(source, flags, menuConfig);
   }
 
   const remoteOnly = ['--list', '-l', '--skill', '-s', '--full-depth'].find((flag) => flags[flag]);
   if (remoteOnly) throw new Error(`${remoteOnly} requires a Git source. A local source must be a single skill folder.`);
-  const config = await configured();
+  const config = await configured({ config: menuConfig });
   const targets = await chooseInstallTargets(config, flags);
   const result = await addSkillWithConflictResolution({
     config,
@@ -1793,7 +1796,7 @@ async function addSkill({ args: [source], flags }) {
   console.log(resultSummary(result));
 }
 
-async function addRemoteSkills(source, flags) {
+async function addRemoteSkills(source, flags, menuConfig) {
   const { skills: wanted = [], '--name': name, '--full-depth': fullDepth } = flags;
   const listOnly = flags['--list'] || flags['-l'];
   const cloned = await cloneSkillSource(source);
@@ -1824,7 +1827,7 @@ async function addRemoteSkills(source, flags) {
       throw new Error('--name requires exactly one selected skill; use --skill to select one');
     }
 
-    const config = await configured();
+    const config = await configured({ config: menuConfig });
     const targets = await chooseInstallTargets(config, flags);
     const results = [];
     for (const skill of selected) {
@@ -1848,9 +1851,9 @@ async function addRemoteSkills(source, flags) {
   }
 }
 
-async function importSkills({ args: [agent], flags }) {
+async function importSkills({ args: [agent], flags, config: menuConfig }) {
   const importSource = importSourceForAgent(agent);
-  const config = await configured();
+  const config = await configured({ config: menuConfig });
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const found = [];
   for (const skill of await discoverSkillFolders(expandHome(importSource.root), { skipVendor: true })) {
@@ -2030,7 +2033,6 @@ async function deviceCommand({ subcommand, args: [deviceId] }) {
 }
 
 async function target({ subcommand, args: [name, value], flags, config: menuConfig }) {
-  // The menu passes the vault it is showing, since another terminal may have connected a different one.
   const config = await configured({ config: menuConfig });
   const targetOptions = { vaultPath: config.repoPath, deviceId: config.deviceId, name };
   let message;
@@ -2162,9 +2164,9 @@ function printBlockedPaths(blockedPaths) {
   if (blockedPaths.length) process.exitCode = 1;
 }
 
-async function syncCommand({ flags }) {
+async function syncCommand({ flags, config: menuConfig }) {
   const { '--dry-run': dryRun, '--no-pull': noPull, '--discard-local-changes': discardLocalChanges = false } = flags;
-  const config = await configured({ initialize: !dryRun });
+  const config = await configured({ initialize: !dryRun, config: menuConfig });
   if (dryRun) {
     const plan = await withVaultContentCache(config.repoPath, async () => {
       await checkVault(config.repoPath, { verifyRegistry: false });
@@ -2220,8 +2222,8 @@ async function syncCommand({ flags }) {
   printBlockedPaths(result.blockedPaths);
 }
 
-async function scanCommand({ flags }) {
-  const config = await configured({ initialize: false });
+async function scanCommand({ flags, config: menuConfig }) {
+  const config = await configured({ initialize: false, config: menuConfig });
   await withVaultContentCache(config.repoPath, () => checkVault(config.repoPath, { verifyRegistry: false }));
   const report = await inspectTargets({
     vaultPath: config.repoPath,
@@ -2484,14 +2486,14 @@ async function runUi() {
           validate: (value) => isRemoteSkillSource(value)
             || checkSkillFolder(expandHome(promptPath(value))).then(() => true, (error) => error.message),
         });
-        if (source !== null) await runCommand(['add', promptPath(source)]);
+        if (source !== null) await runCommand(['add', promptPath(source)], config);
       }
       if (choice === 'import-local') {
         const source = await chooseImportSource();
-        if (source) await runCommand(['import', source]);
+        if (source) await runCommand(['import', source], config);
       }
-      if (choice === 'scan') await runCommand(['scan']);
-      if (choice === 'sync') await runCommand(['sync']);
+      if (choice === 'scan') await runCommand(['scan'], config);
+      if (choice === 'sync') await runCommand(['sync'], config);
     } catch (error) {
       // A rejected answer changed nothing, so report it and keep the menu open.
       if (!(error instanceof InputError)) throw error;
@@ -2559,10 +2561,7 @@ async function skillsScreen(config) {
   if (toInstall.length) {
     await installSkills({ vaultPath: config.repoPath, deviceId: config.deviceId, skillNames: toInstall, targets });
   }
-  const removedNames = [];
-  for (const skill of localToRemove) {
-    if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
-  }
+  const removedNames = await uninstallLocalSkills(config, device, localToRemove);
   await publishLocalChanges(config, [...toInstall, ...removedNames]);
 
   const installedText = toInstall.length ? `Installed ${toInstall.join(', ')} to ${targets.join(', ')}.` : '';
@@ -2626,10 +2625,7 @@ async function installedScreen(config) {
   });
   if (!confirmed) return;
 
-  const removedNames = [];
-  for (const skill of selectedSkills) {
-    if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
-  }
+  const removedNames = await uninstallLocalSkills(config, device, selectedSkills);
   await publishLocalChanges(config, removedNames);
   if (removedNames.length) console.log(`\nRemoved ${removedNames.join(', ')} from this device.\n`);
 }
@@ -2676,7 +2672,7 @@ async function removableDetectedTargets(device, skill, { onlyInVault = false } =
     .map(async (target) => ({ ...target, ...await detectedTargetLocation(device, target) })));
 }
 
-async function inspectRemovableTargetPaths(targets, skillName) {
+async function inspectRemovableTargetPaths({ config, device, targets, skillName }) {
   const approved = [];
   const skipped = [];
   const seen = new Set();
@@ -2705,6 +2701,14 @@ async function inspectRemovableTargetPaths(targets, skillName) {
       skipped.push({ ...target, reason: 'the detected skill changed' });
       continue;
     }
+    // An add during the prompt can use a vault name different from the name in SKILL.md.
+    if (await isManagedSkillPath({
+      vaultPath: config.repoPath, device, targetName: target.targetName,
+      skill: { name: path.basename(target.absolutePath), path: target.absolutePath },
+    })) {
+      skipped.push({ ...target, reason: 'SkillSync manages it now' });
+      continue;
+    }
     approved.push(target);
   }
   return { approved, skipped };
@@ -2718,8 +2722,40 @@ async function requireRemovableDirectory(directory) {
   }
 }
 
+async function uninstallLocalSkills(config, shownDevice, skills) {
+  if (!skills.length) return [];
+  const removedNames = [];
+  // Recovery needs the roots configured after confirmation. Target cleanup can
+  // still finish while we wait for the lock, so check again before removal.
+  const { targets } = await loadLocalDevice(config.repoPath, config.deviceId);
+  await applyFilesystemPlan({
+    vaultPath: config.repoPath,
+    deviceId: config.deviceId,
+    roots: Object.values(targets).map((target) => expandHome(target.path)),
+    afterApply: async () => {
+      const device = await loadLocalDevice(config.repoPath, config.deviceId);
+      for (const skill of skills) {
+        const names = [...skill.managedTargets, ...skill.detectedTargets.map(({ targetName }) => targetName)];
+        const changed = names.find((name) => {
+          const shown = shownDevice.targets[name];
+          const current = device.targets[name];
+          return shown?.path !== current?.path || shown?.scan_path !== current?.scan_path || shown?.mode !== current?.mode;
+        });
+        if (changed) {
+          console.log(`Skipped ${skill.name}: target ${changed} changed while the menu was open.`);
+          continue;
+        }
+        if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
+      }
+    },
+  });
+  return removedNames;
+}
+
 async function uninstallLocalSkill({ config, device, skill }) {
-  const { approved, skipped } = await inspectRemovableTargetPaths(await removableDetectedTargets(device, skill), skill.name);
+  const { approved, skipped } = await inspectRemovableTargetPaths({
+    config, device, targets: await removableDetectedTargets(device, skill), skillName: skill.name,
+  });
   for (const target of approved) {
     await access(path.dirname(target.absolutePath), constants.W_OK | constants.X_OK);
     await requireRemovableDirectory(target.absolutePath);
@@ -2759,7 +2795,9 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
       if (target.absolutePath === destination) return target;
       return { ...target, removable: false, reason: `vault updates use ${destination}` };
     });
-    const { approved, skipped: unavailable } = await inspectRemovableTargetPaths(candidates, skill.name);
+    const { approved, skipped: unavailable } = await inspectRemovableTargetPaths({
+      config, device, targets: candidates, skillName: skill.name,
+    });
     skippedPaths.push(...unavailable);
     const targets = new Set(assignedTargets(device, skill.name));
     for (const target of skill.detectedTargets) {
@@ -2791,7 +2829,9 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
   const replaceUnmanagedPaths = [];
   const updatedNames = [];
   for (const { skill, replacements, targets } of updates) {
-    const { skipped: unavailable } = await inspectRemovableTargetPaths(replacements, skill.name);
+    const { skipped: unavailable } = await inspectRemovableTargetPaths({
+      config, device, targets: replacements, skillName: skill.name,
+    });
     if (unavailable.length) {
       printSkippedLocalPaths(unavailable);
       continue;
@@ -3304,7 +3344,7 @@ async function instructionProfileSettingsScreen(config, device) {
   }, 'back');
   if (!choice || choice === 'back') return;
   if (choice.startsWith('use:')) {
-    await instructionsCommand({ subcommand: 'use', args: [instructionProfileArg(choice.slice('use:'.length))] });
+    await instructionsCommand({ subcommand: 'use', args: [instructionProfileArg(choice.slice('use:'.length))], config });
     return;
   }
   if (choice === 'import') {
@@ -3321,6 +3361,7 @@ async function instructionProfileSettingsScreen(config, device) {
     const { usage } = instructionsSpec.subcommands.import;
     await instructionsCommand({
       subcommand: 'import',
+      config,
       flags: {
         '--name': instructionProfileArg(promptOption(name, '--name', usage)),
         '--from': promptOption(promptPath(sourcePath), '--from', usage),
@@ -3334,7 +3375,7 @@ async function instructionProfileSettingsScreen(config, device) {
       default: `${config.deviceId}-personal`,
     });
     if (name === null) return;
-    await instructionsCommand({ subcommand: 'fork', args: [instructionProfileArg(name)] });
+    await instructionsCommand({ subcommand: 'fork', args: [instructionProfileArg(name)], config });
     return;
   }
   if (choice === 'link') {
@@ -3350,7 +3391,7 @@ async function instructionProfileSettingsScreen(config, device) {
       default: suggestedPath,
     });
     if (targetPath === null) return;
-    await runCommand(['instructions', 'link', promptPath(targetPath)]);
+    await runCommand(['instructions', 'link', promptPath(targetPath)], config);
     return;
   }
   if (choice === 'unlink') {
@@ -3362,7 +3403,7 @@ async function instructionProfileSettingsScreen(config, device) {
       })),
     });
     if (targetPath === null) return;
-    await runCommand(['instructions', 'unlink', promptPath(targetPath)]);
+    await runCommand(['instructions', 'unlink', promptPath(targetPath)], config);
     return;
   }
   if (choice === 'disable'
@@ -3370,7 +3411,7 @@ async function instructionProfileSettingsScreen(config, device) {
       message: 'Disable global AGENTS.md sync and leave standalone local copies?',
       default: false,
     })) {
-    await runCommand(['instructions', 'disable']);
+    await runCommand(['instructions', 'disable'], config);
   }
 }
 
