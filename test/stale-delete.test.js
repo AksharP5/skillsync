@@ -114,7 +114,7 @@ test('delete stops before changing the skill or initializing metadata when pull 
 
   await assert.rejects(cli('a', ['delete', 'demo', '-y']), (error) => {
     assert.equal(error.code, 1);
-    assert.match(error.stderr, /git pull --rebase --autostash failed/);
+    assert.match(error.stderr, /git fetch --quiet failed/);
     assert.doesNotMatch(error.stdout, /Deleted demo/);
     return true;
   });

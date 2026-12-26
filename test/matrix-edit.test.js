@@ -106,7 +106,7 @@ export async function select() { return answers.shift(); }
     preload: ({ root }) => `process.env.GIT_TRACE = ${JSON.stringify(path.join(root, 'git-trace'))};`,
   });
   await run('ui');
-  assert.equal((await readFile(path.join(root, 'git-trace'), 'utf8')).match(/built-in: git pull /g).length, 1);
+  assert.equal((await readFile(path.join(root, 'git-trace'), 'utf8')).match(/built-in: git fetch /g).length, 1);
 });
 
 test('the Devices menu opens each selected device, including one named back, and Back returns to the main menu', async (t) => {

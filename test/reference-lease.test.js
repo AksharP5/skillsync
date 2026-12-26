@@ -156,12 +156,14 @@ test('managed pull holds references through Git working-tree updates, releases o
   let before = false;
   let after = false;
   const result = await pushWithPullRebaseRetry(f.vault, {
-    beforePullRebase: async () => {
-      before = true;
-      await assert.rejects(() => readInventoryRevision(f.vault), /Inventory update is incomplete/);
-      assert.match(await competingWriter(f.vault), /already running/);
-    },
-    afterPullRebase: async () => {
+    pull: async () => {
+      await pullRebase(f.vault, {
+        beforePull: async () => {
+          before = true;
+          await assert.rejects(() => readInventoryRevision(f.vault), /Inventory update is incomplete/);
+          assert.match(await competingWriter(f.vault), /already running/);
+        },
+      });
       after = true;
       assert.equal(await fs.readFile(path.join(f.vault, 'remote'), 'utf8'), 'remote\n');
       assert.equal(await competingWriter(f.vault), 'acquired');

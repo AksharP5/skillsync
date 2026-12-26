@@ -143,7 +143,7 @@ test('a failed pull cannot create a recovery checkpoint that blocks a repaired v
     await fs.writeFile(path.join(directory, 'notes.md'), name);
   }
   await git(['remote', 'set-url', 'origin', path.join(root, 'missing')], vaultPath);
-  await assert.rejects(syncVault(options), /git pull --rebase --autostash failed/);
+  await assert.rejects(syncVault(options), /git fetch --quiet failed/);
   for (const name of unsupported) {
     const directory = path.join(vaultPath, 'skills', name);
     assert.equal(await fs.readFile(path.join(directory, 'notes.md'), 'utf8'), name);

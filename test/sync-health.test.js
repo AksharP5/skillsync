@@ -30,8 +30,8 @@ test('status and doctor report syncs that failed unseen, until one succeeds', as
   await assert.rejects(syncVault(options));
   const status = await runCli(home, ['status']);
   assert.match(status.stdout, /Last sync: 6 days ago/);
-  assert.match(status.stderr, /Sync is failing for 6 days: git pull --rebase --autostash failed/);
-  await assert.rejects(runCli(home, ['doctor']), (error) => /✗ sync failing for 6 days: git pull/.test(error.stdout));
+  assert.match(status.stderr, /Sync is failing for 6 days: git fetch --quiet failed/);
+  await assert.rejects(runCli(home, ['doctor']), (error) => /✗ sync failing for 6 days: git fetch/.test(error.stdout));
 
   await rename(`${remote}.offline`, remote);
   await syncVault(options);

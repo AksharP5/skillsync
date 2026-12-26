@@ -504,7 +504,7 @@ test('pending recovery survives no-pull sync and failed transport', async (t) =>
   await assert.rejects(syncVault({ ...fixture.options, pull: false, pushChanges: false }), /regular SKILL\.md file/);
   assert.equal(await readFile(checkpoint, 'utf8'), before);
   await git(['remote', 'set-url', 'origin', path.join(fixture.root, 'missing-remote')], fixture.local);
-  await assert.rejects(syncVault(fixture.options), /git pull --rebase --autostash failed/);
+  await assert.rejects(syncVault(fixture.options), /git fetch --quiet failed/);
   assert.deepEqual(await readFile(path.join(fixture.skill, 'cache.bin')), cache);
   assert.equal(JSON.parse(await readFile(checkpoint, 'utf8')).pending.length, 1);
   await git(['remote', 'set-url', 'origin', fixture.remote], fixture.local);

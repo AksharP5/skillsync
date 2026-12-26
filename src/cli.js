@@ -62,7 +62,7 @@ import {
   xdgConfigHome,
 } from './core/fs.js';
 import {
-  assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, ignoredSkillPaths, isGitRepo, push, run,
+  assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, ignoredSkillPaths, isGitRepo, push, run, savedConflicts,
   withGitPathCache, withVaultContentCache,
 } from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
@@ -789,6 +789,7 @@ async function status() {
   console.log(`Targets: ${Object.keys(device.targets).join(', ') || 'none'}`);
   if (device.sharing) printSharing(device.sharing);
   printSyncHealth(await readSyncHealth(config.repoPath));
+  for (const conflict of await savedConflicts(config.repoPath)) console.warn(conflictWarning(conflict));
 }
 
 function elapsed(since) {
@@ -1085,6 +1086,7 @@ async function pullBeforeRemoteEdit(config, deviceId) {
 /** Syncs around paths it must not touch. Only a blocked path of a skill in `requiredSkills` stops the command. */
 async function syncDevice({ repoPath: vaultPath, deviceId }, options) {
   const result = await syncVault({ vaultPath, deviceId, skipBlockedPaths: true, ...options });
+  printConflicts(result);
   printBlockedPaths(result.blockedPaths);
   return result;
 }
@@ -2138,6 +2140,19 @@ function printBrokenLinks(links) {
   for (const link of links) console.warn(brokenLinkWarning(link));
 }
 
+function conflictWarning({ unit, savedPath }) {
+  return `${unit} was changed on two devices at once. The vault has the other device's version and this device's version is in ${savedPath}. `
+    + 'Copy anything you still want into the vault, then delete that saved copy.';
+}
+
+function keptWarning(unit) {
+  return `${unit} was deleted here but changed on another device, so it is still in the vault. Delete it again if you no longer want it.`;
+}
+
+function printConflicts({ conflicts, undeleted }) {
+  for (const warning of [...undeleted.map(keptWarning), ...conflicts.map(conflictWarning)]) console.warn(warning);
+}
+
 function printBlockedPaths(blockedPaths) {
   for (const reason of blockedPaths) console.warn(`Skipped: ${reason}`);
   // Scripts must be able to tell a partial sync from a complete one.
@@ -2197,6 +2212,7 @@ async function syncCommand({ flags }) {
   if (result.restoredSkills?.length) {
     console.log(`Kept vault skills another device started using: ${result.restoredSkills.join(', ')}.`);
   }
+  printConflicts(result);
   console.log(result.pushed ? 'Synced and pushed changes.' : 'Synced. No local changes to push.');
   printBlockedPaths(result.blockedPaths);
 }
@@ -2271,6 +2287,7 @@ async function doctor() {
       const more = files.length > 3 ? ` and ${files.length - 3} more` : '';
       console.log(`- ${name}: Git ignores files that other devices will not get: ${files.slice(0, 3).join(', ')}${more}`);
     }
+    for (const conflict of await savedConflicts(config.repoPath)) console.log(`- ${conflictWarning(conflict)}`);
     const health = await readSyncHealth(config.repoPath);
     if (health?.failing_since) {
       console.log(`✗ sync ${syncFailure(health)}`);
@@ -2359,6 +2376,8 @@ async function daemon({ flags }) {
       });
       const warnings = new Set([
         ...result.brokenLinks.map(brokenLinkWarning),
+        ...result.undeleted.map(keptWarning),
+        ...result.conflicts.map(conflictWarning),
         ...result.blockedPaths.map((reason) => `skipped: ${reason}`),
         ...result.autoImportConflicts.map((conflict) => (
           `auto-adoption conflict for ${conflict.name} at ${conflict.path}${conflict.reason ? `: ${conflict.reason}` : ''}`
