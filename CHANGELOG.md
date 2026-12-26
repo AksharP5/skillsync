@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.5](https://github.com/AksharP5/skillsync/compare/v0.19.4...v0.19.5) (2026-12-26)
+
+
+### Performance Improvements
+
+* skip rebuilding the registry during sync previews ([#479](https://github.com/AksharP5/skillsync/issues/479)) ([d21fea1](https://github.com/AksharP5/skillsync/commit/d21fea12c3f24c57c314f2208ccbbbdbe06f4b54))
+
 ## [0.19.4](https://github.com/AksharP5/skillsync/compare/v0.19.3...v0.19.4) (2026-12-26)
 
 
