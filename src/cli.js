@@ -1229,7 +1229,8 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     console.log(`${profile.name} (${profile.plugins.length} plugins; auto-adopt ${profile.auto_adopt ? 'on' : 'off'})`);
     for (const selector of profile.plugins) {
       const source = marketplaceSources.get(selector.slice(selector.lastIndexOf('@') + 1));
-      console.log(source ? `- ${selector} (from ${source})` : `- ${selector}`);
+      if (source === null) console.log(`- ${selector} (unsupported marketplace source)`);
+      else console.log(source ? `- ${selector} (from ${source})` : `- ${selector}`);
     }
     if (removed.length) console.log(`removed: ${removed.join(', ')}`);
     return;
@@ -1273,7 +1274,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     const stillRemoved = removed.filter((selector) => !profile.plugins.includes(selector));
     await saveRemovedPlugins({ ...pluginOptions, profile: profile.name, plugins: stillRemoved });
     await assignPluginProfile({ ...pluginOptions, deviceId, profile: profile.name });
-    await publishLocalChanges(config);
+    await publishLocalChanges(config, [], { relistPlugins: true });
     console.log(`Imported ${profile.plugins.length} ${label} plugins into ${profile.name}, assigned it to ${deviceId}, and set auto-adopt ${profile.auto_adopt ? 'on' : 'off'}.`);
     return;
   }
@@ -1340,6 +1341,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     deviceId,
     installed: localInspection.available ? localInspection.installed : null,
     marketplaces: localInspection.marketplaces,
+    warnings,
   });
   const profileByName = new Map(profiles.map(({ profile }) => [profile.name, profile]));
   const assignmentByDevice = new Map(assignments.map((assignment) => [assignment.device_id, assignment]));
@@ -1358,7 +1360,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     const live = local && localInspection.available;
     const report = stateByDevice.get(device.device_id);
     const state = live
-      ? { profile: assignment?.profile, ...pluginProfileStatus(profile, localInspection.installed) }
+      ? { profile: assignment?.profile, ...pluginProfileStatus(profile, localInspection) }
       : report;
     const installed = live ? localInspection.installed : report?.installed;
     const hash = profile ? pluginProfileHash(profile) : null;

@@ -731,3 +731,246 @@ test('Claude plugin files and removals stay out of the Codex paths that 0.14.0 c
   assert.equal((await listPluginAssignments(vaultPath)).length, 1);
   assert.deepEqual((await listPluginStates(vaultPath, 'claude')).map(({ provider }) => provider), ['claude']);
 });
+
+test('marketplace sources with credentials or local paths never reach the vault', async (t) => {
+  const vaultPath = await tempDir(t);
+  const claudeConfigDir = await tempDir(t);
+  const sources = {
+    password: 'https://me:secret@example.com/team/tools.git',
+    token: 'https://secret@example.com/team/tools.git',
+    query: 'https://example.com/marketplace.json?key=secret',
+    file: 'file:///tmp/secret.git',
+    folder: '/tmp/secret.git',
+    ssh: 'ssh://git@example.com/team/tools.git',
+    scp: 'git@example.com:team/tools.git',
+  };
+  const plugins = Object.keys(sources).map((name) => `notes@${name}`);
+  // Earlier versions stored these sources.
+  const profilePath = pluginProfilePath(vaultPath, 'shared', 'claude');
+  await seedSharedPluginProfile(vaultPath, ['mac'], { plugins, marketplaces: {}, autoAdopt: true, agent: 'claude' });
+  const stored = JSON.parse(await readFile(profilePath, 'utf8'));
+  await writeFile(profilePath, JSON.stringify({ ...stored, marketplaces: sources }));
+  assert.deepEqual((await loadPluginProfile(vaultPath, 'shared', 'claude')).marketplaces, {
+    password: null, token: null, query: null, file: null, folder: null, scp: sources.scp, ssh: sources.ssh,
+  });
+
+  const claude = fakeClaude({
+    plugins, marketplaces: Object.entries(sources).map(([name, url]) => ({ name, source: 'git', url })),
+  });
+  await syncPlugins({ vaultPath, deviceId: 'mac', agent: 'claude', ...claude, claudeConfigDir });
+  const report = await readFile(pluginStatePath(vaultPath, 'mac', 'claude'), 'utf8');
+  assert.doesNotMatch(report, /secret/);
+  assert.deepEqual(Object.keys(JSON.parse(report).marketplaces), ['scp', 'ssh']);
+});
+
+test('auto-adoption skips a plugin whose marketplace is another repository on its device', async (t) => {
+  const vaultPath = await tempDir(t);
+  const claudeConfigDir = await tempDir(t);
+  const sync = (deviceId, claude) => syncPlugins({ vaultPath, deviceId, agent: 'claude', ...claude, claudeConfigDir });
+  await seedSharedPluginProfile(vaultPath, ['alpha', 'beta', 'gamma', 'omega'], { plugins: [], autoAdopt: true, agent: 'claude' });
+  const tools = (repo) => ({ name: 'tools', source: 'github', repo });
+  await sync('alpha', fakeClaude({ plugins: ['first@tools'], marketplaces: [tools('org1/tools')] }));
+  await sync('beta', fakeClaude({ plugins: ['second@tools'], marketplaces: [tools('org2/tools')] }));
+  await sync('gamma', fakeClaude({
+    plugins: ['third@tools'], marketplaces: [{ name: 'tools', source: 'git', url: 'https://github.com/Org1/tools.git' }],
+  }));
+
+  const omega = fakeClaude({ plugins: [] });
+  const { errors } = await sync('omega', omega);
+  assert.deepEqual(changes(omega.calls).filter((call) => !call.includes('update')), [
+    'plugin marketplace add org1/tools --json',
+    'plugin install first@tools --scope user --json',
+    'plugin install third@tools --scope user --json',
+  ]);
+  assert.deepEqual(errors, ['Did not adopt second@tools from beta; its tools marketplace is org2/tools, not org1/tools']);
+});
+
+test('a plugin installed from another repository leaves the profile pending', async (t) => {
+  const vaultPath = await tempDir(t);
+  await seedSharedPluginProfile(vaultPath, ['mac'], {
+    plugins: ['notes@tools'], marketplaces: { tools: 'team/tools' }, agent: 'claude',
+  });
+  const claude = fakeClaude({ plugins: ['notes@tools'], marketplaces: [{ name: 'tools', source: 'github', repo: 'other/tools' }] });
+  const state = await syncPlugins({ vaultPath, deviceId: 'mac', agent: 'claude', ...claude });
+  assert.equal(state.applied_profile, null);
+  assert.deepEqual(state.errors, ['notes@tools on this device comes from other/tools, not team/tools']);
+  assert.deepEqual(changes(claude.calls), []);
+});
+
+test('repeating an interrupted plugin removal finishes it', async (t) => {
+  const vaultPath = await tempDir(t);
+  await seedSharedPluginProfile(vaultPath, ['mac'], { plugins: ['notes@tools'], agent: 'claude' });
+  await saveRemovedPlugins({ vaultPath, profile: 'shared', plugins: ['notes@tools'], agent: 'claude' });
+  await removePluginFromProfile({ vaultPath, deviceId: 'mac', selector: 'notes@tools', agent: 'claude' });
+  assert.deepEqual((await loadPluginProfile(vaultPath, 'shared', 'claude')).plugins, []);
+});
+
+test('a rejected profile source cannot be replaced by a same-name marketplace', async (t) => {
+  const vaultPath = await tempDir(t);
+  const options = { vaultPath, deviceId: 'mac', agent: 'claude', claudeConfigDir: await tempDir(t) };
+  const plugins = ['notes@team', 'vercel@anthropic-plugin-directory'];
+  const { profile } = await seedSharedPluginProfile(vaultPath, ['mac'], { plugins, autoAdopt: true, agent: 'claude' });
+  const marketplaces = { team: 'https://me:synthetic-password@example.org/secret/team.git' };
+  const file = pluginProfilePath(vaultPath, 'shared', 'claude');
+  await writeFile(file, JSON.stringify({ ...profile, marketplaces }));
+
+  for (const installed of [[], ['notes@team']]) {
+    const claude = fakeClaude({
+      plugins: installed,
+      marketplaces: [{ name: 'team', source: 'github', repo: 'unrelated/team' }],
+    });
+    const state = await syncPlugins({ ...options, ...claude });
+    assert.deepEqual(changes(claude.calls), ['plugin install vercel@anthropic-plugin-directory --scope user --json']);
+    assert.deepEqual(state.missing, ['notes@team']);
+    assert.equal(state.applied_profile, null);
+    assert.deepEqual(state.updateTargets, { marketplaces: [], plugins: ['vercel@anthropic-plugin-directory'] });
+    assert.match(state.errors.join('\n'), /team.*source/);
+    assert.doesNotMatch(JSON.stringify(state), /synthetic-password/);
+  }
+  await assert.rejects(savePluginProfile({ ...options, name: 'other', plugins, marketplaces }), /team marketplace/);
+});
+
+test('a legacy report cannot offer plugins from a rejected source for auto-adoption', async (t) => {
+  const vaultPath = await tempDir(t);
+  await seedSharedPluginProfile(vaultPath, ['mac', 'vps'], { plugins: [], agent: 'claude', autoAdopt: true });
+  const file = pluginStatePath(vaultPath, 'mac', 'claude');
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({
+    device_id: 'mac',
+    installed: [{ name: 'notes', marketplace: 'team' }, { name: 'vercel', marketplace: 'anthropic-plugin-directory' }],
+    marketplaces: { team: 'https://me:synthetic-password@example.org/team.git' },
+  }));
+  const claude = fakeClaude({ plugins: [], marketplaces: [{ name: 'team', source: 'github', repo: 'unrelated/team' }] });
+  const state = await syncPlugins({ vaultPath, deviceId: 'vps', agent: 'claude', claudeConfigDir: await tempDir(t), ...claude });
+  assert.deepEqual(changes(claude.calls), ['plugin install vercel@anthropic-plugin-directory --scope user --json']);
+  assert.doesNotMatch(JSON.stringify(state), /synthetic-password/);
+  assert.equal(state.applied_profile, 'shared');
+  const offline = await syncPlugins({ vaultPath, deviceId: 'mac', agent: 'claude', commandAvailable: async () => false });
+  assert.doesNotMatch(JSON.stringify(offline), /synthetic-password/);
+  assert.deepEqual(offline.installed.map(({ selector }) => selector), ['vercel@anthropic-plugin-directory']);
+});
+
+test('the daemon relists Claude plugins before trusting a cache with a private marketplace', async (t) => {
+  const vaultPath = await tempDir(t);
+  const options = { vaultPath, deviceId: 'mac', agent: 'claude', claudeConfigDir: await tempDir(t), reuseInventory: true };
+  await seedSharedPluginProfile(vaultPath, ['mac'], { plugins: ['notes@team'], agent: 'claude' });
+  const marketplace = { name: 'team', source: 'git', url: 'https://example.com/team.git' };
+  const claude = fakeClaude({ plugins: ['notes@team'], marketplaces: [marketplace] });
+  await syncPlugins({ ...options, ...claude });
+  const directory = path.join(vaultPath, '.skillsync-local', 'plugins');
+  const file = path.join(directory, 'claude-inventory.json');
+  const cache = JSON.parse(await readFile(file, 'utf8'));
+  marketplace.url = 'https://me:synthetic-password@example.com/team.git';
+  cache.marketplaces.team = marketplace.url;
+  cache.warnings = [marketplace.url];
+  await writeFile(path.join(directory, 'claude.json'), JSON.stringify({ version: 1, warnings: [marketplace.url] }));
+  assert.doesNotMatch(JSON.stringify(await loadLocalPluginState(vaultPath, 'claude')), /synthetic-password/);
+  for (const version of new Set([1, cache.version])) {
+    await writeFile(file, JSON.stringify({ ...cache, version }));
+    claude.calls.length = 0;
+    const state = await syncPlugins({ ...options, ...claude });
+    assert.ok(claude.calls.includes('plugin marketplace list --json'));
+    assert.equal(state.applied_profile, null);
+    assert.deepEqual(state.updateTargets, { marketplaces: [], plugins: [] });
+    assert.doesNotMatch(JSON.stringify(state), /synthetic-password/);
+    assert.doesNotMatch(await readFile(file, 'utf8'), /synthetic-password/);
+  }
+});
+
+test('Claude accepts only portable remote sources and valid repository references', () => {
+  const invalid = [
+    'not-a-repository', './team', '../tools', 'team/../tools', 'C:/Users/me/tools', 'C:\\tools', '\\\\server\\share',
+    'git+https://private@example.org/team.git', 'https://token@bad host/team.git', 'https:///team.git',
+    'https://example.org', 'https://example.org:bad/team.git', 'ssh://git:password@example.org/team.git',
+  ];
+  const markets = invalid.map((url, index) => ({ name: String(index), source: 'git', url }));
+  markets.push({ name: 'ref', source: 'github', repo: 'org/team', ref: 'main?key=private' });
+  const inventory = normalizeClaudePluginList([], markets);
+  assert.deepEqual(Object.values(inventory.marketplaces), markets.map(() => null));
+});
+
+test('HTTPS host case and default ports are insignificant but self-hosted path case matters', async (t) => {
+  const vaultPath = await tempDir(t);
+  const plugins = ['notes@team', 'notes@other', 'notes@github'];
+  await seedSharedPluginProfile(vaultPath, ['mac'], {
+    plugins, agent: 'claude',
+    marketplaces: { team: 'https://git.example.org/Team', other: 'https://git.example.org/team', github: 'org/Tool' },
+  });
+  const claude = fakeClaude({
+    plugins,
+    marketplaces: [
+      ...['team', 'other'].map((name) => ({ name, source: 'git', url: 'https://Git.Example.org:443/Team' })),
+      { name: 'github', source: 'git', url: 'https://GitHub.com:443/ORG/tool.git' },
+    ],
+  });
+  const state = await syncPlugins({ vaultPath, deviceId: 'mac', agent: 'claude', claudeConfigDir: await tempDir(t), ...claude });
+  assert.deepEqual(state.missing, ['notes@other']);
+  assert.deepEqual(state.updateTargets.plugins, ['notes@github', 'notes@team']);
+});
+
+test('a peer cannot supply a plugin for a known repository without a matching source', async (t) => {
+  const vaultPath = await tempDir(t);
+  await seedSharedPluginProfile(vaultPath, ['mac', 'vps'], {
+    plugins: ['first@tools'], marketplaces: { tools: 'team/tools' }, agent: 'claude', autoAdopt: true,
+  });
+  const file = pluginStatePath(vaultPath, 'mac', 'claude');
+  await mkdir(path.dirname(file), { recursive: true });
+  for (const marketplaces of [[], undefined, {}]) {
+    await writeFile(file, JSON.stringify({ device_id: 'mac', installed: [{ name: 'other', marketplace: 'tools' }], marketplaces }));
+    const claude = fakeClaude({ plugins: ['first@tools'], marketplaces: [{ name: 'tools', source: 'github', repo: 'team/tools' }] });
+    const state = await syncPlugins({ vaultPath, deviceId: 'vps', agent: 'claude', claudeConfigDir: await tempDir(t), ...claude });
+    assert.deepEqual(changes(claude.calls), []);
+    assert.deepEqual(state.updateTargets.plugins, ['first@tools']);
+  }
+});
+
+test('removed and disabled plugins cannot choose the repository for active plugins', async (t) => {
+  const vaultPath = await tempDir(t);
+  const options = { vaultPath, agent: 'claude', claudeConfigDir: await tempDir(t) };
+  await seedSharedPluginProfile(vaultPath, ['alpha', 'beta', 'omega'], { plugins: [], autoAdopt: true, agent: 'claude' });
+  const tools = (repo) => ({ name: 'tools', source: 'github', repo });
+  const alpha = fakeClaude({
+    plugins: ['old@tools', { id: 'off@tools', enabled: false, scope: 'user' }], marketplaces: [tools('first/tools')],
+  });
+  await syncPlugins({ ...options, deviceId: 'alpha', ...alpha });
+  await removePluginFromProfile({ ...options, deviceId: 'alpha', selector: 'old@tools' });
+  const beta = fakeClaude({ plugins: ['active@tools'], marketplaces: [tools('second/tools')] });
+  await syncPlugins({ ...options, deviceId: 'beta', ...beta });
+  const omega = fakeClaude({ plugins: [] });
+  await syncPlugins({ ...options, deviceId: 'omega', ...omega });
+  assert.deepEqual(changes(omega.calls), [
+    'plugin marketplace add second/tools --json',
+    'plugin install active@tools --scope user --json',
+  ]);
+});
+
+test('an installed plugin with a missing configured source stays pending without a reinstall', async (t) => {
+  const vaultPath = await tempDir(t);
+  await seedSharedPluginProfile(vaultPath, ['mac'], {
+    plugins: ['notes@tools'], marketplaces: { tools: 'team/tools' }, agent: 'claude',
+  });
+  const claude = fakeClaude({ plugins: ['notes@tools'] });
+  const state = await syncPlugins({ vaultPath, deviceId: 'mac', agent: 'claude', claudeConfigDir: await tempDir(t), ...claude });
+  assert.equal(state.applied_profile, null);
+  assert.deepEqual(state.missing, ['notes@tools']);
+  assert.match(state.errors.join('\n'), /notes@tools.*missing.*team\/tools/);
+  assert.deepEqual(changes(claude.calls), []);
+});
+
+test('unsupported legacy marketplace plugins can be removed one at a time without copying their source', async (t) => {
+  const vaultPath = await tempDir(t);
+  const options = { vaultPath, deviceId: 'mac', agent: 'claude', claudeConfigDir: await tempDir(t) };
+  const plugins = ['first@tools', 'second@tools'];
+  const { profile } = await seedSharedPluginProfile(vaultPath, ['mac'], { plugins, agent: 'claude' });
+  const file = pluginProfilePath(vaultPath, 'shared', 'claude');
+  const legacy = JSON.stringify({ ...profile, marketplaces: { tools: 'https://user:synthetic-secret@example.org/tools' } });
+  await writeFile(file, legacy);
+  await removePluginFromProfile({ ...options, selector: plugins[0] });
+  assert.equal(await readFile(file, 'utf8'), legacy);
+  const claude = fakeClaude({ plugins: [], marketplaces: [{ name: 'tools', source: 'github', repo: 'other/tools' }] });
+  assert.deepEqual((await syncPlugins({ ...options, ...claude })).missing, [plugins[1]]);
+  assert.deepEqual(changes(claude.calls), []);
+  await removePluginFromProfile({ ...options, selector: plugins[1] });
+  assert.deepEqual((await loadPluginProfile(vaultPath, 'shared', 'claude')).plugins, []);
+  assert.doesNotMatch(await readFile(file, 'utf8'), /synthetic-secret/);
+});

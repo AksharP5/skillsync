@@ -869,3 +869,29 @@ test('invalid private local path state fails closed', async () => {
     /Unsupported local device path state version/,
   );
 });
+
+test('push checks reject new Claude marketplace credentials even after a later commit removes them', async (t) => {
+  const root = await tempDir(t);
+  const upstream = path.join(root, 'upstream');
+  const local = path.join(root, 'local');
+  await initializeVaultRepo(upstream);
+  const directory = 'plugins/claude/profiles';
+  await mkdir(path.join(upstream, directory), { recursive: true });
+  const legacy = JSON.stringify({ plugins: ['notes@team'], marketplaces: { team: 'https://me:synthetic-password@example.org/team' } });
+  await commitFile(upstream, directory + '/legacy.json', legacy, 'legacy profile');
+  await git(['clone', upstream, local]);
+  await ensureVault(local);
+  await commitFile(local, 'notes.txt', 'ordinary change', 'unrelated edit');
+  await checkVaultForPush(local);
+
+  const file = directory + '/new.json';
+  await commitFile(local, file, legacy, 'add unsafe profile');
+  const blocked = () => assert.rejects(checkVaultForPush(local), (error) => {
+    assert.match(error.message, /marketplace.*plugins\/claude\/profiles\/new.json/);
+    assert.doesNotMatch(error.message, /synthetic-password/);
+    return true;
+  });
+  await blocked();
+  await commitFile(local, file, '{}', 'clear unsafe source');
+  await blocked();
+});
