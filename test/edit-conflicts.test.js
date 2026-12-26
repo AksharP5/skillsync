@@ -1,13 +1,13 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, readlink, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { tempDir } from '../test-support/temp-dir.js';
-import { git } from '../src/core/git.js';
+import { git, run } from '../src/core/git.js';
 import { deleteSkillFromVault } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -170,6 +170,51 @@ test('a pull saves an ignored file before another device\'s version replaces it'
   assert.equal(await readFile(skillFile(vaultPath, 'alpha', 'notes.md'), 'utf8'), 'from the other device\n');
 });
 
+test('a pull replaces a local link with a folder without touching the files it points to', async (t) => {
+  const { vaultPath, other, options } = await twoDevices(t);
+  const outside = path.join(path.dirname(vaultPath), 'notes');
+  await mkdir(outside);
+  await writeFile(path.join(outside, 'draft.md'), 'private draft\n');
+  await symlink(outside, skillFile(vaultPath, 'alpha', 'docs'));
+  await mkdir(skillFile(other, 'alpha', 'docs'));
+  await writeFile(skillFile(other, 'alpha', 'docs/draft.md'), 'published\n');
+  await syncVault({ vaultPath: other });
+
+  const { conflicts: [saved] } = await syncVault(options);
+  assert.equal(await readFile(path.join(outside, 'draft.md'), 'utf8'), 'private draft\n');
+  assert.equal(await readlink(path.join(saved.savedPath, 'docs')), outside);
+  assert.equal(await readFile(skillFile(vaultPath, 'alpha', 'docs/draft.md'), 'utf8'), 'published\n');
+});
+
+test('a pull keeps ignored files when a file replaces a directory or vice versa', async (t) => {
+  const { vaultPath, other, options } = await twoDevices(t);
+  await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), 'docs\nnotes\n');
+  await mkdir(skillFile(vaultPath, 'alpha', 'docs'));
+  await writeFile(skillFile(vaultPath, 'alpha', 'docs/local'), 'draft\n');
+  await writeFile(skillFile(vaultPath, 'alpha', 'notes'), 'local notes\n');
+  await mkdir(skillFile(other, 'alpha', 'notes'));
+  await writeFile(skillFile(other, 'alpha', 'notes/remote'), 'remote notes\n');
+  await writeFile(skillFile(other, 'alpha', 'docs'), 'published\n');
+  await syncVault({ vaultPath: other });
+
+  const { conflicts: [saved] } = await syncVault(options);
+  assert.equal(await readFile(path.join(saved.savedPath, 'docs/local'), 'utf8'), 'draft\n');
+  assert.equal(await readFile(path.join(saved.savedPath, 'notes'), 'utf8'), 'local notes\n');
+  assert.equal(await readFile(skillFile(vaultPath, 'alpha', 'docs'), 'utf8'), 'published\n');
+});
+
+test('a local file recreated after a committed deletion is not an incoming addition', async (t) => {
+  const { vaultPath, other, options } = await twoDevices(t);
+  await rm(skillFile(vaultPath, 'alpha', 'tool.md'));
+  await commitAll(vaultPath, 'remove old tool');
+  await writeFile(skillFile(vaultPath, 'alpha', 'tool.md'), 'my new tool\n');
+  await writeFile(skillFile(other, 'beta'), '# remote beta\n');
+  await syncVault({ vaultPath: other });
+  const result = await syncVault(options);
+  assert.deepEqual(result.conflicts, []);
+  assert.equal(await readFile(skillFile(vaultPath, 'alpha', 'tool.md'), 'utf8'), 'my new tool\n');
+});
+
 test('two devices adding the same files at once is not a conflict', async (t) => {
   const { vaultPath, other, options } = await twoDevices(t);
   for (const vault of [other, vaultPath]) {
@@ -203,3 +248,70 @@ for (const committed of [false, true]) {
     assert.match(await readFile(path.join(conflicts[0].savedPath, 'SKILL.md'), 'utf8'), /edited here/);
   });
 }
+
+test('a conflict keeps distinct staged and working edits, including local siblings', async (t) => {
+  const { vaultPath, other, options } = await twoDevices(t);
+  const file = skillFile(vaultPath, 'alpha');
+  await writeFile(file, '# staged\n');
+  await git(['add', '--', file], vaultPath);
+  await writeFile(file, '# latest\n');
+  await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), 'draft.md\n');
+  await writeFile(skillFile(vaultPath, 'alpha', 'draft.md'), 'draft\n');
+  for (const vault of [vaultPath, other]) await writeFile(skillFile(vault, 'alpha', 'notes.md'), 'same\n');
+  await writeFile(skillFile(other, 'alpha'), '# theirs\n');
+  await syncVault({ vaultPath: other });
+  const { conflicts: [saved] } = await syncVault(options);
+  assert.equal((await git(['show', 'stash@{0}^2:skills/alpha/SKILL.md'], vaultPath)).stdout, '# staged\n');
+  assert.equal(await readFile(path.join(saved.savedPath, 'SKILL.md'), 'utf8'), '# latest\n');
+  assert.equal(await readFile(path.join(saved.savedPath, 'draft.md'), 'utf8'), 'draft\n');
+  assert.equal(await readFile(path.join(saved.savedPath, 'notes.md'), 'utf8'), 'same\n');
+  assert.equal(await readFile(file, 'utf8'), '# theirs\n');
+});
+
+test('a concurrent addition with a different executable bit keeps the local script', async (t) => {
+  const { vaultPath, other, options } = await twoDevices(t);
+  await writeFile(skillFile(vaultPath, 'alpha', 'run.sh'), 'exit 0\n', { mode: 0o755 });
+  await writeFile(skillFile(other, 'alpha', 'run.sh'), 'exit 0\n', { mode: 0o644 });
+  await syncVault({ vaultPath: other });
+  const { conflicts: [saved] } = await syncVault(options);
+  assert.ok((await stat(path.join(saved.savedPath, 'run.sh'))).mode & 0o100);
+  assert.equal((await stat(skillFile(vaultPath, 'alpha', 'run.sh'))).mode & 0o100, 0);
+});
+
+test('an edit during replay is never overwritten by the final checkout', async (t) => {
+  const { vaultPath, other, options } = await twoDevices(t);
+  const file = skillFile(vaultPath, 'alpha');
+  await writeFile(file, '# local\n');
+  await commitAll(vaultPath, 'mine');
+  await writeFile(skillFile(other, 'alpha'), '# theirs\n');
+  await syncVault({ vaultPath: other });
+  await writeFile(path.join(vaultPath, '.git/hooks/post-rewrite'),
+    `#!/bin/sh\necho 'edited while pulling' > '${file.replaceAll("'", "'\\''")}'\n`, { mode: 0o755 });
+  await assert.rejects(syncVault(options), /not uptodate|overwritten|changed during sync/);
+  assert.equal(await readFile(file, 'utf8'), 'edited while pulling\n');
+});
+
+test('a killed replay cannot publish a mixture of the two skills on retry', async (t) => {
+  const { vaultPath, other, remote, options } = await twoDevices(t);
+  await writeFile(skillFile(other, 'alpha'), '# theirs\n');
+  await syncVault({ vaultPath: other });
+  await writeFile(skillFile(vaultPath, 'alpha'), '# local\n');
+  await commitAll(vaultPath, 'first local change');
+  await writeFile(skillFile(vaultPath, 'alpha', 'tool.md'), 'second change\n');
+  await commitAll(vaultPath, 'second local change');
+
+  const hook = path.join(vaultPath, '.git/hooks/post-rewrite');
+  const script = `
+    import { writeFile } from 'node:fs/promises';
+    import { syncVault } from '${new URL('../src/core/sync.js', import.meta.url)}';
+    await writeFile(${JSON.stringify(hook)}, '#!/bin/sh\\nkill -KILL ' + process.pid + '\\n', { mode: 0o755 });
+    await syncVault(${JSON.stringify(options)});
+  `;
+  await assert.rejects(run(process.execPath, ['--input-type=module', '-e', script]), /failed \(null\)/);
+  await rm(hook);
+  assert.equal(await readFile(skillFile(vaultPath, 'alpha'), 'utf8'), '# local\n');
+  const { conflicts: [saved] } = await syncVault(options);
+  assert.equal(await readFile(path.join(saved.savedPath, 'tool.md'), 'utf8'), 'second change\n');
+  assert.equal((await git(['show', 'main:skills/alpha/SKILL.md'], remote)).stdout, '# theirs\n');
+  assert.equal((await git(['show', 'main:skills/alpha/tool.md'], remote)).stdout, 'tool\n');
+});
