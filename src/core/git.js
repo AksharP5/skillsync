@@ -841,24 +841,25 @@ export async function hasLocalCommitsToPush(repoPath) {
   }
 }
 
-export async function statusPorcelain(repoPath) {
-  if (!await isGitRepo(repoPath)) return '';
-  const { stdout } = await git(['status', '--porcelain'], repoPath);
-  return stdout.trim();
+async function hasChanges(repoPath) {
+  // Match what git add -A will stage even when the user hides untracked files in status.
+  const { stdout } = await git(['status', '--porcelain', '--untracked-files=normal'], repoPath);
+  return Boolean(stdout);
 }
 
-export async function commitAllIfChanged(repoPath, message) {
+export async function commitAllIfChanged(repoPath, message, { beforeStage } = {}) {
   if (!await isGitRepo(repoPath)) return false;
   return withMatrixPublication(repoPath, async () => {
     const staged = await withVaultReferences(repoPath, async () => {
       // Unmerged files always appear in the status, so a clean one leaves only paused operations to rule out.
-      if (!await statusPorcelain(repoPath)) {
+      if (!await hasChanges(repoPath)) {
         await assertNoGitOperation(repoPath);
         return false;
       }
+      if (beforeStage) await beforeStage();
       await assertNoGitConflicts(repoPath);
       await git(['add', '-A'], repoPath);
-      return Boolean(await statusPorcelain(repoPath));
+      return hasChanges(repoPath);
     });
     if (!staged) return false;
     await git(['commit', '-m', message], repoPath);
