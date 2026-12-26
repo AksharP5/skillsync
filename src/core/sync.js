@@ -1,6 +1,8 @@
+import { isUtf8 } from 'node:buffer';
 import { lstatSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 import {
   applyLinks,
@@ -53,7 +55,7 @@ function parseRemnantRecovery(value) {
     throw new Error('Invalid remote deletion recovery state');
   }
   for (const entries of [value.candidates, value.pending]) {
-    const names = new Set();
+    const byName = new Map();
     for (const entry of entries) {
       if (!object(entry) || ['dev', 'ino', 'observed_birthtime'].some((key) => (
         typeof entry[key] !== 'string' || !/^[0-9]+$/.test(entry[key])
@@ -62,8 +64,12 @@ function parseRemnantRecovery(value) {
         throw new Error('Invalid remote deletion recovery identity');
       }
       assertSafePathSegment(entry.name, 'Recovery skill name');
-      if (names.has(entry.name)) throw new Error('Duplicate remote deletion recovery skill');
-      names.add(entry.name);
+      const previous = byName.get(entry.name);
+      // Older checkpoints can list the same candidate twice after lossy filename decoding.
+      if (previous && (entries === value.pending || !isDeepStrictEqual(previous, entry))) {
+        throw new Error('Duplicate remote deletion recovery skill');
+      }
+      byName.set(entry.name, entry);
     }
   }
   return value;
@@ -99,17 +105,18 @@ async function remnantCandidates(vaultPath) {
   const root = path.join(vaultPath, 'skills');
   if (!(await pathInfo(root))?.isDirectory()) return [];
   const candidates = [];
-  for (const entry of await readdir(root, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
+  for (const entry of await readdir(root, { withFileTypes: true, encoding: 'buffer' })) {
+    if (!entry.isDirectory() || !isUtf8(entry.name)) continue;
+    const name = entry.name.toString();
     try {
-      assertSafePathSegment(entry.name, 'Skill name');
+      assertSafePathSegment(name, 'Skill name');
     } catch {
       // Vault validation handles invalid names. They are ineligible for deferred recovery.
       continue;
     }
-    const info = lstatSync(path.join(root, entry.name), { bigint: true, throwIfNoEntry: false });
+    const info = lstatSync(path.join(root, name), { bigint: true, throwIfNoEntry: false });
     if (!info?.isDirectory()) continue;
-    candidates.push(directoryIdentity(entry.name, info));
+    candidates.push(directoryIdentity(name, info));
   }
   return candidates;
 }
@@ -129,6 +136,18 @@ async function remnantInfo(vaultPath, name) {
   return await hasSkillFiles(vaultPath, '@{u}', name) ? null : info;
 }
 
+// Git paths are bytes. Decoding an invalid name could select a different local folder containing U+FFFD.
+function* utf8GitPaths(bytes) {
+  let start = 0;
+  while (start < bytes.length) {
+    const end = bytes.indexOf(0, start);
+    if (end === -1) throw new Error('Incomplete Git path in remote deletion diff');
+    const file = bytes.subarray(start, end);
+    if (isUtf8(file)) yield file.toString();
+    start = end + 1;
+  }
+}
+
 async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = false } = {}) {
   const pending = new Map();
   for (const entry of recovery.pending) {
@@ -144,13 +163,14 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
   if (upstream.trim() === recovery.previous_head) return [...pending.values()];
   // Local commits are not evidence of remote deletion. Compare upstream to the shared base.
   const { stdout: base } = await git(['merge-base', recovery.previous_head, upstream.trim()], vaultPath);
-  const { stdout: deleted } = await git([
+  const deleted = [];
+  await git([
     'diff', '--no-renames', '--diff-filter=D', '--name-only', '-z',
     base.trim(), upstream.trim(), '--', 'skills/',
-  ], vaultPath);
+  ], vaultPath, { onStdout: (chunk) => deleted.push(chunk) });
   if (!(await pathInfo(path.join(vaultPath, 'skills')))?.isDirectory()) return [...pending.values()];
   const candidates = new Map(recovery.candidates.map((entry) => [entry.name, entry]));
-  for (const file of deleted.split('\0').filter(Boolean)) {
+  for (const file of utf8GitPaths(Buffer.concat(deleted))) {
     const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file);
     if (!match) continue;
     const name = match[1];
@@ -158,8 +178,7 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
     if (!candidate) continue;
     const info = await remnantInfo(vaultPath, name);
     if (!info) continue;
-    // Verify the exact path before moving a folder. Decoding Git's diff can lose non-UTF-8 bytes,
-    // and a rebased local deletion may since have been pushed upstream by the user.
+    // A rebased local deletion may since have been pushed upstream by the user.
     const { stdout: original } = await git([
       '--literal-pathspecs', 'ls-tree', '--name-only', '-z', recovery.previous_head, '--', file,
     ], vaultPath);
