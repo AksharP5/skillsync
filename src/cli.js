@@ -22,6 +22,7 @@ import {
   managedProjections,
   migrateLegacyLocalPathState,
   planLinks,
+  previewSkillSync,
   quoteListName,
   removeTarget,
   rollbackLinks,
@@ -90,7 +91,6 @@ import {
 } from './core/instructions.js';
 import {
   addSkillToVault,
-  buildRegistry,
   compareSkillToVault,
   deleteSkillFromVault,
   ensureSkillInRegistry,
@@ -2218,18 +2218,21 @@ async function syncCommand({ flags, config: menuConfig }) {
   if (dryRun) {
     const plan = await withVaultContentCache(config.repoPath, async () => {
       await checkVault(config.repoPath, { verifyRegistry: false });
-      const report = await inspectTargets({ vaultPath: config.repoPath, deviceId: config.deviceId });
-      printBrokenLinks(report.brokenLinks);
-      return planLinks({
+      return previewSkillSync({
         vaultPath: config.repoPath,
         deviceId: config.deviceId,
         discardLocalChanges,
-        skipBlockedPaths: true,
-        readOnly: true,
-        registry: await buildRegistry(config.repoPath),
       });
     });
+    printBrokenLinks(plan.brokenLinks);
     console.log('Dry run uses the current local vault and does not pull remote changes.');
+    for (const adopted of plan.autoImported) {
+      const shared = adopted.sharedTargets.length ? ` (and share with ${adopted.sharedTargets.join(', ')})` : '';
+      console.log(`Would auto-adopt ${adopted.name} from ${adopted.target}${shared}: ${adopted.path}`);
+    }
+    for (const conflict of plan.autoImportConflicts) {
+      console.log(`Would skip auto-adoption conflict for ${conflict.name} at ${conflict.path}.${conflict.reason ? `\n${conflict.reason}` : ''}`);
+    }
     printBlockedPaths(plan.blockedPaths);
     if (!plan.operations.length) {
       console.log('No skill projection changes.');

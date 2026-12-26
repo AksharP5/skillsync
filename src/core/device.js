@@ -42,6 +42,7 @@ import {
 import {
   addSkillToVault,
   aliasesOfSkillEntry,
+  buildRegistry,
   compareSkillToVault,
   deleteSkillFromVault,
   ensureVault,
@@ -923,6 +924,28 @@ export async function installSkills(options) {
   return assignSkills(options, false);
 }
 
+async function applySkillAssignments(device, names, targets, { replace = false, adoptionConflicts } = {}) {
+  const requestedTargets = targets?.length ? targets : Object.keys(device.targets);
+  const requested = validateRequestedTargets(device, requestedTargets);
+  const global = new Set(device.global_installed);
+  let changed = false;
+  for (const name of names) {
+    const previousTargets = assignedTargets(device, name);
+    const selectedTargets = replace
+      ? requested.selectedTargets
+      : [...new Set([...previousTargets, ...requested.selectedTargets])].sort();
+    // Expand only the first adoption on this device. Later edits and uninstalls are explicit choices.
+    if (adoptionConflicts && device.sharing && !previousTargets.length && !global.has(name)) {
+      selectedTargets.push(...await sharedDestinations(device, name, selectedTargets, adoptionConflicts));
+      selectedTargets.sort();
+    }
+    const nextGlobal = requested.wantsGlobalInstall || (!replace && global.has(name));
+    if (updateSkillAssignment(device, global, name, selectedTargets, nextGlobal)) changed = true;
+  }
+  device.global_installed = [...global].sort();
+  if (changed) bumpDesiredGeneration(device);
+}
+
 async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNames, targets, adoptionConflicts }, replace) {
   const names = [...new Set(skillNames)];
   for (const name of names) assertSafePathSegment(name, 'Skill name');
@@ -935,25 +958,7 @@ async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillName
     }
     const device = adoptionConflicts ? await loadLocalDevice(vaultPath, deviceId) : await loadDevice(vaultPath, deviceId);
     if (!names.length) return device;
-    const requestedTargets = targets?.length ? targets : Object.keys(device.targets);
-    const requested = validateRequestedTargets(device, requestedTargets);
-    const global = new Set(device.global_installed);
-    let changed = false;
-    for (const name of names) {
-      const previousTargets = assignedTargets(device, name);
-      const selectedTargets = replace
-        ? requested.selectedTargets
-        : [...new Set([...previousTargets, ...requested.selectedTargets])].sort();
-      // Expand only the first adoption on this device. Later edits and uninstalls are explicit choices.
-      if (adoptionConflicts && device.sharing && !previousTargets.length && !global.has(name)) {
-        selectedTargets.push(...await sharedDestinations(device, name, selectedTargets, adoptionConflicts));
-        selectedTargets.sort();
-      }
-      const nextGlobal = requested.wantsGlobalInstall || (!replace && global.has(name));
-      if (updateSkillAssignment(device, global, name, selectedTargets, nextGlobal)) changed = true;
-    }
-    device.global_installed = [...global].sort();
-    if (changed) bumpDesiredGeneration(device);
+    await applySkillAssignments(device, names, targets, { replace, adoptionConflicts });
     await persistDesiredDevice(vaultPath, device);
     return device;
   });
@@ -1173,6 +1178,7 @@ export async function planLinks({
   requiredSkills = [],
   device: providedDevice,
   registry: providedRegistry,
+  plannedSourceHashes,
 }) {
   const device = providedDevice || await loadLocalDevice(vaultPath, deviceId, { ensure: !readOnly });
   const registry = providedRegistry || await loadRegistry(vaultPath);
@@ -1200,7 +1206,7 @@ export async function planLinks({
   const operations = [];
   const required = new Set(requiredSkills);
   const blockFor = (skillName) => blockedPathHandler(skipBlockedPaths && !required.has(skillName), blockedPaths);
-  const sourceHashes = new Map();
+  const sourceHashes = new Map(plannedSourceHashes);
   for (const group of targetGroups.values()) {
     const entries = group.targetInfo
       ? await readdir(group.targetPath, { withFileTypes: true })
@@ -1441,6 +1447,24 @@ function pathInside(childPath, parentPath) {
 
 export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDeviceId() }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
+  return runAutoImport({ vaultPath, deviceId, device });
+}
+
+export async function previewSkillSync({ vaultPath, deviceId, discardLocalChanges }) {
+  const registry = await buildRegistry(vaultPath);
+  const device = await loadLocalDevice(vaultPath, deviceId, { ensure: false });
+  const preview = { registry, sourceHashes: new Map(), brokenLinks: [] };
+  const { adopted, conflicts, replaceUnmanagedPaths } = await runAutoImport({ vaultPath, deviceId, device, preview });
+  const plan = await planLinks({
+    vaultPath, deviceId, device, registry, discardLocalChanges, replaceUnmanagedPaths,
+    plannedSourceHashes: preview.sourceHashes,
+    readOnly: true,
+    skipBlockedPaths: true,
+  });
+  return { ...plan, autoImported: adopted, autoImportConflicts: conflicts, brokenLinks: preview.brokenLinks };
+}
+
+async function runAutoImport({ vaultPath, deviceId, device, preview }) {
   const adopted = [];
   const conflicts = [];
   const replaceUnmanagedPaths = [];
@@ -1450,12 +1474,17 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
   const roots = new Map();
   for (const [name, target] of Object.entries(device.targets)) roots.set(name, await validateTargetRoot(target));
   for (const [targetName, targetConfig] of Object.entries(device.targets)) {
-    if (!targetConfig.auto_import) continue;
     const previous = device.detected?.[targetName];
-    if (!Array.isArray(previous)) continue;
-    const previousKeys = new Set(previous.map(detectedSkillKey));
+    const eligible = targetConfig.auto_import && Array.isArray(previous);
+    if (!eligible && !preview) continue;
     const { scanPath: scanRoot, targetPath: installRoot, scanInfo } = roots.get(targetName);
-    const skills = scanInfo ? await findLocalSkills(scanRoot, vaultPath) : [];
+    const links = preview ? [] : undefined;
+    const skills = scanInfo ? await findLocalSkills(scanRoot, vaultPath, links) : [];
+    if (preview) {
+      for (const link of links) preview.brokenLinks.push({ target: targetName, ...link });
+    }
+    if (!eligible) continue;
+    const previousKeys = new Set(previous.map(detectedSkillKey));
     seen.set(targetName, new Set(skills.map(detectedSkillKey)));
     const canonicalScanRoot = await realpath(scanRoot).catch(() => scanRoot);
     const canonicalInstallRoot = await realpath(installRoot).catch(() => installRoot);
@@ -1479,6 +1508,7 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
         vaultPath,
         sourcePath,
         name: skill.name,
+        ensure: !preview,
       }).catch((error) => {
         if (error.code !== 'SKILLSYNC_CHECK_FAILED' && error.code !== 'SKILLSYNC_DECOMPOSED_NAME') throw error;
         return { status: 'rejected', name: skill.name, reason: error.message };
@@ -1487,7 +1517,12 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
         conflicts.push({ name: comparison.name, target: targetName, path: sourcePath, reason: comparison.reason });
         continue;
       }
-      if (comparison.status === 'different') {
+      // Earlier adoptions in this preview exist only in memory.
+      const planned = preview?.sourceHashes.get(comparison.name);
+      const status = planned
+        ? (comparison.sourceHash === planned ? 'identical' : 'different')
+        : comparison.status;
+      if (status === 'different') {
         conflicts.push({
           name: comparison.name,
           target: targetName,
@@ -1496,24 +1531,25 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
         continue;
       }
 
-      const result = await addSkillToVault({
-        vaultPath,
-        sourcePath,
-        name: skill.name,
-      });
-      await installSkill({
-        vaultPath,
-        deviceId,
-        skillName: result.name,
-        targets: [targetName],
-        adoptionConflicts: device.sharing ? conflicts : undefined,
-      });
+      const { name, sourceHash } = comparison;
+      const targets = [targetName];
+      const adoptionConflicts = device.sharing ? conflicts : undefined;
+      const adoption = { name, target: targetName, status: status === 'identical' ? 'consolidated' : 'added' };
+      if (preview) {
+        if (status === 'new') {
+          preview.sourceHashes.set(name, sourceHash);
+          preview.registry.skills[name] = { path: path.posix.join('skills', name), hash: sourceHash };
+        }
+        const before = new Set(assignedTargets(device, name));
+        await applySkillAssignments(device, [name], targets, { adoptionConflicts });
+        adoption.path = sourcePath;
+        adoption.sharedTargets = assignedTargets(device, name).filter((target) => target !== targetName && !before.has(target));
+      } else {
+        await addSkillToVault({ vaultPath, sourcePath, name });
+        await installSkill({ vaultPath, deviceId, skillName: name, targets, adoptionConflicts });
+      }
       replaceUnmanagedPaths.push(sourcePath);
-      adopted.push({
-        name: result.name,
-        target: targetName,
-        status: comparison.status === 'identical' ? 'consolidated' : 'added',
-      });
+      adopted.push(adoption);
     }
   }
 

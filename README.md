@@ -651,11 +651,13 @@ Finish or abort any merge, rebase, cherry-pick or revert in the vault before syn
 
 `skillsync doctor` reports Git locks on the vault index, `HEAD`, packed refs, the current branch and its upstream. Finish any active Git operation first. If Git crashed, confirm no process still owns the reported lock before removing it and retrying sync.
 
-Preview local skill projection changes without pulling or writing:
+Preview local skill adoptions, sharing, conflicts, and projection changes without pulling or writing:
 
 ```bash
 skillsync sync --dry-run
 ```
+
+Dry run uses the current local vault and leaves vault metadata, assignments, target files, and Git history unchanged.
 
 SkillSync checks every destination before applying the plan. It backs up changed skill projections in local Git metadata and restores them if the apply or a later local reconciliation step fails. Copy-mode projections track deployed contents and executable permissions.
 
