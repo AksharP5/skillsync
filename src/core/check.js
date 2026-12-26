@@ -97,7 +97,9 @@ function addedLineInspector() {
   };
 }
 
+/** `skillOf` names the skill folder that owns a file, so that each skill is remembered as one unit. */
 async function inspectTree(rootPath, {
+  skillOf,
   ignoreRootEntries = new Set(),
   rejectOwnershipMarkers = false,
   captureDirectories,
@@ -145,14 +147,36 @@ async function inspectTree(rootPath, {
   }
 
   walk(rootPath);
+  // Maps each skill folder to a [path in the folder, stats] pair for every file in it.
+  const skills = new Map();
+  const report = (relative, problems) => errors.push(...problems.map((problem) => `${problem}: ${relative}`));
   for (const { path: filePath, relative, info } of files) {
+    const folder = skillOf(relative);
+    if (folder !== null) {
+      if (!skills.has(folder)) skills.set(folder, []);
+      skills.get(folder).push([folder ? relative.slice(folder.length + 1) : relative, info]);
+      // An edit elsewhere in the skill should not read its large files again.
+      if (info.size <= STREAM_BYTES) continue;
+    }
     const parsesJson = path.extname(filePath) === '.json' && !untrustedJson(relative);
-    const problems = await readUnlessUnchanged(parsesJson ? 'json' : 'file', filePath, [['', info]], () => (
+    report(relative, await readUnlessUnchanged(parsesJson ? 'json' : 'file', filePath, [['', info]], () => (
       contentProblems(filePath, info.size, parsesJson)
-    ));
-    errors.push(...problems.map((problem) => `${problem}: ${relative}`));
+    )));
   }
-  return { errors, files, directories };
+  for (const [folder, members] of skills) {
+    const directory = path.join(rootPath, folder);
+    const found = await readUnlessUnchanged('skill', directory, members, async () => {
+      const problems = [];
+      for (const [name, { size }] of members) {
+        if (size > STREAM_BYTES) continue;
+        const inFile = await contentProblems(directory + path.sep + name, size, path.extname(name) === '.json');
+        if (inFile.length) problems.push([name, inFile]);
+      }
+      return problems;
+    });
+    for (const [name, problems] of found) report(folder ? `${folder}/${name}` : name, problems);
+  }
+  return { errors, files, skills, directories };
 }
 
 function validationError(label, errors) {
@@ -176,6 +200,7 @@ export async function checkSkillFolder(sourcePath) {
     errors.push(`Skill folder must contain a regular SKILL.md file: ${root}`);
   }
   const inspected = await inspectTree(root, {
+    skillOf: () => '',
     ignoreRootEntries: new Set(['.git']),
     rejectOwnershipMarkers: true,
   });
@@ -238,6 +263,7 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
   const gitBacked = Boolean(await pathInfo(path.join(root, GIT_ENTRY)));
   const localState = await pathInfo(path.join(root, LOCAL_STATE_ENTRY));
   const inspected = await inspectTree(root, {
+    skillOf: (relative) => /^skills\/[^/]+(?=\/)/.exec(relative)?.[0] ?? null,
     ignoreRootEntries: new Set([GIT_ENTRY, LOCAL_STATE_ENTRY]),
     rejectOwnershipMarkers: true,
     captureDirectories: VAULT_DIRECTORIES,
@@ -250,6 +276,7 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
     const error = instructionProfilePathError(relative);
     if (error) errors.push(error);
   }
+  const skillFiles = new Map([...inspected.skills].map(([folder, files]) => [path.posix.basename(folder), files]));
   if (gitBacked && localState
     && (!localState.isDirectory() || !await emptyReferencesDirectory(path.join(root, LOCAL_STATE_ENTRY)))) {
     errors.push(`Reserved local state path in Git-backed vault: ${LOCAL_STATE_ENTRY}`);
@@ -311,7 +338,9 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
         }
         if (!unsafeTree) {
           const legacy = typeof entry.hash === 'string' && entry.hash.startsWith('sha256:');
-          const hash = await hashSyncedDirectory(root, path.posix.join('skills', name), ignoredPaths.get(name) ?? [], { legacy });
+          const hash = await hashSyncedDirectory(root, path.posix.join('skills', name), ignoredPaths.get(name) ?? [], {
+            legacy, inspected: { files: skillFiles.get(name) ?? [], expected: entry.hash },
+          });
           if (entry.hash !== hash) errors.push(`Registry hash is stale: ${name}`);
         }
       }
@@ -328,7 +357,7 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
   }
 
   if (errors.length) throw validationError('Vault check', [...new Set(errors)]);
-  return { files: inspected.files.length, skillNames, registry };
+  return { files: inspected.files.length, skillNames, skillFiles, registry };
 }
 
 // Inspect each version being pushed, even if the source was removed again before HEAD.

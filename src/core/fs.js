@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-import { readUnlessUnchanged } from './content-cache.js';
+import { readUnlessUnchanged, recall } from './content-cache.js';
 
 const RESERVED_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -201,12 +201,24 @@ export async function readFileForScan(filePath, size, encoding) {
   return size <= 64 * 1024 ? readFileSync(filePath, encoding) : readFile(filePath, encoding);
 }
 
-export async function hashDirectory(dirPath, { exclude = [], includeExecutableBits = false, legacy = false, fresh = false } = {}) {
+/**
+ * `inspected` holds a [relative path, BigInt stats] pair for every regular file a check of this folder just
+ * found, and the `expected` hash. The folder is not listed again when remembered contents confirm that hash.
+ */
+export async function hashDirectory(dirPath, {
+  exclude = [], includeExecutableBits = false, legacy = false, fresh = false, inspected,
+} = {}) {
   const excluded = new Set(exclude.map((relativePath) => relativePath.split(path.sep).join(path.posix.sep)));
+  const algorithm = `${includeExecutableBits ? 'sha256-exec' : 'sha256'}${legacy ? '' : '-v2'}`;
+  if (inspected) {
+    const stats = inspected.files.filter(([name]) => !excluded.has(name) && path.posix.basename(name) !== '.DS_Store')
+      .sort(([left], [right]) => (left < right ? -1 : 1));
+    const digest = recall(algorithm, dirPath, stats);
+    if (digest !== undefined && `${algorithm}:${digest}` === inspected.expected) return inspected.expected;
+  }
   const files = listFiles(dirPath).sort()
     .filter((relativePath) => !excluded.has(relativePath.split(path.sep).join(path.posix.sep)))
     .map((relativePath) => ({ relativePath, ...statContent(dirPath + path.sep + relativePath) }));
-  const algorithm = `${includeExecutableBits ? 'sha256-exec' : 'sha256'}${legacy ? '' : '-v2'}`;
   const stats = files.flatMap(({ relativePath, link, info }) => (
     link ? [[relativePath, link], [relativePath, info]] : [[relativePath, info]]
   ));

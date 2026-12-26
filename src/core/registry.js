@@ -360,15 +360,16 @@ export async function registryEntryForSkill(vaultPath, skillName, ignoredPaths, 
   return entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous);
 }
 
-async function entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous) {
+async function entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous, files) {
   const relativePath = path.posix.join('skills', skillName);
+  const inspected = files && { files, expected: previous?.hash };
   // Retain matching legacy hashes so older devices don't rewrite unchanged registry entries.
   if (previous?.path === relativePath && previous.updated_at && typeof previous.hash === 'string'
     && previous.hash.startsWith('sha256:')) {
-    const hash = await hashSyncedDirectory(vaultPath, relativePath, ignoredPaths, { legacy: true });
+    const hash = await hashSyncedDirectory(vaultPath, relativePath, ignoredPaths, { legacy: true, inspected });
     if (hash === previous.hash) return { path: relativePath, hash, updated_at: previous.updated_at };
   }
-  const hash = await hashSyncedDirectory(vaultPath, relativePath, ignoredPaths);
+  const hash = await hashSyncedDirectory(vaultPath, relativePath, ignoredPaths, { inspected });
   return {
     path: relativePath,
     hash,
@@ -399,9 +400,9 @@ async function* checkedSkillNames(vaultPath, checkedSkills) {
 }
 
 export async function previewSkillNames(vaultPath) {
-  const { skillNames } = await inspectVault(vaultPath, { verifyRegistry: false });
+  const { skillFiles } = await inspectVault(vaultPath, { verifyRegistry: false });
   const available = new Set();
-  for await (const name of checkedSkillNames(vaultPath, new Set(skillNames))) available.add(name);
+  for await (const name of checkedSkillNames(vaultPath, skillFiles)) available.add(name);
   return available;
 }
 
@@ -410,7 +411,7 @@ export async function buildRegistry(vaultPath, previousSkills = {}, checkedSkill
   const ignoredPaths = await ignoredSkillPaths(vaultPath);
   for await (const skillName of checkedSkillNames(vaultPath, checkedSkills)) {
     registry.skills[skillName] = await entryForCheckedSkill(
-      vaultPath, skillName, ignoredPaths.get(skillName) ?? [], previousSkills[skillName],
+      vaultPath, skillName, ignoredPaths.get(skillName) ?? [], previousSkills[skillName], checkedSkills?.get(skillName),
     );
   }
   return registry;
@@ -442,8 +443,8 @@ export async function mergeRegistryConflict(vaultPath) {
 }
 
 export async function registryForSync(vaultPath) {
-  const { registry: before, skillNames } = await inspectVault(vaultPath, { verifyRegistry: false });
-  const after = await buildRegistry(vaultPath, before?.skills ?? {}, new Set(skillNames));
+  const { registry: before, skillFiles } = await inspectVault(vaultPath, { verifyRegistry: false });
+  const after = await buildRegistry(vaultPath, before?.skills ?? {}, skillFiles);
   return refreshIfChanged(vaultPath, before, after);
 }
 
