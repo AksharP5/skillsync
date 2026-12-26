@@ -1,4 +1,4 @@
-import { constants, lstatSync } from 'node:fs';
+import { constants, lstatSync, statSync } from 'node:fs';
 import { access, chmod, cp, lstat, mkdtemp, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -43,12 +43,13 @@ export function defaultVaultConfig() {
 }
 
 export async function ensureVault(vaultPath) {
-  await ensureDir(path.join(vaultPath, 'skills'));
-  await ensureDir(path.join(vaultPath, 'devices'));
-  await ensureDir(path.join(vaultPath, 'state'));
+  for (const name of ['skills', 'devices', 'state']) {
+    const directory = path.join(vaultPath, name);
+    if (!statSync(directory, { throwIfNoEntry: false })?.isDirectory()) await ensureDir(directory);
+  }
   for (const [file, value] of [[REGISTRY_FILE, emptyRegistry], [VAULT_CONFIG_FILE, defaultVaultConfig]]) {
     const destination = path.join(vaultPath, file);
-    if (await exists(destination)) continue;
+    if (statSync(destination, { throwIfNoEntry: false })) continue;
     try {
       await writeJson(destination, value(), { exclusive: true });
     } catch (error) {
