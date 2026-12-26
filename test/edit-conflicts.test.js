@@ -549,6 +549,38 @@ for (const stage of ['during checkout', 'before writing', 'after writing']) {
   });
 }
 
+test('a retried pull saves only the replaced folders with new or edited files', async (t) => {
+  const { vaultPath, other } = await twoDevices(t);
+  for (const folder of ['edited', 'unchanged']) {
+    await mkdir(path.join(other, folder));
+    await writeFile(path.join(other, folder, 'notes'), 'original\n');
+  }
+  await commitAll(other, 'add folders');
+  await git(['push', '--quiet'], other);
+  await pullRebase(vaultPath);
+  for (const name of ['edited', 'unchanged', 'new']) {
+    const file = path.join(other, name);
+    await rm(file, { recursive: true, force: true });
+    await writeFile(file, 'incoming\n');
+  }
+  await commitAll(other, 'replace folders with files');
+  await git(['push', '--quiet'], other);
+  await assert.rejects(interruptPull(vaultPath, 'before writing'), /interrupted checkout/);
+
+  await writeFile(path.join(vaultPath, 'edited', 'notes'), 'edited locally\n');
+  await mkdir(path.join(vaultPath, 'new', 'deep'), { recursive: true });
+  await writeFile(path.join(vaultPath, 'new', 'deep', 'notes'), 'new locally\n');
+  await pullRebase(vaultPath);
+
+  const backups = new Map((await savedConflicts(vaultPath)).map(({ unit, savedPath }) => [unit, savedPath]));
+  assert.deepEqual([...backups.keys()].sort(), ['edited/notes', 'new/deep/notes']);
+  assert.equal(await readFile(backups.get('edited/notes'), 'utf8'), 'edited locally\n');
+  assert.equal(await readFile(backups.get('new/deep/notes'), 'utf8'), 'new locally\n');
+  for (const name of ['edited', 'unchanged', 'new']) {
+    assert.equal(await readFile(path.join(vaultPath, name), 'utf8'), 'incoming\n');
+  }
+});
+
 test('a retried pull protects a new nested repository only while it obstructs the checkout', async (t) => {
   const { vaultPath, other } = await twoDevices(t);
   await writeFile(path.join(other, 'draft'), 'incoming\n');

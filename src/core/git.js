@@ -391,7 +391,7 @@ async function matchesCheckout(repoPath, file, entry) {
 // Git may stage a checkout as a gitlink, ordinary files, or nothing at all.
 // Inspect the directories read-tree will touch, including everything below
 // a directory that an incoming file will replace.
-async function protectNestedCheckouts(repoPath, working, tree) {
+async function checkCheckoutPaths(repoPath, { working, tree }, env, units) {
   const { stdout } = await git([
     'diff-tree', '-r', '--no-renames', '--ignore-submodules=none', '--name-status', '-z', working, tree, '--',
   ], repoPath);
@@ -423,14 +423,38 @@ async function protectNestedCheckouts(repoPath, working, tree) {
       if (relative === file && status !== 'D') replaced.push(relative);
     }
   }
-  while (replaced.length) {
-    const directory = replaced.pop();
+  if (!replaced.length) return;
+  const pending = [...replaced];
+  while (pending.length) {
+    const directory = pending.pop();
     for (const entry of await readdir(path.join(repoPath, directory), { withFileTypes: true })) {
       if (!entry.isDirectory()) continue;
       const child = path.join(directory, entry.name);
-      if (checkDirectory(child)) replaced.push(child);
+      if (checkDirectory(child)) pending.push(child);
     }
   }
+
+  // When read-tree replaces a directory, it can silently discard edited
+  // children. The rebuilt recovery index also contains new, untracked files.
+  const { stdout: edits } = await git([
+    'diff', '--no-renames', '--name-only', '--diff-filter=AMT', '-z', working, '--',
+  ], repoPath, { env });
+  if (!edits) return;
+  const spelling = await checkoutSpelling(repoPath);
+  const folders = new Set(replaced.map(spelling));
+  for (const file of edits.split('\0').filter(Boolean)) {
+    for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
+      if (!folders.has(spelling(parent))) continue;
+      units.add(conflictUnit(parent));
+      break;
+    }
+  }
+}
+
+async function checkoutSpelling(repoPath) {
+  const ignoreCase = await git(['config', '--bool', 'core.ignorecase'], repoPath)
+    .then(({ stdout }) => stdout.trim() === 'true', () => false);
+  return ignoreCase ? (file) => file.normalize('NFC').toLowerCase() : (file) => file;
 }
 
 // Git silently replaces ignored files, even when a directory on one side is a file on the other.
@@ -440,9 +464,7 @@ async function ignoredCollisions(repoPath, tree, env, resuming = false) {
   // preflight checks them directly, even when Git omits them here.
   const untracked = stdout.split('\0').filter((file) => file && !file.endsWith('/'));
   if (!untracked.length) return [];
-  const ignoreCase = await git(['config', '--bool', 'core.ignorecase'], repoPath)
-    .then(({ stdout }) => stdout.trim() === 'true', () => false);
-  const spelling = ignoreCase ? (file) => file.normalize('NFC').toLowerCase() : (file) => file;
+  const spelling = await checkoutSpelling(repoPath);
   const { stdout: files } = await git(['ls-tree', '-r', '-t', '-z', tree], repoPath);
   const paths = new Map();
   for (const entry of files.split('\0').filter(Boolean)) {
@@ -603,7 +625,7 @@ async function publishCheckout(repoPath, plan, env, { units = new Set(), beforeW
     }
     // Two-tree checkout carries forward unrelated edits and refuses to overwrite a third version.
     await git(['read-tree', '-n', '-m', '-u', working, tree], repoPath, { env });
-    await protectNestedCheckouts(repoPath, working, tree);
+    await checkCheckoutPaths(repoPath, plan, env, units);
     // Git can overwrite ignored files without warning. Check under the branch lock,
     // including when a previous checkout stopped and new files appeared before recovery.
     for (const unit of await ignoredCollisions(repoPath, tree, env, !beforeWrite)) units.add(unit);
