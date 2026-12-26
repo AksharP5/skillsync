@@ -110,15 +110,17 @@ test('a dead writer lock permits interrupted recovery before applying the plan',
   await assert.rejects(() => lstat(lock), { code: 'ENOENT' });
 });
 
-test('a failed lock acquisition never removes an existing writer lock', async (t) => {
+test('a failed lock acquisition never removes a competing writer’s lock', async (t) => {
   const { lock, ownerPath, options } = await fixture(t);
-  await mkdir(lock, { recursive: true });
   const contents = JSON.stringify({ version: 1, pid: process.pid });
-  await writeFile(ownerPath, contents);
   const failure = Object.assign(new Error('Cannot create the lock'), { code: 'EACCES', path: lock });
   await scopedMock(t, 'mkdir', async (originalMkdir, directory, ...args) => {
     if (path.dirname(directory) === path.dirname(lock)
-      && path.basename(directory).startsWith('.lock-')) throw failure;
+      && path.basename(directory).startsWith('.lock-')) {
+      await originalMkdir(lock);
+      await writeFile(ownerPath, contents);
+      throw failure;
+    }
     return originalMkdir(directory, ...args);
   }, () => assert.rejects(() => applyFilesystemPlan(options), (error) => error === failure));
 
