@@ -1096,6 +1096,7 @@ function publishLocalChanges(config, requiredSkills = [], options = {}) {
 }
 
 function deviceApplyState(device) {
+  if (device.blocked) return `pending generation ${device.desired_generation} (blocked)`;
   return device.applied_generation === device.desired_generation
     ? `applied generation ${device.applied_generation}`
     : `pending generation ${device.desired_generation} (applied ${device.applied_generation})`;
