@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.19.6](https://github.com/AksharP5/skillsync/compare/v0.19.5...v0.19.6) (2026-12-26)
+
+
+### Bug Fixes
+
+* keep syncing after deleting a skill another device added a file to ([#481](https://github.com/AksharP5/skillsync/issues/481)) ([7afd825](https://github.com/AksharP5/skillsync/commit/7afd825cca625ce9d80428065565832e38a293e4))
+
+
+### Performance Improvements
+
+* cut no-op sync time by 23% on a 500-skill vault ([#483](https://github.com/AksharP5/skillsync/issues/483)) ([d160be6](https://github.com/AksharP5/skillsync/commit/d160be6ce61633b1d3dc800a45e51f3697dedfcf))
+
 ## [0.19.5](https://github.com/AksharP5/skillsync/compare/v0.19.4...v0.19.5) (2026-12-26)
 
 
