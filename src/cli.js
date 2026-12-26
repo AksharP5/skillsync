@@ -1936,8 +1936,10 @@ async function uninstall({ args: [skillName], flags }) {
   await configured({ config });
   await pullBeforeRemoteEdit(config, deviceId);
   const device = await requireKnownDevice(config.repoPath, deviceId);
-  // Removing a target the device doesn't have is a typo, not a no-op.
-  const unknown = targets?.find((name) => !isGlobalInstallTarget(name) && !Object.hasOwn(device.targets, name));
+  // A target the device doesn't have is a typo, unless it was removed while another device assigned the skill to it.
+  const unknown = targets?.find((name) => !isGlobalInstallTarget(name)
+    && !Object.hasOwn(device.targets, name)
+    && !assignedTargets(device, skillName).includes(name));
   if (unknown) throw new Error(`Unknown target on ${deviceId}: ${unknown}`);
   const { removed } = await unassignSkills({
     vaultPath: config.repoPath,

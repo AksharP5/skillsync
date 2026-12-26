@@ -1128,11 +1128,15 @@ export async function planLinks({
   const registry = providedRegistry || await loadRegistry(vaultPath);
   const approvedReplacements = new Set(replaceUnmanagedPaths.map(canonicalTargetRoot));
   const desiredByTarget = new Map();
+  const blockedPaths = [];
   for (const [skillName, targets] of Object.entries(device.installed)) {
     assertSafePathSegment(skillName, 'Skill name');
     if (!Object.hasOwn(registry.skills, skillName)) continue;
     for (const targetName of targets) {
-      if (!Object.hasOwn(device.targets, targetName)) continue;
+      if (!Object.hasOwn(device.targets, targetName)) {
+        blockedPaths.push(`${skillName} is assigned to ${targetName}, which this device no longer has. Add the target again or run skillsync uninstall ${skillName} --target ${targetName}.`);
+        continue;
+      }
       if (!desiredByTarget.has(targetName)) desiredByTarget.set(targetName, new Set());
       desiredByTarget.get(targetName).add(skillName);
     }
@@ -1141,7 +1145,6 @@ export async function planLinks({
   const targetGroups = await groupTargetRoots(device.targets, desiredByTarget);
 
   const operations = [];
-  const blockedPaths = [];
   const required = new Set(requiredSkills);
   const blockFor = (skillName) => blockedPathHandler(skipBlockedPaths && !required.has(skillName), blockedPaths);
   const sourceHashes = new Map();

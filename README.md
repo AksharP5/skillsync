@@ -643,6 +643,7 @@ SkillSync checks every destination before applying the plan. It backs up changed
 
 - a folder, file or link SkillSync does not manage where a skill or instructions file belongs
 - a managed copy with local edits
+- a skill assigned to a target this device no longer has
 
 `skillsync sync` then exits with status 1, and other devices see this one's latest changes as pending until nothing is skipped. Move or remove an unmanaged path to let the next sync fill it. Other commands skip blocked paths the same way, but a command that installs, moves or removes a skill still fails when that skill's own path is blocked. After reviewing edits in a managed copy, discard them explicitly with:
 
