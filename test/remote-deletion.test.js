@@ -546,6 +546,25 @@ test('malformed pending recovery is rejected before pulling or moving data', asy
   await assertDeletionApplied(fixture, 'root');
 });
 
+test('a fast-forward removing multiple skills backs up only folders with local files', async (t) => {
+  const { local, other, options } = await deletionFixture(t, { extraSkills: ['clean', 'notes', 'keep'] });
+  const notes = Buffer.from('local notes');
+  await writeFile(path.join(local, 'skills', 'notes', 'cache.bin'), notes);
+  for (const skillName of ['clean', 'demo', 'notes']) {
+    await deleteSkillFromVault({ vaultPath: other, skillName });
+  }
+  await commitAllIfChanged(other, 'retire three skills');
+  await git(['push'], other);
+
+  await syncVault(options);
+
+  assert.deepEqual(await readdir(path.join(local, 'skills')), ['keep']);
+  assert.deepEqual(await preservedSkills(local), [
+    ['demo', { 'cache.bin': cache }],
+    ['notes', { 'cache.bin': notes }],
+  ]);
+});
+
 test('remote deletion still rejects unrelated malformed local folders before projection cleanup', async (t) => {
   const fixture = await deletionFixture(t);
   const unmanaged = path.join(fixture.local, 'skills', 'unmanaged');

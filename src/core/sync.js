@@ -155,11 +155,13 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
     const name = match[1];
     const candidate = candidates.get(name);
     if (!candidate) continue;
-    // A rebased local deletion may since have been pushed upstream by the user.
-    const { stdout: original } = await git([
-      '--literal-pathspecs', 'ls-tree', '--name-only', '-z', recovery.previous_head, '--', file,
-    ], vaultPath);
-    if (!original) continue;
+    // On a fast-forward the diff already proves the file existed in our previous checkout.
+    if (recovery.previous_head !== base.trim()) {
+      const { stdout: original } = await git([
+        '--literal-pathspecs', 'ls-tree', '--name-only', '-z', recovery.previous_head, '--', file,
+      ], vaultPath);
+      if (!original) continue;
+    }
     const info = await remnantInfo(vaultPath, name);
     if (info && await hasSkillFiles(vaultPath, 'HEAD', name)) {
       // Rebasing this device's commits recreated the folder, so its identity is new.
