@@ -90,14 +90,18 @@ test('daemonInvocation selects the first executable file on PATH, including syml
   }
 });
 
-test('both service formats launch the stable CLI and put its directory first on PATH', () => {
+test('both service formats launch the stable CLI and keep the order of PATH', () => {
   const directory = '/home/user/.local/bin';
   const command = directory + '/skillsync';
-  for (const pathValue of ['/usr/bin:/bin', directory + ':/usr/bin:/bin', '/usr/bin:' + directory + ':/bin:' + directory]) {
+  for (const [pathValue, expected] of [
+    ['/usr/bin:/bin', `${directory}:/usr/bin:/bin`],
+    [`${directory}:/usr/bin:/bin`, `${directory}:/usr/bin:/bin`],
+    [`/opt/node24/bin:${directory}:/bin:${directory}`, `/opt/node24/bin:${directory}:/bin:/usr/bin`],
+  ]) {
     const invocation = { command, args: ['daemon'], pathValue };
     const plist = renderLaunchAgent({ label: 'dev.skillsync.daemon', logPath: '/logs/skillsync.log', ...invocation });
     const unit = renderSystemdUserService(invocation);
-    const environment = directory + ':/usr/bin:/bin:/usr/sbin:/sbin';
+    const environment = `${expected}:/usr/sbin:/sbin`;
     assert.ok(plist.includes(`<string>${command}</string><string>daemon</string>`));
     assert.ok(plist.includes(`<key>PATH</key><string>${environment}</string>`));
     assert.ok(unit.includes(`Environment="PATH=${environment}"`));
@@ -109,6 +113,7 @@ test('both service formats launch the stable CLI and put its directory first on 
 test('systemd preserves pairs of literal path fragments in executables, arguments and PATH', () => {
   // Unit files interpret percent specifiers everywhere but shell-style variables only in arguments.
   const fragments = [
+    { raw: '=', unit: '=' },
     { raw: '%h', unit: '%%h' },
     { raw: '%', unit: '%%' },
     { raw: '${USER}', unit: '${USER}', argument: '$${USER}' },
@@ -126,7 +131,10 @@ test('systemd preserves pairs of literal path fragments in executables, argument
       args: [raw, `/checkout/${raw}/cli.js`, 'daemon'],
       pathValue: `/tools/${raw}:/usr/bin:/bin`,
     }).split('\n');
-    assert.ok(lines.includes(`ExecStart="/opt/${literal}/skillsync" "${argument}" "/checkout/${argument}/cli.js" "daemon"`), raw);
+    const program = /["\\]/.test(raw)
+      ? `"/bin/sh" "-c" "exec \\"$$@\\"" "skillsync" "/opt/${argument}/skillsync"`
+      : `"/opt/${literal}/skillsync"`;
+    assert.ok(lines.includes(`ExecStart=${program} "${argument}" "/checkout/${argument}/cli.js" "daemon"`), raw);
     assert.ok(lines.includes(`Environment="PATH=/opt/${literal}:/tools/${literal}:/usr/bin:/bin:/usr/sbin:/sbin"`), raw);
   }
 });

@@ -69,7 +69,7 @@ The service uses an executable `skillsync` from PATH, skipping same-named direct
 
 Command availability checks use the running process's PATH rather than loading a login profile.
 
-The service saves your PATH when you run `skillsync service install`. If you install `codex` or `claude` later, or into a directory that was not on PATH then, run `skillsync service install` again so the service can find it. The service doesn't load your shell profile, so a `CLAUDE_CONFIG_DIR` set there doesn't apply to the plugin commands it runs.
+`service install` reports an error if the daemon stops right after it starts. The service saves your PATH, in the same order, when you run `skillsync service install`. If you install `codex` or `claude` later, or into a directory that was not on PATH then, run `skillsync service install` again so the service can find it. The service doesn't load your shell profile, so a `CLAUDE_CONFIG_DIR` set there doesn't apply to the plugin commands it runs.
 
 Repeat the install, existing-vault setup, and service steps on each device.
 
