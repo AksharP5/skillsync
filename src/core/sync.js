@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -106,7 +107,7 @@ async function remnantCandidates(vaultPath) {
       // Vault validation handles invalid names. They are ineligible for deferred recovery.
       continue;
     }
-    const info = await pathInfo(path.join(root, entry.name), { bigint: true });
+    const info = lstatSync(path.join(root, entry.name), { bigint: true, throwIfNoEntry: false });
     if (!info?.isDirectory()) continue;
     candidates.push(directoryIdentity(entry.name, info));
   }
@@ -122,7 +123,7 @@ async function hasSkillFiles(vaultPath, revision, name) {
 
 async function remnantInfo(vaultPath, name) {
   const skillPath = path.join(vaultPath, 'skills', name);
-  const info = await pathInfo(skillPath, { bigint: true });
+  const info = lstatSync(skillPath, { bigint: true, throwIfNoEntry: false });
   if (!info?.isDirectory() || await pathInfo(path.join(skillPath, 'SKILL.md'))) return null;
   // Files the remote still has are not remnants. Files this device committed before it saw the deletion are.
   return await hasSkillFiles(vaultPath, '@{u}', name) ? null : info;
@@ -155,13 +156,15 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
     const name = match[1];
     const candidate = candidates.get(name);
     if (!candidate) continue;
-    // A rebased local deletion may since have been pushed upstream by the user.
+    const info = await remnantInfo(vaultPath, name);
+    if (!info) continue;
+    // Verify the exact path before moving a folder. Decoding Git's diff can lose non-UTF-8 bytes,
+    // and a rebased local deletion may since have been pushed upstream by the user.
     const { stdout: original } = await git([
       '--literal-pathspecs', 'ls-tree', '--name-only', '-z', recovery.previous_head, '--', file,
     ], vaultPath);
     if (!original) continue;
-    const info = await remnantInfo(vaultPath, name);
-    if (info && await hasSkillFiles(vaultPath, 'HEAD', name)) {
+    if (await hasSkillFiles(vaultPath, 'HEAD', name)) {
       // Rebasing this device's commits recreated the folder, so its identity is new.
       pending.set(name, directoryIdentity(name, info));
     } else if (sameDirectory(info, candidate, { resuming })) {

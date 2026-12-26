@@ -279,9 +279,9 @@ for (const birthtime of ['ctime', 'zero']) for (const [failure, replace] of [
     const { local, other, options, root, skill, target, remote } = fixture;
     await deleteRemotely(fixture);
     let reusedInode;
-    await scopedMock(t, 'lstat', async (original, file, ...args) => {
-      const info = await original(file, ...args);
-      if (args[0]?.bigint) {
+    await scopedMock(t, 'lstatSync', (original, file, ...args) => {
+      const info = original(file, ...args);
+      if (info && args[0]?.bigint) {
         if (file === skill && reusedInode !== undefined) info.ino = reusedInode;
         info.birthtimeNs = birthtime === 'ctime' ? info.ctimeNs : 0n;
       }
@@ -344,9 +344,9 @@ test('recovery keeps a known creation time when current ctime equals it', async 
   const fixture = await deletionFixture(t);
   await deleteRemotely(fixture);
   let ctime = 2n;
-  await scopedMock(t, 'lstat', async (original, file, ...args) => {
-    const info = await original(file, ...args);
-    if (args[0]?.bigint) {
+  await scopedMock(t, 'lstatSync', (original, file, ...args) => {
+    const info = original(file, ...args);
+    if (info && args[0]?.bigint) {
       info.birthtimeNs = 1n;
       info.ctimeNs = ctime;
     }
@@ -544,6 +544,47 @@ test('malformed pending recovery is rejected before pulling or moving data', asy
   await rm(checkpoint);
   await syncVault(fixture.options);
   await assertDeletionApplied(fixture, 'root');
+});
+
+test('a fast-forward removing multiple skills backs up only folders with local files', async (t) => {
+  const { local, other, options } = await deletionFixture(t, { extraSkills: ['clean', 'notes', 'keep'] });
+  const notes = Buffer.from('local notes');
+  await writeFile(path.join(local, 'skills', 'notes', 'cache.bin'), notes);
+  for (const skillName of ['clean', 'demo', 'notes']) {
+    await deleteSkillFromVault({ vaultPath: other, skillName });
+  }
+  await commitAllIfChanged(other, 'retire three skills');
+  await git(['push'], other);
+
+  await syncVault(options);
+
+  assert.deepEqual(await readdir(path.join(local, 'skills')), ['keep']);
+  assert.deepEqual(await preservedSkills(local), [
+    ['demo', { 'cache.bin': cache }],
+    ['notes', { 'cache.bin': notes }],
+  ]);
+});
+
+test('a deleted non-UTF-8 Git path cannot claim a local folder named with a replacement character', {
+  skip: process.platform !== 'linux',
+}, async (t) => {
+  const { local, other, options } = await deletionFixture(t, { ignore: 'none' });
+  const folder = Buffer.concat([Buffer.from(path.join(other, 'skills', 'name-')), Buffer.from([0xff])]);
+  const file = Buffer.concat([folder, Buffer.from('/SKILL.md')]);
+  await mkdir(folder);
+  await writeFile(file, '# Legacy skill\n');
+  await commitAllIfChanged(other, 'add legacy skill');
+  await git(['push'], other);
+  await git(['pull', '--ff-only'], local);
+  await fs.unlink(file);
+  await commitAllIfChanged(other, 'retire legacy skill');
+  await git(['push'], other);
+
+  const unrelated = path.join(local, 'skills', 'name-\uFFFD');
+  await mkdir(unrelated);
+  await writeFile(path.join(unrelated, 'cache.bin'), cache);
+  await assert.rejects(syncVault(options), /regular SKILL\.md file: skills\/name-\uFFFD/);
+  assert.deepEqual(await readFile(path.join(unrelated, 'cache.bin')), cache);
 });
 
 test('remote deletion still rejects unrelated malformed local folders before projection cleanup', async (t) => {
