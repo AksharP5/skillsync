@@ -1743,15 +1743,24 @@ function dependentShortcut(device, destination, source) {
     const shortcut = path.join(expandHome(target.path), path.basename(source));
     if (reachablePath(shortcut) !== source) continue;
     const seen = new Set();
-    let current = shortcut;
-    while (true) {
+    const pending = [shortcut];
+    while (pending.length) {
+      const current = pending.pop();
       const entry = lstatSync(current, { bigint: true });
-      if (!entry.isSymbolicLink()) break;
+      if (!entry.isSymbolicLink()) continue;
       if (current !== shortcut && entry.dev === removed.dev && entry.ino === removed.ino) return shortcut;
       const key = `${entry.dev}:${entry.ino}`;
-      if (seen.has(key)) break;
+      if (seen.has(key)) continue;
       seen.add(key);
-      current = symlinkDestination(current, readlinkSync(current));
+      // lstat follows links before a slash. Inspect each component before
+      // the filesystem follows it, preserving ".." after a directory link.
+      const linked = readlinkSync(current);
+      let prefix = path.isAbsolute(linked) ? '' : path.dirname(current);
+      for (const part of linked.split(path.sep)) {
+        if (!part || part === '.') continue;
+        prefix += path.sep + part;
+        if (part !== '..') pending.push(prefix);
+      }
     }
   }
   return null;
@@ -1816,9 +1825,10 @@ function symlinkInfo(targetPath, vaultPath) {
       ];
     const vaultSkills = path.resolve(vaultPath, 'skills');
     const canonicalVaultSkills = realpathOrResolve(vaultSkills);
-    // A shortcut through another agent resolves to the same skill but belongs to the user.
+    // SkillSync writes normalized links. A user's "link/../skill" can pass
+    // through another agent even when its parent resolves to the vault.
     const firstHop = symlinkDestination(targetPath, linked);
-    const direct = canonical && reachablePath(path.dirname(firstHop)) !== canonicalVaultSkills
+    const direct = path.normalize(linked) !== linked || (canonical && reachablePath(path.dirname(firstHop)) !== canonicalVaultSkills)
       ? null
       : candidates.find((candidate) => [vaultSkills, canonicalVaultSkills].includes(path.dirname(candidate)));
     // An assignment can repair an old link to a deleted skill, even if its name has changed.
