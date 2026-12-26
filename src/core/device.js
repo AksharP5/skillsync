@@ -1914,12 +1914,14 @@ async function ownedCopyMarker(targetPath, vaultPath) {
   }
 }
 
-export async function listDevices(vaultPath) {
+export async function listDevices(vaultPath, { only } = {}) {
   const deviceIds = new Set();
   for (const directory of ['devices', 'state', 'globals/assignments']) {
     const directoryPath = path.join(vaultPath, directory);
     await mkdir(directoryPath, { recursive: true });
     for (const file of await readdir(directoryPath)) {
+      // Match the spelling in the directory even on a case-insensitive filesystem.
+      if (only !== undefined && file !== `${only}.json`) continue;
       if (file.endsWith('.json')) deviceIds.add(file.slice(0, -'.json'.length));
     }
   }

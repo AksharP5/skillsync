@@ -50,6 +50,22 @@ import { ensureVault, loadRegistry, rebuildRegistry, setVaultPolicy } from '../s
 
 const execFileAsync = promisify(execFile);
 
+test('showing one device reads only its records and still checks its exact ID', async (t) => {
+  const { home, vault } = await configuredVault(t);
+  await ensureVault(vault);
+  await writeJson(path.join(vault, 'state', 'office.json'), {
+    version: 1, device_id: 'office', display_name: 'Office PC', applied_generation: 7,
+  });
+  await writeFile(path.join(vault, 'state', 'broken.json'), '{');
+
+  const show = (id) => runCli(home, ['device', 'show', id]);
+  assert.match((await show('office')).stdout, /Office PC \(office\)/);
+  assert.match((await runCli(home, ['installed', '--device', 'office'])).stdout, /Office PC/);
+  await assert.rejects(show('Office'), /Unknown device: Office/);
+  await assert.rejects(show('broken'), /Cannot read device state.*broken\.json/);
+  await assert.rejects(runCli(home, ['device', 'list']), /Cannot read device state.*broken\.json/);
+});
+
 test('pack installation saves one desired snapshot after validating every member', async (t) => {
   const { home, vault } = await configuredVault(t, { checkout: 'vault' });
   for (const name of ['first', 'second']) await makeSkill(path.join(vault, 'skills'), name);
