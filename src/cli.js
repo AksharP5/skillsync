@@ -2376,7 +2376,9 @@ async function service() {
     await bootstrapLaunchAgent({ domain, plistPath });
     await run('launchctl', ['kickstart', '-k', `${domain}/${label}`]);
     await setTimeout(SERVICE_START_MS);
-    const { stdout } = await run('launchctl', ['print', `${domain}/${label}`]);
+    const { stdout } = await run('launchctl', ['print', `${domain}/${label}`]).catch((error) => {
+      throw new Error(`Could not verify the LaunchAgent at ${plistPath}. See ${logPath}\n${error.message}`, { cause: error });
+    });
     if (!/^\s*pid = \d+/m.test(stdout)) {
       throw new Error(`Installed ${plistPath}, but the daemon stopped right after it started. See ${logPath}`);
     }

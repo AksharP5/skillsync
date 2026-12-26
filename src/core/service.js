@@ -118,7 +118,10 @@ export function renderSystemdUserService({
   pathValue = process.env.PATH,
 }) {
   // systemd refuses quotes, backslashes and control characters in the program's own path, but not in its arguments.
-  const [program, ...programArgs] = /["'\\\x00-\x1f]/.test(command) ? ['/usr/bin/env', command, ...args] : [command, ...args];
+  // Keep the path in argv. Even with "--", env treats a path containing "=" as an assignment.
+  const [program, ...programArgs] = /["'\\\x00-\x1f]/.test(command)
+    ? ['/bin/sh', '-c', 'exec "$@"', 'skillsync', command, ...args]
+    : [command, ...args];
   const invocation = [
     systemdQuote(program),
     ...programArgs.map((argument) => systemdQuote(argument).replaceAll('$', () => '$$')),
