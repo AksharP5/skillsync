@@ -1,13 +1,13 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { makeSkill } from '../test-support/skill.js';
-import { tempDir } from '../test-support/temp-dir.js';
+import { permissionsRequired, tempDir } from '../test-support/temp-dir.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, ensureVault } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
@@ -47,6 +47,38 @@ test('files a skill author committed despite .gitignore reach every device', asy
   await syncBoth();
   assert.equal(await received('fixtures', 'transcript [1].json'), '{"committed":true}\n');
 });
+
+for (const overwrite of [false, true]) {
+  test(`failed ${overwrite ? 'overwrite' : 'identical repair'} preserves the index and working copy of ignored assets`, permissionsRequired, async (t) => {
+    const root = await tempDir(t, 'skillsync-ignored-rollback-');
+    const vaultPath = path.join(root, 'vault');
+    const sourcePath = await makeSkill(root, 'demo');
+    await writeFile(path.join(sourcePath, '.gitignore'), '*.txt\n');
+    await writeFile(path.join(sourcePath, 'asset.txt'), 'original\n');
+    await git(['init', '--quiet', vaultPath]);
+    await addSkillToVault({ vaultPath, sourcePath });
+    const asset = 'skills/demo/asset.txt';
+    if (overwrite) {
+      await writeFile(path.join(vaultPath, asset), 'staged\n');
+      await git(['add', '--force', asset], vaultPath);
+      await writeFile(path.join(vaultPath, asset), 'working copy\n');
+    }
+    await git(['init', '--quiet', sourcePath]);
+    await git(['add', '--force', '.'], sourcePath);
+    await git(['commit', '-m', 'include ignored asset'], sourcePath);
+    const registry = path.join(vaultPath, 'registry.json');
+    await chmod(registry, 0o000);
+    try {
+      await assert.rejects(addSkillToVault({ vaultPath, sourcePath, overwrite }), { code: 'EACCES' });
+    } finally {
+      await chmod(registry, 0o600);
+    }
+
+    if (overwrite) assert.equal((await git(['show', `:${asset}`], vaultPath)).stdout, 'staged\n');
+    else assert.equal((await git(['ls-files', '--', asset], vaultPath)).stdout, '');
+    assert.equal(await readFile(path.join(vaultPath, asset), 'utf8'), overwrite ? 'working copy\n' : 'original\n');
+  });
+}
 
 test('doctor names ignored skill files that stay on this device, but not files that tools regenerate', async (t) => {
   const home = await tempDir(t, 'skillsync-doctor-ignored-');

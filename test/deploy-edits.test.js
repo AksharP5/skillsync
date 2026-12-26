@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
+import { applyFilesystemPlan } from '../src/core/transaction.js';
 
 async function fixture(t) {
   const root = await tempDir(t, 'skillsync-deploy-edits-');
@@ -50,13 +52,17 @@ test('an edit made while other copies deploy is kept and reported', async (t) =>
   assert.equal(await read('bravo'), '# bravo edited\n');
 });
 
-test('an edit made after a sync was killed survives its recovery', async (t) => {
-  const { options, targetPath, read, edit } = await fixture(t);
+async function killAfterFirstDeployment(options) {
   const child = spawn(process.execPath, ['--input-type=module', '--eval', `
     import { applyLinks } from ${JSON.stringify(new URL('../src/core/device.js', import.meta.url).href)};
     await applyLinks({ ...${JSON.stringify(options)}, fault: () => process.kill(process.pid, 'SIGKILL') });
   `], { stdio: 'inherit' });
   assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+}
+
+test('an edit made after a sync was killed survives its recovery', async (t) => {
+  const { options, targetPath, read, edit } = await fixture(t);
+  await killAfterFirstDeployment(options);
   assert.equal(await read('alpha'), '# alpha second\n');
   await edit('alpha', '# alpha edited\n');
 
@@ -66,3 +72,56 @@ test('an edit made after a sync was killed survives its recovery', async (t) => 
   assert.equal(await read('bravo'), '# bravo second\n');
   assert.deepEqual((await readdir(targetPath)).sort(), ['alpha', 'bravo']);
 });
+
+test('a kill after moving a copy aside keeps the edit made since backup', async (t) => {
+  const { options, targetPath, read } = await fixture(t);
+  const bravo = path.join(targetPath, 'bravo');
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { applyLinks } from ${JSON.stringify(new URL('../src/core/device.js', import.meta.url).href)};
+    const bravo = ${JSON.stringify(bravo)};
+    const { rename } = fs;
+    fs.rename = async (from, to) => {
+      await rename(from, to);
+      if (from === bravo) process.kill(process.pid, 'SIGKILL');
+    };
+    syncBuiltinESMExports();
+    await applyLinks({
+      ...${JSON.stringify(options)},
+      fault: async (index) => { if (index === 0) await fs.writeFile(bravo + '/SKILL.md', '# My edit'); },
+    });
+  `], { stdio: 'inherit' });
+  assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+  assert.equal(await read('alpha'), '# alpha second\n');
+  await assert.rejects(read('bravo'), { code: 'ENOENT' });
+
+  await applyFilesystemPlan({ ...options, roots: [targetPath] });
+  assert.equal(await read('alpha'), '# alpha first\n');
+  assert.equal(await read('bravo'), '# My edit');
+  assert.deepEqual((await readdir(targetPath)).sort(), ['alpha', 'bravo']);
+  assert.equal((await applyLinks({ ...options, skipBlockedPaths: true })).blockedPaths.length, 1);
+  assert.equal(await read('bravo'), '# My edit');
+});
+
+for (const interrupted of [false, true]) {
+  test(`${interrupted ? 'recovery' : 'rollback'} keeps a new user symlink and undoes the deployed link`, async (t) => {
+    const root = await tempDir(t, 'skillsync-deploy-link-');
+    const { options, targetPath } = await seedAssignedTarget(root, {
+      skills: { alpha: '# Alpha', beta: '# Beta' }, autoImport: false,
+    });
+    const beta = path.join(targetPath, 'beta');
+    if (interrupted) {
+      await killAfterFirstDeployment(options);
+      await symlink('../my-link', beta);
+      await applyFilesystemPlan({ ...options, roots: [targetPath] });
+    } else {
+      await assert.rejects(applyLinks({
+        ...options,
+        fault: async (index) => { if (index === 0) await symlink('../my-link', beta); },
+      }), /beta changed while sync was updating it/);
+    }
+    assert.equal(await readlink(beta), '../my-link');
+    assert.deepEqual(await readdir(targetPath), ['beta']);
+  });
+}

@@ -124,6 +124,7 @@ import { cloneSkillSource, discoverSkillFolders, importSourceForAgent, isRemoteS
 import { bootstrapLaunchAgent, daemonInvocation, renderLaunchAgent, renderSystemdUserService } from './core/service.js';
 import { syncVault } from './core/sync.js';
 import { readSyncHealth } from './core/sync-health.js';
+import { applyFilesystemPlan } from './core/transaction.js';
 
 const args = process.argv.slice(2);
 
@@ -1099,6 +1100,7 @@ function publishLocalChanges(config, requiredSkills = [], options = {}) {
 }
 
 function deviceApplyState(device) {
+  if (device.blocked) return `pending generation ${device.desired_generation} (blocked)`;
   return device.applied_generation === device.desired_generation
     ? `applied generation ${device.applied_generation}`
     : `pending generation ${device.desired_generation} (applied ${device.applied_generation})`;
@@ -2276,6 +2278,17 @@ async function doctor() {
     if (repoOk) await assertGitWorktreeRoot(config.repoPath);
     healthy &&= repoOk;
     console.log(`${repoOk ? '✓' : '✗'} vault git repo`);
+    if (repoOk) {
+      const branch = await git(['symbolic-ref', '--quiet', 'HEAD'], config.repoPath)
+        .then(({ stdout }) => stdout.trim(), () => 'HEAD');
+      for (const name of ['index.lock', branch + '.lock']) {
+        const { stdout } = await git(['rev-parse', '--git-path', name], config.repoPath);
+        const lock = path.resolve(config.repoPath, stdout.replace(/\n$/, ''));
+        if (!await pathInfo(lock)) continue;
+        console.log(`✗ Git lock at ${lock}. Finish any active Git operation. Remove this lock only if its process has stopped.`);
+        healthy = false;
+      }
+    }
     const result = await checkVault(config.repoPath);
     console.log(`✓ vault checked: ${result.skills} skills, ${result.files} files`);
     for (const [name, files] of await localOnlyFiles(config.repoPath)) {
@@ -2537,10 +2550,7 @@ async function skillsScreen(config) {
   if (toInstall.length) {
     await installSkills({ vaultPath: config.repoPath, deviceId: config.deviceId, skillNames: toInstall, targets });
   }
-  const removedNames = [];
-  for (const skill of localToRemove) {
-    if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
-  }
+  const removedNames = await uninstallLocalSkills(config, device, localToRemove);
   await publishLocalChanges(config, [...toInstall, ...removedNames]);
 
   const installedText = toInstall.length ? `Installed ${toInstall.join(', ')} to ${targets.join(', ')}.` : '';
@@ -2604,10 +2614,7 @@ async function installedScreen(config) {
   });
   if (!confirmed) return;
 
-  const removedNames = [];
-  for (const skill of selectedSkills) {
-    if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
-  }
+  const removedNames = await uninstallLocalSkills(config, device, selectedSkills);
   await publishLocalChanges(config, removedNames);
   if (removedNames.length) console.log(`\nRemoved ${removedNames.join(', ')} from this device.\n`);
 }
@@ -2683,8 +2690,11 @@ async function inspectRemovableTargetPaths({ config, device, targets, skillName 
       skipped.push({ ...target, reason: 'the detected skill changed' });
       continue;
     }
-    // Another sync can start managing a folder while a prompt is open.
-    if (await isManagedSkillPath({ vaultPath: config.repoPath, device, targetName: target.targetName, skill: { name: skillName, path: target.path } })) {
+    // An add during the prompt can use a vault name different from the name in SKILL.md.
+    if (await isManagedSkillPath({
+      vaultPath: config.repoPath, device, targetName: target.targetName,
+      skill: { name: path.basename(target.absolutePath), path: target.absolutePath },
+    })) {
       skipped.push({ ...target, reason: 'SkillSync manages it now' });
       continue;
     }
@@ -2699,6 +2709,24 @@ async function requireRemovableDirectory(directory) {
   for (const entry of entries) {
     if (entry.isDirectory()) await requireRemovableDirectory(path.join(directory, entry.name));
   }
+}
+
+async function uninstallLocalSkills(config, device, skills) {
+  if (!skills.length) return [];
+  const removedNames = [];
+  // Standalone folders can be nested outside the projection plan. Hold its lock
+  // from the ownership check through removal so sync cannot replace them in between.
+  await applyFilesystemPlan({
+    vaultPath: config.repoPath,
+    deviceId: config.deviceId,
+    roots: Object.values(device.targets).map((target) => expandHome(target.path)),
+    afterApply: async () => {
+      for (const skill of skills) {
+        if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
+      }
+    },
+  });
+  return removedNames;
 }
 
 async function uninstallLocalSkill({ config, device, skill }) {
