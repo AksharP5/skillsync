@@ -629,7 +629,7 @@ Sync resolves conflicts in a private Git worktree. Agents keep reading the live 
 
 Conflicts in `registry.json`, `devices/` or device reports, such as two devices adding skills at once or both changing one device's assignments, are merged automatically. A merged device keeps every skill that either side assigned and drops every skill that either side unassigned. Each device's own version of its report wins. That includes changes left uncommitted by an earlier failed sync.
 
-Sync stops if it finds conflicts from a pull or merge you ran yourself, unless they are only in files it can merge. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check. If a restart interrupts conflict resolution, the next sync retries in a fresh private worktree. SkillSync leaves a rebase in the live checkout alone, including one started by an older release. Finish or abort it yourself before syncing again.
+Finish or abort any merge, rebase, cherry-pick or revert in the vault before syncing. SkillSync leaves those operations alone even after you stage a resolution or run `sync --no-pull`. If a restart interrupts conflict resolution in SkillSync’s private worktree, the next sync retries in a fresh one.
 
 Preview local skill projection changes without pulling or writing:
 

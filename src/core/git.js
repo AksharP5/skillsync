@@ -311,9 +311,22 @@ async function rebaseInProgress(repoPath) {
   return false;
 }
 
-async function assertNoGitRebase(repoPath) {
-  if (await rebaseInProgress(repoPath)) {
-    throw new Error(`A Git rebase is already in progress in ${repoPath}. Finish or abort it before syncing.`);
+const GIT_OPERATIONS = [
+  ['MERGE_HEAD', 'merge'], ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert'], ['sequencer', 'sequence'],
+];
+
+async function gitOperationInProgress(repoPath) {
+  if (await rebaseInProgress(repoPath)) return 'rebase';
+  const { gitDir } = await checkoutOf(repoPath);
+  for (const [name, operation] of GIT_OPERATIONS) {
+    if (await exists(path.join(gitDir, name))) return operation;
+  }
+}
+
+async function assertNoGitOperation(repoPath) {
+  const operation = await gitOperationInProgress(repoPath);
+  if (operation) {
+    throw new Error(`A Git ${operation} is already in progress in ${repoPath}. Finish or abort it before syncing.`);
   }
 }
 
@@ -607,7 +620,7 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
 export async function pullRebase(repoPath, { beforePull, resolvable = () => false, resolveConflicts } = {}) {
   if (!await isGitRepo(repoPath)) return [];
   return withVaultReferences(repoPath, async () => {
-    await assertNoGitRebase(repoPath);
+    await assertNoGitOperation(repoPath);
     await resumeCheckout(repoPath, await gitPrivatePath(repoPath, 'pulls', 'checkout.json'));
     await beginInventoryUpdate(repoPath);
     let failure;
@@ -643,7 +656,7 @@ export async function assertNoGitConflicts(repoPath) {
   if (stdout) {
     throw new Error(`Unresolved Git conflicts in ${repoPath}. Resolve them and stage the resolved files before syncing.`);
   }
-  await assertNoGitRebase(repoPath);
+  await assertNoGitOperation(repoPath);
 }
 
 // Current pulls run in a private worktree. A stale record from an older release cannot
@@ -656,10 +669,10 @@ export async function finishInterruptedPull(repoPath, resolveConflicts) {
   }
   await assertNoGitConflicts(repoPath).catch(async (error) => {
     await withVaultReferences(repoPath, async () => {
-      if (await rebaseInProgress(repoPath)) throw error;
+      if (await gitOperationInProgress(repoPath)) throw error;
       const paths = await conflictedPaths(repoPath);
       if (!paths.length || !await resolveConflicts(paths)) throw error;
-      await git(['add', '--', ...paths], repoPath);
+      await git(['--literal-pathspecs', 'add', '--', ...paths], repoPath);
     });
   });
 }
@@ -713,9 +726,9 @@ export async function commitAllIfChanged(repoPath, message) {
   if (!await isGitRepo(repoPath)) return false;
   return withMatrixPublication(repoPath, async () => {
     const staged = await withVaultReferences(repoPath, async () => {
-      // Unmerged files always appear in the status, so a clean one leaves only a paused rebase to rule out.
+      // Unmerged files always appear in the status, so a clean one leaves only paused operations to rule out.
       if (!await statusPorcelain(repoPath)) {
-        await assertNoGitRebase(repoPath);
+        await assertNoGitOperation(repoPath);
         return false;
       }
       await assertNoGitConflicts(repoPath);
