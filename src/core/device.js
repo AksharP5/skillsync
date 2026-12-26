@@ -579,8 +579,9 @@ export async function configureGlobalInstructions({
 export async function targetRequiresCopyMode(name, targetPath) {
   if (isAntigravityTargetSync(name, targetPath)) return true;
   if (typeof targetPath !== 'string' || !targetPath) return false;
-  const canonical = canonicalTargetRoot(expandHome(targetPath));
-  return ANTIGRAVITY_TARGET_PATHS.some((candidate) => canonicalTargetRoot(expandHome(candidate)) === canonical);
+  const canonical = safeCanonicalTargetRoot(expandHome(targetPath));
+  if (!canonical) return false;
+  return ANTIGRAVITY_TARGET_PATHS.some((candidate) => safeCanonicalTargetRoot(expandHome(candidate)) === canonical);
 }
 
 export async function addTarget({
@@ -595,14 +596,14 @@ export async function addTarget({
   assertSafePathSegment(name, 'Target name');
   if (isGlobalInstallTarget(name)) throw new Error(`Target name is reserved for device-global installs: ${name}`);
   if (!targetPath) throw new Error('Target path is required');
+  if (mode != null && !['symlink', 'copy'].includes(mode)) throw new Error(`Unsupported target mode: ${mode}`);
+  await validateDirectoryPath(targetPath, 'Skill target');
+  if (scanPath) await validateDirectoryPath(scanPath, 'Scan path');
   const requiresCopy = await targetRequiresCopyMode(name, targetPath);
   const resolvedMode = mode ?? (requiresCopy ? 'copy' : 'symlink');
-  if (!['symlink', 'copy'].includes(resolvedMode)) throw new Error(`Unsupported target mode: ${resolvedMode}`);
   if (requiresCopy && resolvedMode !== 'copy') {
     throw new Error(`Target ${name} requires copy mode because Antigravity blocks symlinks into the SkillSync vault`);
   }
-  await validateDirectoryPath(targetPath, 'Skill target');
-  if (scanPath) await validateDirectoryPath(scanPath, 'Scan path');
   const inventoryRevision = await readInventoryRevision(vaultPath);
   await initializeLocalPathState({ vaultPath, deviceId });
   const device = await loadLocalDevice(vaultPath, deviceId);
@@ -1087,18 +1088,45 @@ export async function sweepUnusedSkills({ vaultPath, requirePolicy = true, devic
 
 async function validateDirectoryPath(targetPath, label) {
   const resolved = path.resolve(expandHome(targetPath));
-  const info = await stat(resolved).catch((error) => {
-    if (error.code === 'ENOENT') return null;
-    throw error;
-  });
-  if (info && !info.isDirectory()) throw new Error(`${label} is not a directory: ${resolved}`);
+  // A missing folder can be created later. A missing link destination needs repair first.
+  for (let current = resolved; ; current = path.dirname(current)) {
+    try {
+      const info = await stat(current);
+      if (!info.isDirectory()) throw new Error(`${label} is not a directory: ${resolved}`);
+      return current === resolved ? info : null;
+    } catch (error) {
+      if (error.code === 'ENOTDIR') throw new Error(`${label} is not a directory: ${resolved}`, { cause: error });
+      if (error.code !== 'ENOENT' && error.code !== 'ELOOP') throw error;
+      const destination = await readlink(current).catch((cause) => {
+        if (cause.code === 'ENOENT' || cause.code === 'ELOOP') return null;
+        throw cause;
+      });
+      if (destination !== null) {
+        const detail = `${current} -> ${destination}`;
+        const location = current === resolved ? detail : `${resolved} (via ${detail})`;
+        const problem = error.code === 'ELOOP' ? 'has a symlink loop' : 'is a broken symlink';
+        throw new Error(`${label} ${problem}: ${location}. Repair or remove the link and retry.`, { cause: error });
+      }
+      if (path.dirname(current) === current) throw error;
+    }
+  }
+}
+
+async function validateTargetRoot(targetConfig) {
+  const targetPath = path.resolve(expandHome(targetConfig.path));
+  const targetInfo = await validateDirectoryPath(targetPath, 'Skill target');
+  const scanPath = targetConfig.scan_path ? path.resolve(expandHome(targetConfig.scan_path)) : targetPath;
+  const scanInfo = scanPath === targetPath
+    ? targetInfo
+    : await validateDirectoryPath(scanPath, 'Scan path');
+  return { targetPath, targetInfo, scanPath, scanInfo };
 }
 
 // Targets that share a folder form one group; groups must agree on mode and must not nest.
 async function groupTargetRoots(targets, desiredByTarget = new Map()) {
   const targetGroups = new Map();
   for (const [targetName, targetConfig] of Object.entries(targets)) {
-    const targetPath = path.resolve(expandHome(targetConfig.path));
+    const { targetPath, targetInfo } = await validateTargetRoot(targetConfig);
     const canonicalPath = canonicalTargetRoot(targetPath);
     const existing = targetGroups.get(canonicalPath);
     if (existing && existing.mode !== targetConfig.mode) {
@@ -1106,6 +1134,7 @@ async function groupTargetRoots(targets, desiredByTarget = new Map()) {
     }
     const group = existing || {
       targetPath,
+      targetInfo,
       mode: targetConfig.mode || 'symlink',
       targetNames: [],
       desired: new Set(),
@@ -1173,14 +1202,7 @@ export async function planLinks({
   const blockFor = (skillName) => blockedPathHandler(skipBlockedPaths && !required.has(skillName), blockedPaths);
   const sourceHashes = new Map();
   for (const group of targetGroups.values()) {
-    const targetInfo = await stat(group.targetPath).catch((error) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
-    if (targetInfo && !targetInfo.isDirectory()) {
-      throw new Error(`Skill target is not a directory: ${group.targetPath}`);
-    }
-    const entries = targetInfo
+    const entries = group.targetInfo
       ? await readdir(group.targetPath, { withFileTypes: true })
       : [];
     const retained = (skill) => group.desired.has(skill);
@@ -1258,6 +1280,15 @@ export async function planLinks({
     operations,
     blockedPaths,
   };
+}
+
+function safeCanonicalTargetRoot(targetPath) {
+  try {
+    return canonicalTargetRoot(targetPath);
+  } catch (error) {
+    if (['ELOOP', 'ENOTDIR'].includes(error.code)) return null;
+    throw error;
+  }
 }
 
 // Planning and scanning resolve a few paths for every skill in every target. Synchronous calls
@@ -1383,10 +1414,10 @@ async function detectTargets({ vaultPath, device }) {
   const brokenLinks = [];
   const scans = new Map();
   for (const [targetName, targetConfig] of Object.entries(device.targets)) {
-    const scanPath = path.resolve(expandHome(targetConfig.scan_path || targetConfig.path));
+    const { scanPath, scanInfo } = await validateTargetRoot(targetConfig);
     if (!scans.has(scanPath)) {
       const links = [];
-      const skills = await findLocalSkills(scanPath, vaultPath, links);
+      const skills = scanInfo ? await findLocalSkills(scanPath, vaultPath, links) : [];
       scans.set(scanPath, { skills, links });
     }
     const { skills, links } = scans.get(scanPath);
@@ -1415,15 +1446,17 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
   const replaceUnmanagedPaths = [];
   const seen = new Map();
 
+  // Check every root before the first adoption changes the vault or the assignments.
+  const roots = new Map();
+  for (const [name, target] of Object.entries(device.targets)) roots.set(name, await validateTargetRoot(target));
   for (const [targetName, targetConfig] of Object.entries(device.targets)) {
     if (!targetConfig.auto_import) continue;
     const previous = device.detected?.[targetName];
     if (!Array.isArray(previous)) continue;
     const previousKeys = new Set(previous.map(detectedSkillKey));
-    const scanRoot = path.resolve(expandHome(targetConfig.scan_path || targetConfig.path));
-    const skills = await findLocalSkills(scanRoot, vaultPath);
+    const { scanPath: scanRoot, targetPath: installRoot, scanInfo } = roots.get(targetName);
+    const skills = scanInfo ? await findLocalSkills(scanRoot, vaultPath) : [];
     seen.set(targetName, new Set(skills.map(detectedSkillKey)));
-    const installRoot = path.resolve(expandHome(targetConfig.path));
     const canonicalScanRoot = await realpath(scanRoot).catch(() => scanRoot);
     const canonicalInstallRoot = await realpath(installRoot).catch(() => installRoot);
 
@@ -1577,10 +1610,6 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
       throw error;
     });
     if (destination !== null) brokenLinks.push({ path: file, destination });
-  }
-  if (!await exists(root)) {
-    await reportBrokenLink(root);
-    return [];
   }
   const vaultSkills = realpathOrResolve(path.join(vaultPath, 'skills'));
   const ancestors = new Set();
