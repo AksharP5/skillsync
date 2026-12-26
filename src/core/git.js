@@ -520,8 +520,9 @@ async function withBranchUpdate(repoPath, { head, rebased }, apply) {
   if (code !== 0 || !response.includes('commit: ok\n')) throw new Error(`Git could not update HEAD: ${stderr.trim() || response}`);
 }
 
-async function publishCheckout(repoPath, plan, env, beforeWrite) {
+async function publishCheckout(repoPath, plan, env, { units = new Set(), beforeWrite } = {}) {
   const { staged, working, tree, nextIndex } = plan;
+  let undeleted;
   await withBranchUpdate(repoPath, plan, async () => {
     const current = (await git(['write-tree'], repoPath)).stdout.trim();
     if (current !== staged && (beforeWrite || current !== nextIndex)) {
@@ -529,10 +530,15 @@ async function publishCheckout(repoPath, plan, env, beforeWrite) {
     }
     // Two-tree checkout carries forward unrelated edits and refuses to overwrite a third version.
     await git(['read-tree', '-n', '-m', '-u', working, tree], repoPath, { env });
+    // Git can overwrite ignored files without warning. Check under the branch lock,
+    // including when a previous checkout stopped and new files appeared before recovery.
+    for (const unit of await ignoredCollisions(repoPath, tree, env)) units.add(unit);
+    undeleted = await saveConflicts(repoPath, units);
     await beforeWrite?.();
     await git(['read-tree', '-m', '-u', working, tree], repoPath, { env });
     if (current !== nextIndex) await git(['read-tree', '--reset', nextIndex], repoPath);
   });
+  return undeleted;
 }
 
 async function resumeCheckout(repoPath, journal) {
@@ -588,7 +594,7 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
     const working = (await git(['write-tree'], repoPath, { env })).stdout.trim();
     const original = await revision(repoPath, head + '^{tree}');
     const fastForward = base === head && original === working;
-    const units = new Set(fastForward ? await ignoredCollisions(repoPath, remote, env) : []);
+    const units = new Set();
     const { rebased, tree } = fastForward
       ? { rebased: remote, tree: await revision(repoPath, remote + '^{tree}') }
       : await replay(repoPath, path.join(folder, 'vault'), {
@@ -611,16 +617,15 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
     }
     const plan = { head, staged, working, rebased, nextIndex, tree };
     const journal = path.join(root, 'checkout.json');
-    let undeleted;
-    await publishCheckout(repoPath, plan, env, async () => {
-      undeleted = await saveConflicts(repoPath, units);
+    const beforeWrite = async () => {
       // Retain the index version when a file has both staged and unstaged edits.
       if (changed.size && staged !== working && (await paths(staged, working)).some((file) => changed.has(file))) {
         const { stdout } = await git(['stash', 'create'], repoPath);
         if (stdout.trim()) await git(['stash', 'store', '-m', 'autostash', stdout.trim()], repoPath);
       }
       await writePrivateJson(journal, plan);
-    });
+    };
+    const undeleted = await publishCheckout(repoPath, plan, env, { units, beforeWrite });
     await rm(journal);
     return undeleted;
   } finally {
