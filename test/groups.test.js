@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { chmod, lstat, mkdir, readFile, readdir, rmdir, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, link, lstat, mkdir, readFile, readdir, rm, rmdir, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { writeJson } from '../src/core/fs.js';
 import { generateGroups } from '../src/core/groups.js';
 import { saveRegistry } from '../src/core/registry.js';
@@ -327,12 +328,26 @@ test('generation updates an unreadable output and still reports a failed write',
   }
   assert.match(await readFile(index, 'utf8'), /^# Skill groups\n/);
 
-  await chmod(index, 0o000);
+  await writeFile(index, original.replace('# Skill groups', '# Other groups'));
+  await chmod(vaultPath, 0o500);
   try {
-    await assert.rejects(generateGroups({ vaultPath }), { code: 'EACCES', path: index });
+    await assert.rejects(generateGroups({ vaultPath }), { code: 'EACCES' });
   } finally {
-    await chmod(index, 0o600);
+    await chmod(vaultPath, 0o700);
   }
+});
+
+test('regenerating a page never changes another file that shares its contents on disk', async (t) => {
+  const vaultPath = await createVault(t, { team: ['example'] });
+  const page = path.join(vaultPath, 'groups', 'team.md');
+  const notes = path.join(vaultPath, 'my-notes.md');
+  await writeFile(notes, 'Personal notes\n');
+  await rm(page);
+  await link(notes, page);
+
+  await generateGroups({ vaultPath });
+  assert.equal(await readFile(notes, 'utf8'), 'Personal notes\n');
+  assert.match(await readFile(page, 'utf8'), /^# Team/);
 });
 
 test('a folder where a pack page belongs stops generation before any file changes', async (t) => {
@@ -617,4 +632,32 @@ test('the install command on each group page passes the literal pack name to the
     const operands = name.startsWith('-') ? ['--target', 'codex', '--', name] : [name, '--target', 'codex'];
     assert.deepEqual(argv.split('\0'), ['pack', 'install', ...operands, '']);
   }
+});
+
+test('a failed group update leaves the index, manifests and pages together', {
+  skip: !process.getuid || process.getuid() === 0,
+}, async (t) => {
+  const vaultPath = await createVault(t, { team: ['example'], old: ['example'] });
+  const files = ['GROUPS.md', 'groups/team.md', 'packs/team.json', 'groups/old.md', 'packs/old.json'];
+  const snapshot = () => Promise.all(files.map((name) => readFile(path.join(vaultPath, name), 'utf8')));
+  const before = await snapshot();
+  await writeJson(path.join(vaultPath, 'groups.json'), {
+    packs: { team: { title: 'New title', skills: ['example'] }, added: ['example'] },
+  });
+  const groups = path.join(vaultPath, 'groups');
+  await chmod(groups, 0o555);
+  try {
+    await assert.rejects(generateGroups({ vaultPath }), { code: 'EACCES' });
+  } finally {
+    await chmod(groups, 0o755);
+  }
+  assert.deepEqual(await snapshot(), before);
+
+  await scopedMock(t, 'unlink', async (original, file) => {
+    if (file === path.join(vaultPath, 'packs/old.json')) throw new Error('failed to remove old manifest');
+    await original(file);
+  }, () => assert.rejects(generateGroups({ vaultPath }), /failed to remove old manifest/));
+  assert.deepEqual(await snapshot(), before);
+  assert.deepEqual((await readdir(groups)).sort(), ['old.md', 'team.md']);
+  assert.deepEqual((await readdir(path.join(vaultPath, 'packs'))).sort(), ['old.json', 'team.json']);
 });
