@@ -8,7 +8,36 @@ import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
-import { ensureVault } from '../src/core/registry.js';
+import { ensureVault, loadRegistry } from '../src/core/registry.js';
+
+test('the menu picks up changes before browsing and leaves the registry alone on quit', async (t) => {
+  const root = await tempDir(t, 'skillsync-menu-');
+  const vault = path.join(root, 'vault');
+  await initGitVault(vault, path.join(root, 'remote.git'));
+  await ensureVault(vault);
+  await writeCliConfig(root, vault, 'local');
+  const skill = await makeSkill(path.join(vault, 'skills'), 'before');
+  const preload = await writePromptPreload(root, `
+import { rename } from 'node:fs/promises';
+const before = ${JSON.stringify(skill)};
+const after = ${JSON.stringify(path.join(vault, 'skills', 'after'))};
+let first = true;
+export async function select() {
+  if (!first) return 'quit';
+  first = false;
+  await rename(before, after);
+  return 'skills';
+}
+export async function checkbox({ choices }) {
+  console.log('choices: ' + choices.map((choice) => choice.value));
+  await rename(after, before);
+  return null;
+}
+`);
+  const { stdout } = await runCli(root, [], { nodeArgs: ['--import', preload] });
+  assert.match(stdout, /choices: after\n/);
+  assert.deepEqual(Object.keys((await loadRegistry(vault)).skills), ['after']);
+});
 
 test('the menu survives an empty vault, a cancelled answer and a wrong skill folder', async (t) => {
   const root = await tempDir(t, 'skillsync-menu-');
