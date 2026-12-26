@@ -388,14 +388,28 @@ export async function vaultSkillNames(vaultPath) {
   return names.filter((name) => lstatSync(path.join(skillsDir, name, 'SKILL.md'), { throwIfNoEntry: false })?.isFile());
 }
 
-export async function buildRegistry(vaultPath, previousSkills = {}, checkedSkills) {
+// Imports and deletions can finish during vault validation. Recheck membership and validate newcomers.
+async function* checkedSkillNames(vaultPath, checkedSkills) {
   const skillsDir = path.join(vaultPath, 'skills');
-  const registry = emptyRegistry();
-  const ignoredPaths = await ignoredSkillPaths(vaultPath);
   for (const skillName of await skillDirectories(skillsDir)) {
     if (!statSync(path.join(skillsDir, skillName, 'SKILL.md'), { throwIfNoEntry: false })) continue;
-    const readEntry = checkedSkills?.has(skillName) ? entryForCheckedSkill : registryEntryForSkill;
-    registry.skills[skillName] = await readEntry(
+    if (!checkedSkills?.has(skillName)) await checkSkillFolder(path.join(skillsDir, skillName));
+    yield skillName;
+  }
+}
+
+export async function previewSkillNames(vaultPath) {
+  const { skillNames } = await inspectVault(vaultPath, { verifyRegistry: false });
+  const available = new Set();
+  for await (const name of checkedSkillNames(vaultPath, new Set(skillNames))) available.add(name);
+  return available;
+}
+
+export async function buildRegistry(vaultPath, previousSkills = {}, checkedSkills) {
+  const registry = emptyRegistry();
+  const ignoredPaths = await ignoredSkillPaths(vaultPath);
+  for await (const skillName of checkedSkillNames(vaultPath, checkedSkills)) {
+    registry.skills[skillName] = await entryForCheckedSkill(
       vaultPath, skillName, ignoredPaths.get(skillName) ?? [], previousSkills[skillName],
     );
   }
@@ -427,12 +441,10 @@ export async function mergeRegistryConflict(vaultPath) {
   await saveRegistry(vaultPath, await buildRegistry(vaultPath, { ...sides[0], ...sides[1] }));
 }
 
-export async function registryForSync(vaultPath, { dryRun = false } = {}) {
+export async function registryForSync(vaultPath) {
   const { registry: before, skillNames } = await inspectVault(vaultPath, { verifyRegistry: false });
-  // Reuse validation, but list the folders again because imports and deletions can finish during the scan.
-  const previousSkills = dryRun ? {} : before?.skills ?? {};
-  const after = await buildRegistry(vaultPath, previousSkills, new Set(skillNames));
-  return dryRun ? after : refreshIfChanged(vaultPath, before, after);
+  const after = await buildRegistry(vaultPath, before?.skills ?? {}, new Set(skillNames));
+  return refreshIfChanged(vaultPath, before, after);
 }
 
 export async function refreshChangedRegistryEntries(vaultPath) {

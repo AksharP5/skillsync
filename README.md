@@ -672,7 +672,7 @@ Preview local skill adoptions, sharing, conflicts, and projection changes withou
 skillsync sync --dry-run
 ```
 
-Dry run uses the current local vault and leaves vault metadata, assignments, target files, and Git history unchanged.
+Dry run validates the current local vault and checks the files needed to plan changes to managed copies. It skips rebuilding the registry and leaves vault metadata, assignments, target files, and Git history unchanged.
 
 SkillSync checks every destination before applying the plan. It backs up changed skill projections in local Git metadata and restores them if the apply or a later local reconciliation step fails. Copy-mode projections track deployed contents and executable permissions.
 

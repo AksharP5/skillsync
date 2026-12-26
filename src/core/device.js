@@ -36,8 +36,8 @@ import {
   writePrivateJson,
 } from './fs.js';
 import {
-  gitPrivatePath, readInventoryRevision, withMatrixPublication, withVaultContentCache, withVaultReferences,
-  writeMatrixAssignmentBatch,
+  gitPrivatePath, hashSyncedDirectory, ignoredSkillPaths, readInventoryRevision, withMatrixPublication,
+  withVaultContentCache, withVaultReferences, writeMatrixAssignmentBatch,
 } from './git.js';
 import {
   addSkillToVault,
@@ -48,7 +48,7 @@ import {
   hasAmbiguousSkillIdentity,
   loadRegistry,
   loadVaultConfig,
-  registryForSync,
+  previewSkillNames,
   vaultSkillNames,
 } from './registry.js';
 import {
@@ -1175,22 +1175,21 @@ export async function planLinks({
   vaultPath,
   deviceId = defaultDeviceId(),
   discardLocalChanges = false,
-  readOnly = false,
+  preview,
   replaceUnmanagedPaths = [],
   skipBlockedPaths = false,
   requiredSkills = [],
   device: providedDevice,
-  registry: providedRegistry,
-  plannedSourceHashes,
 }) {
-  const device = providedDevice || await loadLocalDevice(vaultPath, deviceId, { ensure: !readOnly });
-  const registry = providedRegistry || await loadRegistry(vaultPath);
+  const device = providedDevice || await loadLocalDevice(vaultPath, deviceId);
+  const registry = preview ? null : await loadRegistry(vaultPath);
   const approvedReplacements = new Set(replaceUnmanagedPaths.map(canonicalTargetRoot));
   const desiredByTarget = new Map();
   const blockedPaths = [];
   for (const [skillName, targets] of Object.entries(device.installed)) {
     assertSafePathSegment(skillName, 'Skill name');
-    if (!Object.hasOwn(registry.skills, skillName)) continue;
+    const registered = preview ? preview.available.has(skillName) : Object.hasOwn(registry.skills, skillName);
+    if (!registered) continue;
     for (const targetName of targets) {
       if (!Object.hasOwn(device.targets, targetName)) {
         const target = `--target ${quoteListName(targetName)}`;
@@ -1209,8 +1208,8 @@ export async function planLinks({
   const operations = [];
   const required = new Set(requiredSkills);
   const blockFor = (skillName) => blockedPathHandler(skipBlockedPaths && !required.has(skillName), blockedPaths);
-  const sourceHashes = new Map(plannedSourceHashes);
-  const shouldRemove = projectionRemovalCheck({ vaultPath, device, registry, discardLocalChanges });
+  const sourceHashes = new Map(preview?.sourceHashes);
+  const shouldRemove = projectionRemovalCheck({ vaultPath, device, registry, preview, discardLocalChanges });
   for (const group of targetGroups.values()) {
     const entries = group.targetInfo
       ? await readdir(group.targetPath, { withFileTypes: true })
@@ -1235,7 +1234,7 @@ export async function planLinks({
       const destination = path.join(group.targetPath, skillName);
       const info = await projectionInfo(destination, vaultPath);
       // Copy protection covers every deployed file, including Git-ignored local files.
-      let sourceHash = registry.skills[skillName].hash;
+      let sourceHash;
       if (group.mode === 'copy' || info.ownedCopy) {
         if (!sourceHashes.has(skillName)) {
           sourceHashes.set(skillName, await hashDirectory(source, { includeExecutableBits: true }));
@@ -1451,14 +1450,12 @@ export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDe
 }
 
 export async function previewSkillSync({ vaultPath, deviceId, discardLocalChanges }) {
-  const registry = await registryForSync(vaultPath, { dryRun: true });
+  const available = await previewSkillNames(vaultPath);
   const device = await loadLocalDevice(vaultPath, deviceId, { ensure: false });
-  const preview = { registry, sourceHashes: new Map(), brokenLinks: [] };
+  const preview = { available, sourceHashes: new Map(), brokenLinks: [] };
   const { adopted, conflicts, replaceUnmanagedPaths } = await runAutoImport({ vaultPath, deviceId, device, preview });
   const plan = await planLinks({
-    vaultPath, deviceId, device, registry, discardLocalChanges, replaceUnmanagedPaths,
-    plannedSourceHashes: preview.sourceHashes,
-    readOnly: true,
+    vaultPath, deviceId, device, preview, discardLocalChanges, replaceUnmanagedPaths,
     skipBlockedPaths: true,
   });
   const brokenLinks = remainingBrokenLinks(preview.brokenLinks, plan.operations);
@@ -1555,7 +1552,7 @@ async function runAutoImport({ vaultPath, deviceId, device, preview }) {
       if (preview) {
         if (status === 'new') {
           preview.sourceHashes.set(name, sourceHash);
-          preview.registry.skills[name] = { path: path.posix.join('skills', name), hash: sourceHash };
+          preview.available.add(name);
         }
         const before = new Set(assignedTargets(device, name));
         await applySkillAssignments(device, [name], targets, { adoptionConflicts });
@@ -1802,8 +1799,9 @@ function recordShortcutLinks(shortcut, source, dependencies) {
   }
 }
 
-function projectionRemovalCheck({ vaultPath, device, registry, discardLocalChanges = false }) {
+function projectionRemovalCheck({ vaultPath, device, registry, preview, discardLocalChanges = false }) {
   let dependencies;
+  let ignoredPaths;
   return async (destination, retained) => {
     const info = await projectionInfo(destination, vaultPath);
     if (!info.ownedCopy) {
@@ -1817,11 +1815,18 @@ function projectionRemovalCheck({ vaultPath, device, registry, discardLocalChang
       }
       return true;
     }
+    // Only a copy missing its original hash needs the registry hash during a preview.
+    const name = path.basename(destination);
+    let sourceHash = registry?.skills[name]?.hash ?? preview?.sourceHashes.get(name);
+    if (!info.copyMarker.source_hash && !sourceHash && preview?.available.has(name)) {
+      ignoredPaths ??= await ignoredSkillPaths(vaultPath);
+      sourceHash = await hashSyncedDirectory(vaultPath, path.join('skills', name), ignoredPaths.get(name) ?? []);
+    }
     const { drifted } = await copyState({
       destination,
       fresh: true,
       marker: info.copyMarker,
-      sourceHash: registry.skills[path.basename(destination)]?.hash,
+      sourceHash,
     });
     if (drifted && !discardLocalChanges) throw copyDriftError(destination);
     return true;

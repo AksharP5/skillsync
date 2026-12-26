@@ -5,12 +5,12 @@ import { appendFile, mkdir, readFile, rename, rm, stat, symlink, utimes, writeFi
 import path from 'node:path';
 
 import { checkVault } from '../src/core/check.js';
-import { addTarget, installSkill, removeTarget } from '../src/core/device.js';
+import { addTarget, installSkill, previewSkillSync, removeTarget, uninstallSkill } from '../src/core/device.js';
 import { hashDirectory } from '../src/core/fs.js';
 import { git, withVaultContentCache } from '../src/core/git.js';
 import { refreshChangedRegistryEntries } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
-import { observeFileReads } from '../test-support/scoped-fs-mock.js';
+import { observeFileReads, scopedMock } from '../test-support/scoped-fs-mock.js';
 import { tempDir } from '../test-support/temp-dir.js';
 
 function settleFiles(t) {
@@ -42,6 +42,46 @@ async function countReads(t, files, operation) {
   }, operation);
   return reads;
 }
+
+test('a sync preview checks a skill that arrived during validation before planning links', async (t) => {
+  const { vaultPath, options, notes } = await createVault(t);
+  const late = path.join(vaultPath, 'skills', 'late');
+  await writeFile(notes, Buffer.alloc(128 * 1024));
+  await scopedMock(t, 'readFile', async (read, file, ...args) => {
+    const bytes = await read(file, ...args);
+    if (file === notes) {
+      await mkdir(late);
+      await symlink('../demo/SKILL.md', path.join(late, 'SKILL.md'));
+    }
+    return bytes;
+  }, () => assert.rejects(previewSkillSync(options), /Skill folder must contain a regular SKILL.md/));
+});
+
+test('a preview hashes only the source needed to remove a copy with an incomplete marker', async (t) => {
+  const { vaultPath, options, notes, copy } = await createVault(t);
+  const other = path.join(vaultPath, 'skills', 'unassigned');
+  await mkdir(other);
+  const file = path.join(other, 'SKILL.md');
+  await writeFile(file, '# Other\n');
+  await uninstallSkill({ ...options, skillName: 'demo' });
+  const markerFile = path.join(path.dirname(copy), '.skillsync-owned.json');
+  const marker = JSON.parse(await readFile(markerFile, 'utf8'));
+  delete marker.source_hash;
+  await writeFile(markerFile, JSON.stringify(marker));
+  await writeFile(path.join(vaultPath, '.gitignore'), '*.local\n');
+  await writeFile(path.join(path.dirname(notes), 'ignored.local'), 'not part of the registry\n');
+
+  const reads = await countReads(t, [file], async () => {
+    const plan = await previewSkillSync(options);
+    assert.deepEqual(plan.operations.map(({ destination }) => destination), [path.dirname(copy)]);
+  });
+  assert.equal(reads, 1);
+  await writeFile(notes, 'new source without a registry refresh\n');
+  const preview = await previewSkillSync(options);
+  assert.deepEqual(preview.operations, []);
+  assert.match(preview.blockedPaths[0], /Managed copy has local changes/);
+  assert.equal(await readFile(copy, 'utf8'), 'first version\n');
+});
 
 test('sync reads a settled skill once, then notices edits that keep its size and modification time', async (t) => {
   const { vaultPath, options, notes, copy } = await createVault(t);
