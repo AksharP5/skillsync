@@ -564,12 +564,32 @@ test('a retried pull protects a new nested repository only while it obstructs th
   const head = (await git(['rev-parse', 'HEAD'], nested)).stdout;
   await assert.rejects(pullRebase(vaultPath), /nested Git repository draft[/]local/);
 
-  const unrelated = path.join(vaultPath, 'unrelated');
+  // Replacing a tracked file the incoming commit leaves alone is unrelated.
+  const unrelated = skillFile(vaultPath, 'alpha', 'tool.md');
+  await rm(unrelated);
   await rename(draft, unrelated);
   await pullRebase(vaultPath);
   assert.equal(await readFile(draft, 'utf8'), 'incoming\n');
   assert.equal((await git(['rev-parse', 'HEAD'], path.join(unrelated, 'local'))).stdout, head);
   assert.equal(await readFile(path.join(unrelated, 'local', 'notes'), 'utf8'), 'private\n');
+});
+
+test('recovery leaves a worktree intact when its original repository has moved', async (t) => {
+  const { vaultPath, other } = await twoDevices(t);
+  await writeFile(path.join(other, 'draft'), 'incoming\n');
+  await commitAll(other, 'publish draft');
+  await git(['push', '--quiet'], other);
+  await assert.rejects(interruptPull(vaultPath, 'before writing'), /interrupted checkout/);
+
+  const nested = path.join(vaultPath, 'draft', 'local');
+  await git(['worktree', 'add', '--quiet', '--detach', nested], other);
+  const metadata = await readFile(path.join(nested, '.git'), 'utf8');
+  await writeFile(path.join(nested, 'notes'), 'unsaved notes\n');
+  await rename(other, other + '-moved');
+
+  await assert.rejects(pullRebase(vaultPath), /nested Git repository draft[/]local/);
+  assert.equal(await readFile(path.join(nested, 'notes'), 'utf8'), 'unsaved notes\n');
+  assert.equal(await readFile(path.join(nested, '.git'), 'utf8'), metadata);
 });
 
 for (const [incoming, nestedPath, exclude] of [

@@ -388,34 +388,47 @@ async function matchesCheckout(repoPath, file, entry) {
   return (await git(['hash-object', '--no-filters', '--', file], repoPath)).stdout.trim() === oid;
 }
 
-function nestedRepositoryError(folder) {
-  return new Error(`Cannot pull over nested Git repository ${folder}. Move it outside the vault and retry.`);
-}
-
-// Nested checkouts can become gitlinks, hidden from ls-files --others. Compare
-// the two trees passed to read-tree. A rebuilt index also includes unrelated
-// edits made since the interruption.
+// Git may stage a checkout as a gitlink, ordinary files, or nothing at all.
+// Inspect the directories read-tree will touch, including everything below
+// a directory that an incoming file will replace.
 async function protectNestedCheckouts(repoPath, working, tree) {
   const { stdout } = await git([
-    'diff-tree', '-r', '--no-renames', '--ignore-submodules=none', '--name-only', '-z', working, tree, '--',
+    'diff-tree', '-r', '--no-renames', '--ignore-submodules=none', '--name-status', '-z', working, tree, '--',
   ], repoPath);
   const checked = new Set();
-  for (const file of stdout.split('\0')) {
-    if (!file) continue;
+  function checkDirectory(relative) {
+    if (checked.has(relative)) return true;
+    const folder = path.join(repoPath, relative);
+    if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return false;
+    // A linked worktree has a .git file. A leftover .git directory can
+    // contain only ignored files that normal deletion recovery must save.
+    const metadata = path.join(folder, '.git');
+    const marker = lstatSync(metadata, { throwIfNoEntry: false });
+    if (marker && (!marker.isDirectory() || lstatSync(path.join(metadata, 'HEAD'), { throwIfNoEntry: false }))) {
+      throw new Error(`Cannot pull over nested Git repository ${relative}. Move it outside the vault and retry.`);
+    }
+    checked.add(relative);
+    return true;
+  }
+
+  const entries = stdout.split('\0');
+  const replaced = [];
+  for (let i = 0; i + 1 < entries.length; i += 2) {
+    const status = entries[i];
+    const file = entries[i + 1];
     let relative = '';
     for (const part of file.split('/')) {
       relative = relative ? `${relative}/${part}` : part;
-      if (checked.has(relative)) continue;
-      const folder = path.join(repoPath, relative);
-      if (!lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) break;
-      // A linked worktree has a .git file. A leftover .git directory can
-      // contain only ignored files that normal deletion recovery must save.
-      const metadata = path.join(folder, '.git');
-      const marker = lstatSync(metadata, { throwIfNoEntry: false });
-      if (marker && (!marker.isDirectory() || lstatSync(path.join(metadata, 'HEAD'), { throwIfNoEntry: false }))) {
-        throw nestedRepositoryError(relative);
-      }
-      checked.add(relative);
+      if (!checkDirectory(relative)) break;
+      if (relative === file && status !== 'D') replaced.push(relative);
+    }
+  }
+  while (replaced.length) {
+    const directory = replaced.pop();
+    for (const entry of await readdir(path.join(repoPath, directory), { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const child = path.join(directory, entry.name);
+      if (checkDirectory(child)) replaced.push(child);
     }
   }
 }
@@ -423,16 +436,10 @@ async function protectNestedCheckouts(repoPath, working, tree) {
 // Git silently replaces ignored files, even when a directory on one side is a file on the other.
 async function ignoredCollisions(repoPath, tree, env, resuming = false) {
   const { stdout } = await git(['ls-files', '--others', '-z'], repoPath, { env });
-  // Rebuilding the index can stage a new nested checkout as a gitlink.
-  // A file replacing its parent would silently remove the whole checkout.
-  const gitlinks = [];
-  if (resuming) {
-    const { stdout: index } = await git(['ls-files', '--stage', '-z'], repoPath, { env });
-    for (const entry of index.split('\0')) {
-      if (entry.startsWith('160000 ')) gitlinks.push(entry.slice(entry.indexOf('\t') + 1));
-    }
-  }
-  if (!stdout && !gitlinks.length) return [];
+  // Git lists nested repositories with a trailing slash. The checkout
+  // preflight checks them directly, even when Git omits them here.
+  const untracked = stdout.split('\0').filter((file) => file && !file.endsWith('/'));
+  if (!untracked.length) return [];
   const ignoreCase = await git(['config', '--bool', 'core.ignorecase'], repoPath)
     .then(({ stdout }) => stdout.trim() === 'true', () => false);
   const spelling = ignoreCase ? (file) => file.normalize('NFC').toLowerCase() : (file) => file;
@@ -449,19 +456,8 @@ async function ignoredCollisions(repoPath, tree, env, resuming = false) {
     }
     return null;
   };
-  for (const folder of gitlinks) {
-    if (fileAncestor(folder)) throw nestedRepositoryError(folder);
-  }
   const collisions = new Set();
-  for (const file of stdout.split('\0').filter(Boolean)) {
-    // Git reports an untracked or ignored nested Git repository with a trailing slash.
-    if (file.endsWith('/')) {
-      const nested = file.slice(0, -1);
-      if (paths.has(spelling(nested)) || fileAncestor(nested)) {
-        throw nestedRepositoryError(nested);
-      }
-      continue;
-    }
+  for (const file of untracked) {
     const entry = paths.get(spelling(file));
     if (entry && (!resuming || !await matchesCheckout(repoPath, file, entry))) collisions.add(conflictUnit(file));
     const parent = fileAncestor(file);
@@ -605,9 +601,9 @@ async function publishCheckout(repoPath, plan, env, { units = new Set(), beforeW
     if (current !== staged && (beforeWrite || current !== nextIndex)) {
       throw new Error('The vault index changed during sync. Check your staged changes before retrying.');
     }
-    await protectNestedCheckouts(repoPath, working, tree);
     // Two-tree checkout carries forward unrelated edits and refuses to overwrite a third version.
     await git(['read-tree', '-n', '-m', '-u', working, tree], repoPath, { env });
+    await protectNestedCheckouts(repoPath, working, tree);
     // Git can overwrite ignored files without warning. Check under the branch lock,
     // including when a previous checkout stopped and new files appeared before recovery.
     for (const unit of await ignoredCollisions(repoPath, tree, env, !beforeWrite)) units.add(unit);
