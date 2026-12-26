@@ -2,7 +2,7 @@ import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, readdir, realpath, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
 
@@ -262,4 +262,52 @@ test('connect accepts its own checkout when Git rewrites the vault URL to a mirr
     GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`, GIT_CONFIG_VALUE_0: 'https://github.com/test/skills',
   });
   assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, vaultPath);
+});
+
+test('connecting through a link to a checkout saves the checkout, so later syncs work', async (t) => {
+  const { root, configPath, cli } = await fixture(t);
+  const checkout = path.join(root, 'checkout');
+  await cli(['connect', 'test/skills', '--path', checkout], { GIT_ALLOW_PROTOCOL: 'file' });
+  await rm(configPath);
+  const link = path.join(root, 'link');
+  await symlink(checkout, link);
+  await cli(['connect', 'test/skills', '--path', link], { GIT_ALLOW_PROTOCOL: 'file' });
+  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, await realpath(checkout));
+  await cli(['sync', '--no-pull'], { GIT_ALLOW_PROTOCOL: 'file' });
+});
+
+test('setup follows a link at the default checkout path even without a saved config', async (t) => {
+  const { root, configPath, vaultPath, cli } = await fixture(t);
+  await rm(configPath);
+  await mkdir(path.join(root, '.skillsync'));
+  await symlink(vaultPath, path.join(root, '.skillsync', 'repo'), 'dir');
+
+  await cli(['setup', '--repo', 'test/skills', '--yes'], { GIT_ALLOW_PROTOCOL: 'file' });
+  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, await realpath(vaultPath));
+  await cli(['sync', '--no-pull'], { GIT_ALLOW_PROTOCOL: 'file' });
+});
+
+test('reconnecting repairs a saved checkout link and preserves the device and its managed copies', async (t) => {
+  const { root, configPath, vaultPath, deviceId, cli } = await fixture(t);
+  const link = path.join(root, 'saved-link');
+  await symlink(vaultPath, link, 'dir');
+  await saveConfig({ repoPath: link, deviceId }, configPath);
+
+  await cli(['connect', 'test/skills', '--path', vaultPath], { GIT_ALLOW_PROTOCOL: 'file' });
+  const saved = JSON.parse(await readFile(configPath, 'utf8'));
+  assert.equal(saved.deviceId, deviceId);
+  assert.equal(saved.repoPath, vaultPath);
+  await cli(['sync', '--no-pull'], { GIT_ALLOW_PROTOCOL: 'file' });
+  assert.match((await cli(['installed'])).stdout, /copy from/);
+});
+
+test('reconnecting keeps the saved spelling when only the checkout parent is a link', async (t) => {
+  const { root, configPath, cli } = await fixture(t);
+  const parent = path.join(root, 'parent');
+  await symlink(root, parent, 'dir');
+  const checkout = path.join(parent, 'another');
+  await cli(['connect', 'test/skills', '--path', checkout], { GIT_ALLOW_PROTOCOL: 'file' });
+  await cli(['connect', 'test/skills', '--path', await realpath(checkout)], { GIT_ALLOW_PROTOCOL: 'file' });
+  assert.equal(JSON.parse(await readFile(configPath, 'utf8')).repoPath, checkout);
+  await cli(['sync', '--no-pull'], { GIT_ALLOW_PROTOCOL: 'file' });
 });
