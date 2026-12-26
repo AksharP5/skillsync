@@ -1463,7 +1463,25 @@ export async function previewSkillSync({ vaultPath, deviceId, discardLocalChange
     readOnly: true,
     skipBlockedPaths: true,
   });
-  return { ...plan, autoImported: adopted, autoImportConflicts: conflicts, brokenLinks: preview.brokenLinks };
+  const brokenLinks = remainingBrokenLinks(preview.brokenLinks, plan.operations);
+  return { ...plan, autoImported: adopted, autoImportConflicts: conflicts, brokenLinks };
+}
+
+function remainingBrokenLinks(links, operations) {
+  if (!links.length || !operations.length) return links;
+  // Scan and install roots can be aliases. Resolve the parent without following the broken link.
+  const entryPath = (file) => path.join(realpathOrResolve(path.dirname(file)), path.basename(file));
+  const removed = new Set(operations
+    .filter(({ change }) => change === 'replace' || change === 'remove')
+    .map(({ destination }) => entryPath(destination)));
+  return links.filter((link) => {
+    let file = entryPath(link.path);
+    while (file !== path.dirname(file)) {
+      if (removed.has(file)) return false;
+      file = path.dirname(file);
+    }
+    return true;
+  });
 }
 
 async function runAutoImport({ vaultPath, deviceId, device, preview }) {
