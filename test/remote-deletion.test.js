@@ -565,6 +565,28 @@ test('a fast-forward removing multiple skills backs up only folders with local f
   ]);
 });
 
+test('a deleted non-UTF-8 Git path cannot claim a local folder named with a replacement character', {
+  skip: process.platform !== 'linux',
+}, async (t) => {
+  const { local, other, options } = await deletionFixture(t, { ignore: 'none' });
+  const folder = Buffer.concat([Buffer.from(path.join(other, 'skills', 'name-')), Buffer.from([0xff])]);
+  const file = Buffer.concat([folder, Buffer.from('/SKILL.md')]);
+  await mkdir(folder);
+  await writeFile(file, '# Legacy skill\n');
+  await commitAllIfChanged(other, 'add legacy skill');
+  await git(['push'], other);
+  await git(['pull', '--ff-only'], local);
+  await fs.unlink(file);
+  await commitAllIfChanged(other, 'retire legacy skill');
+  await git(['push'], other);
+
+  const unrelated = path.join(local, 'skills', 'name-\uFFFD');
+  await mkdir(unrelated);
+  await writeFile(path.join(unrelated, 'cache.bin'), cache);
+  await assert.rejects(syncVault(options), /regular SKILL\.md file: skills\/name-\uFFFD/);
+  assert.deepEqual(await readFile(path.join(unrelated, 'cache.bin')), cache);
+});
+
 test('remote deletion still rejects unrelated malformed local folders before projection cleanup', async (t) => {
   const fixture = await deletionFixture(t);
   const unmanaged = path.join(fixture.local, 'skills', 'unmanaged');
