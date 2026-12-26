@@ -727,7 +727,7 @@ async function removeOwnedTargetProjections({ vaultPath, device, name, afterAppl
       for (const skillName of entries) {
         if (retained(skillName)) continue;
         const destination = path.join(targetPath, skillName);
-        if (!await shouldRemoveProjection({ vaultPath, registry, destination, retained })) continue;
+        if (!await shouldRemoveProjection({ vaultPath, device, registry, destination, retained })) continue;
         operations.push({ type: 'remove', destination, skillName, targetNames: [name] });
       }
       return operations;
@@ -1216,7 +1216,7 @@ export async function planLinks({
       if (retained(entry.name)) continue;
       const destination = path.join(group.targetPath, entry.name);
       if (!await shouldRemoveProjection({
-        vaultPath, registry, destination, retained, discardLocalChanges,
+        vaultPath, device, registry, destination, retained, discardLocalChanges,
       }).catch(blockFor(entry.name))) continue;
       operations.push({
         type: 'remove',
@@ -1726,11 +1726,44 @@ async function copyState({ destination, marker, sourceHash }) {
   };
 }
 
+// Only follow shortcuts that currently deliver this skill. A direct projection
+// being removed is itself the first link, so check dependencies after that hop.
+function dependentShortcut(device, destination, source) {
+  const targets = assignedTargets(device, path.basename(source));
+  if (!targets.length) return null;
+  const removed = lstatSync(destination, { bigint: true });
+  for (const name of targets) {
+    const target = device.targets[name];
+    if (!target?.path || target.mode === 'copy') continue;
+    const shortcut = path.join(expandHome(target.path), path.basename(source));
+    if (reachablePath(shortcut) !== source) continue;
+    const seen = new Set();
+    let current = shortcut;
+    while (true) {
+      const entry = lstatSync(current, { bigint: true });
+      if (!entry.isSymbolicLink()) break;
+      if (current !== shortcut && entry.dev === removed.dev && entry.ino === removed.ino) return shortcut;
+      const key = `${entry.dev}:${entry.ino}`;
+      if (seen.has(key)) break;
+      seen.add(key);
+      current = symlinkDestination(current, readlinkSync(current));
+    }
+  }
+  return null;
+}
+
 async function shouldRemoveProjection({
-  vaultPath, registry, destination, retained, discardLocalChanges = false,
+  vaultPath, device, registry, destination, retained, discardLocalChanges = false,
 }) {
   const info = await projectionInfo(destination, vaultPath);
-  if (!info.ownedCopy) return info.ownedSymlink && !retained(path.basename(info.resolved));
+  if (!info.ownedCopy) {
+    if (!info.ownedSymlink || retained(path.basename(info.resolved))) return false;
+    const shortcut = info.reachable && dependentShortcut(device, destination, info.resolved);
+    if (shortcut) {
+      throw blockedPathError(`Removing ${destination} would break the assigned shortcut ${shortcut}. Move the shortcut aside and run skillsync sync to install a direct link.`);
+    }
+    return true;
+  }
   forgetContent();
   const { drifted } = await copyState({
     destination,
@@ -1759,6 +1792,11 @@ function reachablePath(targetPath) {
   }
 }
 
+function symlinkDestination(targetPath, linked) {
+  // Keep ".." intact so the filesystem resolves it relative to the physical parent.
+  return path.isAbsolute(linked) ? linked : path.dirname(targetPath) + path.sep + linked;
+}
+
 function symlinkInfo(targetPath, vaultPath) {
   try {
     const linked = readlinkSync(targetPath);
@@ -1773,9 +1811,8 @@ function symlinkInfo(targetPath, vaultPath) {
       ];
     const vaultSkills = path.resolve(vaultPath, 'skills');
     const canonicalVaultSkills = realpathOrResolve(vaultSkills);
-    // A shortcut through another agent resolves to the same skill. Check the parent of
-    // the first hop, letting the filesystem resolve ".." through any directory aliases.
-    const firstHop = path.isAbsolute(linked) ? linked : path.dirname(targetPath) + path.sep + linked;
+    // A shortcut through another agent resolves to the same skill but belongs to the user.
+    const firstHop = symlinkDestination(targetPath, linked);
     const direct = canonical && reachablePath(path.dirname(firstHop)) !== canonicalVaultSkills
       ? null
       : candidates.find((candidate) => [vaultSkills, canonicalVaultSkills].includes(path.dirname(candidate)));

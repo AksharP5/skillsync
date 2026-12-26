@@ -505,6 +505,8 @@ If a skill folder or its `SKILL.md` links to a missing file or loops back on its
 
 `scan --json` lists these warnings in `brokenLinks` with `target`, `path` and `destination`. Link paths stay on this device and never enter the shared inventory.
 
+If removing a managed link would break another assigned shortcut, SkillSync keeps the link and reports both paths. Move the shortcut aside and run `skillsync sync` to give the other agent a direct link. You can then retry the removal.
+
 If the target or scan folder itself is a broken link, a symlink loop, or a regular file, SkillSync stops and shows the path to repair. This preserves the last inventory until the folder is accessible again. You can still configure a folder before creating it or point to a working directory symlink.
 
 ## Manage another device
