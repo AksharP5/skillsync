@@ -1117,6 +1117,16 @@ async function groupTargetRoots(targets, desiredByTarget = new Map()) {
   return targetGroups;
 }
 
+function shellArgument(value) {
+  return /^[a-zA-Z0-9_.-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+export function quoteListName(name) {
+  // The CLI rejects option values beginning with a dash before trimming list items.
+  const value = name.startsWith('-') ? ' ' + name : name;
+  return shellArgument(value.replaceAll(',', '\\,'));
+}
+
 export async function planLinks({
   vaultPath,
   deviceId = defaultDeviceId(),
@@ -1138,7 +1148,10 @@ export async function planLinks({
     if (!Object.hasOwn(registry.skills, skillName)) continue;
     for (const targetName of targets) {
       if (!Object.hasOwn(device.targets, targetName)) {
-        blockedPaths.push(`${skillName} is assigned to ${targetName}, which this device no longer has. Add the target again or run skillsync uninstall ${skillName} --target ${targetName}.`);
+        const target = `--target ${quoteListName(targetName)}`;
+        const skill = shellArgument(skillName);
+        const args = skillName.startsWith('-') ? `${target} -- ${skill}` : `${skill} ${target}`;
+        blockedPaths.push(`${skillName} is assigned to ${targetName}, which this device no longer has. Add the target again or run skillsync uninstall ${args}.`);
         continue;
       }
       if (!desiredByTarget.has(targetName)) desiredByTarget.set(targetName, new Set());

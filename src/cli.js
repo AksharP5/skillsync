@@ -21,6 +21,7 @@ import {
   managedProjections,
   migrateLegacyLocalPathState,
   planLinks,
+  quoteListName,
   removeTarget,
   rollbackLinks,
   setDeviceAutoImport,
@@ -136,6 +137,11 @@ class InputError extends Error {}
 const skillNameArg = segment('Skill name');
 const deviceIdArg = segment('Device ID');
 const targetNameArg = segment('Target name');
+// Options that take several targets separate them with commas.
+function newTargetNameArg(value, usage) {
+  if (value.includes(',')) throw new InputError(`Target name cannot contain a comma: ${value}. ${usage}`);
+  return targetNameArg(value, usage);
+}
 const targetList = listArgument('targets', 'target', targetNameArg);
 const packNameArg = segment('Pack name');
 const pluginProfileArg = segment('Plugin profile');
@@ -314,7 +320,7 @@ const commands = {
     subcommands: {
       add: {
         usage: 'skillsync target add <name> <path> [--mode symlink|copy] [--scan-path path] [--no-auto-adopt]',
-        operands: [targetNameArg, pathArgument],
+        operands: [newTargetNameArg, pathArgument],
         options: { '--mode': oneOf('symlink', 'copy'), '--scan-path': text, '--no-auto-adopt': true, '--no-auto-import': '--no-auto-adopt' },
       },
       remove: { usage: 'skillsync target remove <name>', operands: [targetNameArg] },
@@ -436,8 +442,16 @@ function parseArguments(spec, tokens, name) {
       } else {
         // Keep the spelling for diagnostics and collect all aliases in order.
         flags[token] = true;
-        const items = flags[option.key] ??= new Set();
-        for (const item of option.parse(value, usage, token)) items.add(item);
+        const { items, list } = option.parse(value, usage, token);
+        const selected = flags[option.key] ??= new Set();
+        for (const item of items) selected.add(item);
+        if (list) {
+          const lists = flags.lists ??= {};
+          const occurrences = lists[option.key] ??= [];
+          occurrences.push(list);
+          // Empty entries are ignored for selection, but can occur in names like a,,b.
+          if (items.length !== list.length) occurrences.push(items);
+        }
       }
       continue;
     }
@@ -496,15 +510,30 @@ function oneOf(...values) {
 }
 
 function listArgument(key, label, validate) {
+  const allowLiteralCommas = ['targets', 'skills', 'exclude'].includes(key);
   return {
     key,
     parse(value, usage, flag) {
-      const items = value.split(',').map((item) => item.trim()).filter(Boolean);
+      const parts = value.split(allowLiteralCommas ? /(?<!\\),/ : ',').map((item) => item.trim().replaceAll('\\,', ','));
+      const items = parts.filter(Boolean);
       if (!items.length) throw new InputError(`Expected at least one ${label} for ${flag}. ${usage}`);
       if (validate) for (const item of items) validate(item, usage);
-      return items;
+      return { items, list: allowLiteralCommas && parts.length > 1 ? parts : null };
     },
   };
+}
+
+function checkListNames(flags, key, names, option) {
+  const lists = flags.lists?.[key];
+  if (!lists) return;
+  for (const name of names) {
+    if (!name.includes(',')) continue;
+    const parts = name.split(',').map((part) => part.trim());
+    for (const list of lists) {
+      if (!list.some((_, start) => parts.every((part, i) => list[start + i] === part))) continue;
+      throw new InputError(`Ambiguous ${option} list. Use ${option} ${quoteListName(name)} for one name or repeat ${option} for separate names.`);
+    }
+  }
 }
 
 function text(value, usage) {
@@ -1021,10 +1050,11 @@ async function packCommand({ subcommand, args: [packName], flags }) {
     return;
   }
   if (subcommand === 'install') {
-    const targets = selectedTargets(flags);
+    const device = flags.lists?.targets ? await loadLocalDevice(config.repoPath, config.deviceId) : null;
+    const targets = selectedTargets(flags, device);
     const pack = await loadPack(config, packName);
     if (!pack.skills.length) {
-      if (targets) validateRequestedTargets(await loadLocalDevice(config.repoPath, config.deviceId), targets);
+      if (targets) validateRequestedTargets(device ?? await loadLocalDevice(config.repoPath, config.deviceId), targets);
       console.log(`Pack ${pack.name} has no skills.`);
       return;
     }
@@ -1828,6 +1858,9 @@ async function addRemoteSkills(source, flags, menuConfig) {
   try {
     const discovered = await discoverSkillFolders(cloned.path, { fullDepth });
     if (!discovered.length) throw new Error(`No SKILL.md files found in ${source}`);
+    if (flags.lists?.skills) {
+      checkListNames(flags, 'skills', discovered.flatMap((skill) => [skill.name, path.basename(skill.path)]), '--skill');
+    }
     const matching = selectDiscoveredSkills(discovered, wanted);
 
     if (listOnly) {
@@ -1919,10 +1952,10 @@ async function chooseImportSource() {
 async function install({ args: [skillName], flags }) {
   const config = await loadConfig();
   const deviceId = requestedDeviceId(config, flags);
-  const targets = selectedTargets(flags);
   await configured({ config });
   await pullBeforeRemoteEdit(config, deviceId);
-  await requireKnownDevice(config.repoPath, deviceId);
+  const device = await requireKnownDevice(config.repoPath, deviceId);
+  const targets = selectedTargets(flags, device);
   await installSkill({ vaultPath: config.repoPath, deviceId, skillName, targets });
   await publishLocalChanges(config, [skillName]);
   if (!Object.hasOwn((await loadRegistry(config.repoPath)).skills, skillName)) {
@@ -1939,14 +1972,15 @@ async function install({ args: [skillName], flags }) {
 async function uninstall({ args: [skillName], flags }) {
   const config = await loadConfig();
   const deviceId = requestedDeviceId(config, flags);
-  const targets = selectedTargets(flags);
   await configured({ config });
   await pullBeforeRemoteEdit(config, deviceId);
   const device = await requireKnownDevice(config.repoPath, deviceId);
   // A target the device doesn't have is a typo, unless it was removed while another device assigned the skill to it.
+  const assigned = assignedTargets(device, skillName);
+  const targets = selectedTargets(flags, device, assigned);
   const unknown = targets?.find((name) => !isGlobalInstallTarget(name)
     && !Object.hasOwn(device.targets, name)
-    && !assignedTargets(device, skillName).includes(name));
+    && !assigned.includes(name));
   if (unknown) throw new Error(`Unknown target on ${deviceId}: ${unknown}`);
   const { removed } = await unassignSkills({
     vaultPath: config.repoPath,
@@ -1983,13 +2017,15 @@ async function deleteSkill({ args: [skillName], flags: { '--yes': yes } }) {
   console.log(`Deleted ${skillName} from the vault.`);
 }
 
-function selectedTargets({ targets, '--global': global }) {
+function selectedTargets(flags, device, assigned = []) {
+  const { targets, '--global': global } = flags;
+  if (flags.lists?.targets) checkListNames(flags, 'targets', [...Object.keys(device.targets), ...assigned], '--target');
   return global ? ['global', ...(targets || []).filter((name) => name !== 'global')] : targets;
 }
 
 async function chooseInstallTargets(config, flags) {
-  const explicit = selectedTargets(flags);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
+  const explicit = selectedTargets(flags, device);
   const available = Object.keys(device.targets || {}).sort();
   if (explicit?.includes('*') || flags['--all-targets']) {
     const targets = [...new Set([...available, ...(explicit || []).filter((target) => target !== '*')])];
@@ -2083,6 +2119,14 @@ async function shareCommand({ subcommand, flags }) {
     const device = await loadLocalDevice(config.repoPath, config.deviceId, { ensure: false });
     printSharing(device.sharing);
     return;
+  }
+  if (flags.lists?.targets) {
+    const device = await loadLocalDevice(config.repoPath, config.deviceId, { ensure: false });
+    checkListNames(flags, 'targets', Object.keys(device.targets), '--target');
+  }
+  if (flags.lists?.exclude) {
+    const registry = await loadRegistry(config.repoPath);
+    checkListNames(flags, 'exclude', Object.keys(registry.skills), '--exclude');
   }
   const result = await setSkillSharing({
     ...options,
@@ -3219,7 +3263,7 @@ async function targetsScreen(config) {
     await target({
       config,
       subcommand: 'add',
-      args: [targetNameArg(name), pathArgument(promptPath(targetPath), `Usage: ${usage}`)],
+      args: [newTargetNameArg(name, `Usage: ${usage}`), pathArgument(promptPath(targetPath), `Usage: ${usage}`)],
       flags: {
         '--scan-path': scanPath ? promptOption(promptPath(scanPath), '--scan-path', usage) : undefined,
         '--no-auto-adopt': !autoAdopt,
