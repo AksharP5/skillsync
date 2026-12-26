@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmod, cp, mkdir, mkdtemp, readdir, realpath, rm } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readdir, readlink, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { withContentCache } from './content-cache.js';
@@ -373,8 +373,22 @@ async function revision(repoPath, name) {
   return stdout.trim();
 }
 
+// An interrupted checkout may already have written the incoming file. Compare
+// raw bytes so Git clean filters cannot hide edits to an ignored file.
+async function matchesCheckout(repoPath, file, entry) {
+  const [mode, , oid] = entry.split(' ');
+  const location = path.join(repoPath, file);
+  const info = await pathInfo(location);
+  if (info?.isSymbolicLink() && mode === '120000') {
+    const input = await readlink(location, 'buffer');
+    return (await git(['hash-object', '--stdin'], repoPath, { input })).stdout.trim() === oid;
+  }
+  if (!info?.isFile() || mode !== (info.mode & 0o100 ? '100755' : '100644')) return false;
+  return (await git(['hash-object', '--no-filters', '--', file], repoPath)).stdout.trim() === oid;
+}
+
 // Git silently replaces ignored files, even when a directory on one side is a file on the other.
-async function ignoredCollisions(repoPath, tree, env) {
+async function ignoredCollisions(repoPath, tree, env, resuming = false) {
   const { stdout } = await git(['ls-files', '--others', '-z'], repoPath, { env });
   if (!stdout) return [];
   const ignoreCase = await git(['config', '--bool', 'core.ignorecase'], repoPath)
@@ -383,11 +397,13 @@ async function ignoredCollisions(repoPath, tree, env) {
   const { stdout: files } = await git(['ls-tree', '-r', '-t', '-z', tree], repoPath);
   const paths = new Map();
   for (const entry of files.split('\0').filter(Boolean)) {
-    paths.set(spelling(entry.slice(entry.indexOf('\t') + 1)), !entry.startsWith('040000 '));
+    const tab = entry.indexOf('\t');
+    paths.set(spelling(entry.slice(tab + 1)), entry.slice(0, tab));
   }
   const fileAncestor = (file) => {
     for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
-      if (paths.get(spelling(parent))) return parent;
+      const entry = paths.get(spelling(parent));
+      if (entry && !entry.startsWith('040000 ')) return parent;
     }
     return null;
   };
@@ -401,7 +417,8 @@ async function ignoredCollisions(repoPath, tree, env) {
       }
       continue;
     }
-    if (paths.has(spelling(file))) collisions.add(conflictUnit(file));
+    const entry = paths.get(spelling(file));
+    if (entry && (!resuming || !await matchesCheckout(repoPath, file, entry))) collisions.add(conflictUnit(file));
     const parent = fileAncestor(file);
     if (parent) collisions.add(conflictUnit(parent));
   }
@@ -547,7 +564,7 @@ async function publishCheckout(repoPath, plan, env, { units = new Set(), beforeW
     await git(['read-tree', '-n', '-m', '-u', working, tree], repoPath, { env });
     // Git can overwrite ignored files without warning. Check under the branch lock,
     // including when a previous checkout stopped and new files appeared before recovery.
-    for (const unit of await ignoredCollisions(repoPath, tree, env)) units.add(unit);
+    for (const unit of await ignoredCollisions(repoPath, tree, env, !beforeWrite)) units.add(unit);
     undeleted = await saveConflicts(repoPath, units);
     await beforeWrite?.();
     await git(['read-tree', '-m', '-u', working, tree], repoPath, { env });

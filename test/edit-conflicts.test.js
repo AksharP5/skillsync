@@ -1,7 +1,7 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, readdir, readlink, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, readdir, readlink, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
@@ -491,10 +491,13 @@ test('an unrelated pull preserves a staged directory-to-file replacement', async
   assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, 'A  docs\nD  docs/a.md\nD  docs/b.md\n');
 });
 
-for (const interrupted of [false, true]) {
-  test(`a pull saves an ignored file created ${interrupted ? 'after interruption' : 'during checkout'}`, async (t) => {
+for (const stage of ['during checkout', 'before writing', 'after writing']) {
+  test(`a pull backs up only local edits to ignored files when interrupted ${stage}`, async (t) => {
     const { vaultPath, other, options } = await twoDevices(t);
-    await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), 'draft.md\n');
+    await writeFile(path.join(vaultPath, '.git', 'info', 'exclude'), 'draft.md\nclean.md\nalias.md\nrun.sh\n');
+    await writeFile(path.join(other, 'clean.md'), 'unchanged\n');
+    if (stage === 'after writing') await symlink('clean.md', path.join(other, 'alias.md'));
+    await writeFile(path.join(other, 'run.sh'), 'exit 0\n', { mode: 0o755 });
     await writeFile(path.join(other, 'draft.md'), 'published\n');
     await commitAll(other, 'publish the draft');
     await git(['push', '--quiet'], other);
@@ -503,11 +506,12 @@ for (const interrupted of [false, true]) {
     await mkdir(bin);
     const actualGit = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
     await writeFile(path.join(bin, 'git'), `#!/bin/sh
-if [ "$1 $2 $3" = 'read-tree -m -u' ] && [ "$INTERRUPT" = yes ]; then
+if [ "$1 $2 $3" = 'read-tree -m -u' ] && [ "$STAGE" != "during checkout" ]; then
+  if [ "$STAGE" = "after writing" ]; then "$REAL_GIT" "$@" || exit $?; fi
   echo "interrupted checkout" >&2
   exit 1
 fi
-if [ "$1 $2 $3 $4" = 'read-tree -n -m -u' ] && [ "$INTERRUPT" = no ]; then
+if [ "$1 $2 $3 $4" = 'read-tree -n -m -u' ] && [ "$STAGE" = "during checkout" ]; then
   echo 'local edit' > draft.md
 fi
 exec "$REAL_GIT" "$@"
@@ -517,21 +521,27 @@ exec "$REAL_GIT" "$@"
       await pullRebase(${JSON.stringify(vaultPath)});
     `;
     const pull = run(process.execPath, ['--input-type=module', '-e', script], {
-      env: { PATH: bin + path.delimiter + process.env.PATH, REAL_GIT: actualGit, INTERRUPT: interrupted ? 'yes' : 'no' },
+      env: { PATH: bin + path.delimiter + process.env.PATH, REAL_GIT: actualGit, STAGE: stage },
     });
     const draft = path.join(vaultPath, 'draft.md');
-    if (interrupted) {
+    if (stage !== 'during checkout') {
       await assert.rejects(pull, /interrupted checkout/);
+      if (stage === 'after writing') await chmod(path.join(vaultPath, 'run.sh'), 0o644);
       await writeFile(draft, 'local edit\n');
-      await syncVault({ ...options, pull: false });
+      if (stage === 'after writing') await pullRebase(vaultPath);
+      else await syncVault({ ...options, pull: false });
     } else {
       await pull;
     }
 
     assert.equal(await readFile(draft, 'utf8'), 'published\n');
-    const [backup] = await savedConflicts(vaultPath);
-    assert.equal(backup?.unit, 'draft.md');
-    assert.equal(await readFile(backup.savedPath, 'utf8'), 'local edit\n');
+    const backups = new Map((await savedConflicts(vaultPath)).map(({ unit, savedPath }) => [unit, savedPath]));
+    assert.deepEqual([...backups.keys()].sort(), stage === 'after writing' ? ['draft.md', 'run.sh'] : ['draft.md']);
+    assert.equal(await readFile(backups.get('draft.md'), 'utf8'), 'local edit\n');
+    if (stage === 'after writing') {
+      assert.equal((await stat(backups.get('run.sh'))).mode & 0o100, 0);
+      assert.equal(await readlink(path.join(vaultPath, 'alias.md')), 'clean.md');
+    }
   });
 }
 
