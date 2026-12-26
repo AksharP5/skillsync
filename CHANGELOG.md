@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.19.1](https://github.com/AksharP5/skillsync/compare/v0.19.0...v0.19.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* accept shortcuts that already reach the assigned skill ([#441](https://github.com/AksharP5/skillsync/issues/441)) ([08b2e1a](https://github.com/AksharP5/skillsync/commit/08b2e1ae8d69ceb037c54be3479a0c8b16e54576))
+* avoid false conflict backups after an interrupted checkout ([#445](https://github.com/AksharP5/skillsync/issues/445)) ([e071658](https://github.com/AksharP5/skillsync/commit/e0716589eeda3d77d2f03c3a313a5f766b615aea))
+* back up ignored files that appear during a pull or before recovery ([#432](https://github.com/AksharP5/skillsync/issues/432)) ([5885dec](https://github.com/AksharP5/skillsync/commit/5885decd921b2eac15ad59ae405812171b555d95))
+* check for overlapping targets before adopting a skill ([#448](https://github.com/AksharP5/skillsync/issues/448)) ([05703f0](https://github.com/AksharP5/skillsync/commit/05703f02d5a87a9cc804dc550b5bddd56c0b99ce))
+* import large skill collections without running out of file handles ([#428](https://github.com/AksharP5/skillsync/issues/428)) ([f52ef60](https://github.com/AksharP5/skillsync/commit/f52ef60221fceab4576f818538601f5669cc646f))
+* keep assigned shortcuts working through directory links ([#452](https://github.com/AksharP5/skillsync/issues/452)) ([3ed125e](https://github.com/AksharP5/skillsync/commit/3ed125ea510be479d430d5f0ed9635c2495962d4))
+* keep assigned shortcuts working when removing another target ([#447](https://github.com/AksharP5/skillsync/issues/447)) ([4f8728f](https://github.com/AksharP5/skillsync/commit/4f8728fa0f9098e6758f614e18f789f3f9f4ec92))
+* keep Hermes scanning its parent folder when editing target settings ([#433](https://github.com/AksharP5/skillsync/issues/433)) ([eec66f9](https://github.com/AksharP5/skillsync/commit/eec66f9164cfaeabde6506a6d52fca7aa27cff44))
+* keep shortcuts that point to another agent's link ([#426](https://github.com/AksharP5/skillsync/issues/426)) ([7443113](https://github.com/AksharP5/skillsync/commit/7443113ce7d7f9224239b259c08ff8a3ddbb0d8b))
+* keep staged folder replacements across unrelated pulls ([#431](https://github.com/AksharP5/skillsync/issues/431)) ([15524b9](https://github.com/AksharP5/skillsync/commit/15524b9a61c6e3e8b80a601e5d6710a7970e7f19))
+* keep untracked files unstaged when a pull replaces a file with a folder ([#442](https://github.com/AksharP5/skillsync/issues/442)) ([542a863](https://github.com/AksharP5/skillsync/commit/542a863fc331d23a530436f837328b842c948fd9))
+* let users remove or move a target with a broken folder ([#450](https://github.com/AksharP5/skillsync/issues/450)) ([3037285](https://github.com/AksharP5/skillsync/commit/3037285e1b63d1b72f7d975a1d27cc891593bebd))
+* preserve assigned shortcuts through directory aliases and other skills ([#454](https://github.com/AksharP5/skillsync/issues/454)) ([1a819ab](https://github.com/AksharP5/skillsync/commit/1a819ab06daca6c2a001c987e9f248dc36745f19))
+* preserve edits made while a failed sync restores skills ([#434](https://github.com/AksharP5/skillsync/issues/434)) ([467b7f5](https://github.com/AksharP5/skillsync/commit/467b7f519170fef729b10036bc214676d1cab2e9))
+* preserve the last inventory when a target folder is a broken link ([#437](https://github.com/AksharP5/skillsync/issues/437)) ([f6f95fc](https://github.com/AksharP5/skillsync/commit/f6f95fc960b3dbdaf5449cb8614edb814c7f50e1))
+* preview automatic skill adoption and sharing before sync ([#439](https://github.com/AksharP5/skillsync/issues/439)) ([fd188c6](https://github.com/AksharP5/skillsync/commit/fd188c666e1e56fb5af40eb3982365e785f0b3bb))
+* protect nested Git checkouts hidden by the temporary index ([#451](https://github.com/AksharP5/skillsync/issues/451)) ([3feaaeb](https://github.com/AksharP5/skillsync/commit/3feaaeb681f3fefa66404abfe84951894ecafbdc))
+* protect nested worktrees even if the original repository moved ([#455](https://github.com/AksharP5/skillsync/issues/455)) ([0e83346](https://github.com/AksharP5/skillsync/commit/0e83346e0ba5bf390e6a5aaa1944e5f9f9f0bc03))
+* recover an interrupted sync before removing one of its targets ([#430](https://github.com/AksharP5/skillsync/issues/430)) ([9757c0a](https://github.com/AksharP5/skillsync/commit/9757c0a6c1392d37626dc62ccd01e3c5e178c09f))
+* resume interrupted pulls beside unrelated Git checkouts ([#453](https://github.com/AksharP5/skillsync/issues/453)) ([611f951](https://github.com/AksharP5/skillsync/commit/611f951d8b00e488f87049c5165d5d5eadb2acca))
+* save local edits before a resumed pull replaces a folder ([#456](https://github.com/AksharP5/skillsync/issues/456)) ([c040c8e](https://github.com/AksharP5/skillsync/commit/c040c8e463a9304f917be6fa52ab80dc46d4484f))
+* stop before pulling over a nested Git repository ([#444](https://github.com/AksharP5/skillsync/issues/444)) ([c595b42](https://github.com/AksharP5/skillsync/commit/c595b42825391417ac6cb4a015e69248d59175e4))
+
+
+### Performance Improvements
+
+* cut the time to check and sync skills with small files ([#425](https://github.com/AksharP5/skillsync/issues/425)) ([b992f42](https://github.com/AksharP5/skillsync/commit/b992f427128af73ad8346531bf4e56efe3992311))
+* list skills without scanning every attachment ([#440](https://github.com/AksharP5/skillsync/issues/440)) ([597f6a2](https://github.com/AksharP5/skillsync/commit/597f6a23107afbe2e1641af5ee6cd4aa18130e2d))
+* skip unrelated ignored files when importing a skill ([#429](https://github.com/AksharP5/skillsync/issues/429)) ([da9b874](https://github.com/AksharP5/skillsync/commit/da9b874533159f24d30a6a01f02656392ba10ecc))
+
 ## [0.19.0](https://github.com/AksharP5/skillsync/compare/v0.18.0...v0.19.0) (2026-12-26)
 
 
