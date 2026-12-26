@@ -625,7 +625,7 @@ If the filesystem cannot prove a folder's identity after an interrupted backup, 
 
 When two devices change the same skill or file at once and Git cannot combine the changes, everything else still syncs. The version that reached the remote first stays in the vault, and the other device saves its own version under `.git/skillsync/conflicts/`. A skill counts as one unit, so agents never get half of each version. `sync`, `status`, `doctor` and the service log name the saved copy until you delete it. To combine the two, copy what you still want into the vault, sync, and delete the saved copy. If you deleted a skill that another device changed, the skill stays in the vault and sync says so.
 
-Agents do not read conflict markers while sync sets an uncommitted edit aside. If the conflicting edit is already in an unpushed commit, markers can appear for a moment. Sync never treats a deleted skill and a similar new one as a rename, so an edit stays with the skill it was made in.
+Sync resolves conflicts in a private Git worktree. Agents keep reading the live files without conflict markers. If a file has distinct staged and unstaged edits, sync keeps the staged version in a Git stash named `autostash`. Sync treats a deleted skill and a similar new one as separate skills so edits stay with the right one.
 
 Conflicts in `registry.json`, `devices/` or device reports, such as two devices adding skills at once or both changing one device's assignments, are merged automatically. A merged device keeps every skill that either side assigned and drops every skill that either side unassigned. Each device's own version of its report wins. That includes changes left uncommitted by an earlier failed sync.
 

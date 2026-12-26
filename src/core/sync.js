@@ -285,14 +285,14 @@ async function sync({
   pluginCommands = {},
 } = {}) {
   const resolvable = (file) => file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file) || REPORT_FILE.test(file);
-  async function resolveConflicts(paths) {
+  async function resolveConflicts(paths, checkout = vaultPath) {
     if (!paths.every(resolvable)) return false;
     for (const file of paths) {
-      if (ASSIGNMENTS_FILE.test(file) && !await mergeAssignmentsConflict(vaultPath, file)) return false;
-      if (REPORT_FILE.test(file) && !await keepOwnersReport(vaultPath, file, deviceId)) return false;
+      if (ASSIGNMENTS_FILE.test(file) && !await mergeAssignmentsConflict(checkout, file)) return false;
+      if (REPORT_FILE.test(file) && !await keepOwnersReport(checkout, file, deviceId)) return false;
     }
     // The registry is generated from skill folders, so concurrent additions can be merged by rebuilding it.
-    if (paths.includes(REGISTRY_FILE)) await mergeRegistryConflict(vaultPath);
+    if (paths.includes(REGISTRY_FILE)) await mergeRegistryConflict(checkout);
     return true;
   }
   await finishInterruptedPull(vaultPath, resolveConflicts);
