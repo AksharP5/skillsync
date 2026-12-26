@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { chmod, lstat, mkdir, readFile, readdir, readlink, realpath, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
+import { cliEnv, cliPath, runCli, writeCliConfig } from '../test-support/cli.js';
 import { seedReadmeVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { writeNamedSkill, writeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
-import { git } from '../src/core/git.js';
+import { git, run } from '../src/core/git.js';
 import { addSkillToVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 
 function makeSkill(root, name, body) {
@@ -109,6 +109,21 @@ test('Hermes import uses each declared skill name and falls back to the folder n
   for (const [, name, contents] of skills) {
     assert.equal(await readFile(path.join(vault, 'skills', name, 'SKILL.md'), 'utf8'), contents);
   }
+});
+
+test('a large import can check the last skill under a low open-file limit', {
+  skip: process.platform === 'win32',
+}, async (t) => {
+  const { home, vault } = await fixture(t);
+  const targetPath = path.join(home, '.codex', 'skills');
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath, autoImport: false });
+  for (let i = 0; i < 80; i++) await makeSkill(targetPath, `demo-${i}`, '# Example');
+  await makeSkill(targetPath, 'z-last', `ghp_${'a'.repeat(25)}`);
+
+  await assert.rejects(run('sh', [
+    '-c', 'ulimit -n 64 && exec "$@"', 'sh', process.execPath, cliPath, 'import', 'codex',
+  ], { cwd: home, env: cliEnv(home) }), /Possible GitHub token/);
+  assert.deepEqual(await readdir(path.join(vault, 'skills')), []);
 });
 
 for (const blocked of ['a-restricted', 'z-container/restricted']) {
