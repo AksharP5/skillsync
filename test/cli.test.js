@@ -746,8 +746,19 @@ async function linkedSkillVault(t, skillName, body) {
   await addTarget({ vaultPath: vault, deviceId, name: 'codex', targetPath: target, mode: 'symlink' });
   await installSkill({ vaultPath: vault, deviceId, skillName, targets: ['codex'] });
   await applyLinks({ vaultPath: vault, deviceId });
-  return { home, vault, target };
+  return { home, vault, target, deviceId };
 }
+
+test('list separates assigned targets from other local copies of the same skill', async (t) => {
+  const { home, vault, deviceId } = await linkedSkillVault(t, 'notes', '# Shared\n');
+  const targetPath = path.join(home, '.claude', 'skills');
+  await makeSkill(targetPath, 'notes', '# Personal\n');
+  await addTarget({ vaultPath: vault, deviceId, name: 'claude', targetPath, autoImport: false });
+  await scanTargets({ vaultPath: vault, deviceId });
+
+  const { stdout } = await runCli(home, ['list']);
+  assert.equal(stdout.trim(), '✓ notes  [managed: codex | local: claude]');
+});
 
 test('installed command shows concrete paths for managed symlink projections', async (t) => {
   const { home, vault, target } = await linkedSkillVault(t, 'bog-hyperframes', '# Bog\n');
