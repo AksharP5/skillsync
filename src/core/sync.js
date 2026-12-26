@@ -43,7 +43,7 @@ import {
 } from './instructions.js';
 import { withDirectoryLease } from './lease.js';
 import { inspectSlowPlugins, syncPlugins, updatePlugins } from './plugins.js';
-import { REGISTRY_FILE, ensureVault, mergeRegistryConflict, refreshChangedRegistryEntries } from './registry.js';
+import { REGISTRY_FILE, ensureVault, mergeRegistryConflict, registryForSync } from './registry.js';
 import { recordSyncHealth } from './sync-health.js';
 
 function parseRemnantRecovery(value) {
@@ -416,8 +416,7 @@ async function sync({
   let pluginsReconciled = false;
   async function reconcileLocalState() {
     await ensureVault(vaultPath);
-    await checkVault(vaultPath, { verifyRegistry: false });
-    await refreshChangedRegistryEntries(vaultPath);
+    await registryForSync(vaultPath);
     if (!deviceId) {
       await checkVault(vaultPath);
       return;

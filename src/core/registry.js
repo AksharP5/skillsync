@@ -5,7 +5,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 
 import { withDirectoryLease } from './lease.js';
-import { checkSkillFolder } from './check.js';
+import { checkSkillFolder, inspectVault } from './check.js';
 import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
@@ -356,8 +356,12 @@ async function updateSkillEntry(vaultPath, skillName) {
 
 export async function registryEntryForSkill(vaultPath, skillName, ignoredPaths, previous) {
   assertSafePathSegment(skillName, 'Skill name');
+  await checkSkillFolder(path.join(vaultPath, 'skills', skillName));
+  return entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous);
+}
+
+async function entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous) {
   const relativePath = path.posix.join('skills', skillName);
-  await checkSkillFolder(path.join(vaultPath, relativePath));
   // Retain matching legacy hashes so older devices don't rewrite unchanged registry entries.
   if (previous?.path === relativePath && previous.updated_at && typeof previous.hash === 'string'
     && previous.hash.startsWith('sha256:')) {
@@ -422,16 +426,33 @@ export async function mergeRegistryConflict(vaultPath) {
   await saveRegistry(vaultPath, await buildRegistry(vaultPath, { ...sides[0], ...sides[1] }));
 }
 
+// The vault check already validates every skill, including ignored files.
+export async function registryForSync(vaultPath, { dryRun = false } = {}) {
+  const { registry: before, skillNames } = await inspectVault(vaultPath, { verifyRegistry: false });
+  const ignoredPaths = await ignoredSkillPaths(vaultPath);
+  const after = emptyRegistry();
+  for (const name of skillNames) {
+    after.skills[name] = await entryForCheckedSkill(
+      vaultPath, name, ignoredPaths.get(name) ?? [], dryRun ? undefined : before?.skills?.[name],
+    );
+  }
+  return dryRun ? after : refreshIfChanged(vaultPath, before, after);
+}
+
 export async function refreshChangedRegistryEntries(vaultPath) {
   return withVaultContentCache(vaultPath, async () => {
     await ensureVault(vaultPath);
     const before = await readJson(path.join(vaultPath, REGISTRY_FILE), emptyRegistry());
     const after = await buildRegistry(vaultPath, before?.skills ?? {});
-    // An unchanged refresh is read-only. Before publishing, rebuild from current files
-    // under the same lease as add, delete and pull so a stale scan cannot replace them.
-    if (isDeepStrictEqual(before, after)) return after;
-    return withVaultReferences(vaultPath, () => updateRegistry(vaultPath));
+    return refreshIfChanged(vaultPath, before, after);
   });
+}
+
+// An unchanged refresh is read-only. Before publishing, rebuild from current files
+// under the same lease as add, delete and pull so a stale scan cannot replace them.
+function refreshIfChanged(vaultPath, before, after) {
+  if (isDeepStrictEqual(before, after)) return after;
+  return withVaultReferences(vaultPath, () => updateRegistry(vaultPath));
 }
 
 export async function deleteSkillFromVault({ vaultPath, skillName, eligible }) {

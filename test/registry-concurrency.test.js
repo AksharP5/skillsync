@@ -13,6 +13,7 @@ import {
   addSkillToVault, deleteSkillFromVault, ensureSkillInRegistry, ensureVault, loadRegistry, loadVaultConfig,
   rebuildRegistry, refreshChangedRegistryEntries, setVaultPolicy,
 } from '../src/core/registry.js';
+import { syncVault } from '../src/core/sync.js';
 
 test('concurrent imports publish exactly the successful skills and allow the rest to retry', async (t) => {
   const root = await tempDir(t, 'skillsync-concurrent-add-');
@@ -45,6 +46,7 @@ test('concurrent imports publish exactly the successful skills and allow the res
 });
 
 for (const [writer, update] of [
+  ['syncing', (vaultPath) => syncVault({ vaultPath, pull: false, pushChanges: false })],
   ['refreshing the registry', refreshChangedRegistryEntries],
   ['updating one entry', (vault) => ensureSkillInRegistry(vault, 'first')],
   ['rebuilding the registry', rebuildRegistry],
