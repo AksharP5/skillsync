@@ -6,6 +6,7 @@ import { mkdir, readFile, readdir, rename, utimes, writeFile } from 'node:fs/pro
 import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
+import { hashDirectory } from '../src/core/fs.js';
 import { applyFilesystemPlan } from '../src/core/transaction.js';
 
 function deferred() {
@@ -28,7 +29,7 @@ async function fixture(t) {
   await writeFile(path.join(destination, 'SKILL.md'), '# Old\n');
   const options = {
     vaultPath, deviceId: 'local', roots: [target],
-    operations: [{ type: 'copy', source, destination }],
+    operations: [{ type: 'copy', source, destination, marker: { source_hash: await hashDirectory(source, { includeExecutableBits: true }) } }],
   };
   const workerPath = path.join(root, 'worker.mjs');
   // Gates delay completed owner reads and an actual rename, without fabricating I/O.

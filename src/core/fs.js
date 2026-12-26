@@ -167,6 +167,9 @@ function statContent(filePath) {
   }
 }
 
+/** Identifies a folder that SkillSync copied into an agent's skill folder. */
+export const OWNERSHIP_MARKER = '.skillsync-owned.json';
+
 export async function hashDirectory(dirPath, { exclude = [], includeExecutableBits = false, legacy = false } = {}) {
   const excluded = new Set(exclude.map((relativePath) => relativePath.split(path.sep).join(path.posix.sep)));
   const files = listFiles(dirPath).sort()

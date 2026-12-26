@@ -3,7 +3,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 
 import { forgetContent, readUnlessUnchanged } from './content-cache.js';
-import { assertSafePathSegment, pathInfo } from './fs.js';
+import { OWNERSHIP_MARKER, assertSafePathSegment, pathInfo } from './fs.js';
 import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
 import { isPluginReportPath } from './plugins.js';
 import { git, hashSyncedDirectory, ignoredSkillPaths, isGitRepo } from './git.js';
@@ -11,7 +11,6 @@ import { git, hashSyncedDirectory, ignoredSkillPaths, isGitRepo } from './git.js
 const GIT_ENTRY = '.git';
 const LOCAL_STATE_ENTRY = '.skillsync-local';
 const VAULT_DIRECTORIES = new Set(['skills', 'devices', 'state']);
-const OWNERSHIP_MARKER = '.skillsync-owned.json';
 const STREAM_BYTES = 1024 * 1024;
 const LINE_BYTES = 64 * 1024;
 const SECRET_PATTERNS = [

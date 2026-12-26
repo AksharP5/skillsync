@@ -23,6 +23,7 @@ import {
 import { blockedPathError, blockedPathHandler } from './blocked-paths.js';
 import { forgetContent } from './content-cache.js';
 import {
+  OWNERSHIP_MARKER,
   assertSafePathSegment,
   exists,
   expandHome,
@@ -55,7 +56,6 @@ import {
 import { VENDORS, vendorOfFolder } from './vendor.js';
 
 const LOCAL_PATH_STATE_VERSION = 2;
-const OWNERSHIP_MARKER = '.skillsync-owned.json';
 
 export function defaultDeviceId() {
   return slugifySkillName(hostname()) || 'device';
