@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.19.2](https://github.com/AksharP5/skillsync/compare/v0.19.1...v0.19.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* keep interrupted syncs recoverable when folder names decode alike ([#461](https://github.com/AksharP5/skillsync/issues/461)) ([ebe1dd9](https://github.com/AksharP5/skillsync/commit/ebe1dd91182bb528bf219b82935b320ee496cece))
+* keep skills created while auto-adoption was off local ([#463](https://github.com/AksharP5/skillsync/issues/463)) ([7e65758](https://github.com/AksharP5/skillsync/commit/7e65758521cca29a9cbc12dd82b4d2918ad73cd3))
+* report one outcome when two agents adopt the same skill ([#464](https://github.com/AksharP5/skillsync/issues/464)) ([b8f3687](https://github.com/AksharP5/skillsync/commit/b8f368794a85eb085205eafa76d56f66fd7c4ba2))
+
+
+### Performance Improvements
+
+* avoid creating existing vault directories on every import ([#462](https://github.com/AksharP5/skillsync/issues/462)) ([986747d](https://github.com/AksharP5/skillsync/commit/986747de0cd392bfc9b909b405034e9e1d41672a))
+* skip Git lookups for removed skills with no local files ([#459](https://github.com/AksharP5/skillsync/issues/459)) ([e8b2642](https://github.com/AksharP5/skillsync/commit/e8b26421fb1687929c992d85c257c1fd1ca74162))
+* speed up scans and syncs for local skill collections ([#458](https://github.com/AksharP5/skillsync/issues/458)) ([6f48a80](https://github.com/AksharP5/skillsync/commit/6f48a808c7ae79e73f43bfb676f8dacab01b5965))
+
 ## [0.19.1](https://github.com/AksharP5/skillsync/compare/v0.19.0...v0.19.1) (2026-12-26)
 
 
