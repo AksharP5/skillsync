@@ -1,4 +1,5 @@
-import { lstat, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { lstatSync } from 'node:fs';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -84,12 +85,9 @@ export async function discoverSkillFolders(root, { fullDepth = false, skipVendor
   const results = [];
 
   async function walk(dir, relative = '.') {
-    const skillFile = await lstat(path.join(dir, 'SKILL.md')).catch((error) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
+    const skillFile = lstatSync(path.join(dir, 'SKILL.md'), { throwIfNoEntry: false });
     if (skillFile?.isFile()) {
-      const name = await readSkillName(dir);
+      const name = await readSkillName(dir, skillFile.size);
       results.push({ name, path: dir, relative });
       if (!fullDepth) return;
     }
