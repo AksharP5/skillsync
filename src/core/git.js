@@ -179,16 +179,18 @@ export async function assertGitWorktreeRoot(repoPath) {
   }
 }
 
-export async function ignoredGitPaths(repoPath) {
+export async function ignoredGitPaths(repoPath, directory) {
   if (!await isGitRepo(repoPath)) return [];
-  const { stdout } = await git(['ls-files', '--others', '--ignored', '--exclude-standard', '-z'], repoPath);
+  const args = ['--literal-pathspecs', 'ls-files', '--others', '--ignored', '--exclude-standard', '-z'];
+  if (directory) args.push('--', directory);
+  const { stdout } = await git(args, repoPath);
   return stdout.split('\0').filter(Boolean);
 }
 
 // Each skill hashes against only its own ignored files, so the cost stays linear in vault size.
 export async function ignoredSkillPaths(repoPath) {
   const bySkill = new Map();
-  for (const file of await ignoredGitPaths(repoPath)) {
+  for (const file of await ignoredGitPaths(repoPath, 'skills')) {
     const name = /^skills\/([^/]+)\//.exec(file)?.[1];
     if (!name) continue;
     if (bySkill.has(name)) bySkill.get(name).push(file);
@@ -199,8 +201,8 @@ export async function ignoredSkillPaths(repoPath) {
 
 export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, { legacy = false } = {}) {
   const directory = path.resolve(repoPath, relativePath);
-  const ignored = ignoredPaths ?? await ignoredGitPaths(repoPath);
   const relativeDirectory = path.relative(repoPath, directory).split(path.sep).join(path.posix.sep);
+  const ignored = ignoredPaths ?? await ignoredGitPaths(repoPath, relativeDirectory);
   const prefix = relativeDirectory ? `${relativeDirectory}/` : '';
   return hashDirectory(directory, {
     exclude: ignored.filter((file) => file.startsWith(prefix)).map((file) => file.slice(prefix.length)),

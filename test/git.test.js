@@ -156,7 +156,7 @@ test('synced hashes scope ignored files to normalized directories and retain tra
   const vault = path.join(root, 'vault with spaces');
   await git(['init', vault]);
   await writeFile(path.join(vault, '.gitignore'), '*.cache\n');
-  const skillPaths = ['skills/demo', 'skills/demo-more'];
+  const skillPaths = ['skills/demo', 'skills/demo-more', 'skills/demo[1]', 'skills/demo1'];
   for (const directory of skillPaths) {
     await mkdir(path.join(vault, directory, 'nested'), { recursive: true });
     await writeFile(path.join(vault, directory, 'SKILL.md'), '# Example\n');
@@ -166,7 +166,8 @@ test('synced hashes scope ignored files to normalized directories and retain tra
   await writeFile(path.join(vault, 'root.cache'), 'root local content\n');
   await git(['add', '-f', ...skillPaths.map(directory => `${directory}/tracked.cache`)], vault);
   const ignored = await ignoredGitPaths(vault);
-  const directories = ['.', 'skills/./demo', 'skills/demo/../demo-more'];
+  assert.deepEqual(await ignoredGitPaths(vault, 'skills/demo[1]'), ['skills/demo[1]/nested/generated.cache']);
+  const directories = ['.', 'skills/./demo', 'skills/demo/../demo-more', 'skills/demo[1]', 'skills/demo1'];
   const hashes = await Promise.all(directories.map(directory => hashSyncedDirectory(vault, directory, ignored)));
 
   for (const directory of skillPaths) {
