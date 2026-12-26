@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, open, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
+import { cp, mkdir, open, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -50,6 +51,52 @@ test('an edit made while other copies deploy is kept and reported', async (t) =>
   assert.equal(blockedPaths.length, 1);
   assert.equal(await read('alpha'), '# alpha second\n');
   assert.equal(await read('bravo'), '# bravo edited\n');
+});
+
+test('an edit made while rollback stages a copy survives and the other skill is restored', async (t) => {
+  const { options, targetPath, read, edit } = await fixture(t);
+  const backups = path.join(options.vaultPath, '.skillsync-local', 'transactions', 'backups');
+  let edited = false;
+  await scopedMock(t, 'cp', async (copy, source, ...args) => {
+    if (!edited && source.startsWith(backups)) {
+      edited = true;
+      await edit('alpha', '# During restore');
+    }
+    return copy(source, ...args);
+  }, () => assert.rejects(applyLinks({
+    ...options, afterApply: () => { throw new Error('report failed'); },
+  }), /report failed/));
+  assert.equal(await read('alpha'), '# During restore');
+  assert.equal(await read('bravo'), '# bravo first\n');
+  assert.deepEqual((await readdir(targetPath)).sort(), ['alpha', 'bravo']);
+});
+
+test('a different managed copy is not mistaken for the one being rolled back', async (t) => {
+  const { options, targetPath, read } = await fixture(t);
+  await assert.rejects(applyLinks({
+    ...options,
+    afterApply: async () => {
+      await cp(path.join(targetPath, 'bravo'), path.join(targetPath, 'alpha'), { recursive: true });
+      throw new Error('report failed');
+    },
+  }), /report failed/);
+  assert.equal(await read('alpha'), '# bravo second\n');
+  assert.equal(await read('bravo'), '# bravo first\n');
+});
+
+test('a file saved as rollback recreates a removed symlink wins the path', async (t) => {
+  const root = await tempDir(t, 'skillsync-restore-link-');
+  const destination = path.join(root, 'example');
+  await symlink('previous', destination);
+  await scopedMock(t, 'symlink', async (create, target, file, ...args) => {
+    await writeFile(destination, 'local draft', { flag: 'wx' });
+    return create(target, file, ...args);
+  }, () => assert.rejects(applyFilesystemPlan({
+    vaultPath: path.join(root, 'vault'), deviceId: 'local', roots: [root],
+    operations: [{ type: 'remove', destination }],
+    fault: () => { throw new Error('stop'); },
+  }), /was rolled back: stop/));
+  assert.equal(await readFile(destination, 'utf8'), 'local draft');
 });
 
 async function killAfterFirstDeployment(options) {
