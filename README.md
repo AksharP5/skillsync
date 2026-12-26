@@ -499,7 +499,7 @@ skillsync scan
 skillsync scan --json
 ```
 
-If a skill folder or its `SKILL.md` links to a missing file or loops back on itself, `scan` and `sync --dry-run` show the link and its destination. Sync and the background service warn about links that remain broken after applying changes. Repair or remove links you own. SkillSync leaves unmanaged links in place and refuses to install over them. A link you add under a name of your own is yours, even when it points at a skill in the vault.
+If a skill folder or its `SKILL.md` links to a missing file or loops back on itself, `scan` and `sync --dry-run` show the link and its destination. Sync and the background service warn about links that remain broken after applying changes. Repair or remove links you own. SkillSync leaves unmanaged links in place and refuses to install over them. This includes shortcuts you name differently from the vault skill and same-name shortcuts that point to another agent's link.
 
 `scan --json` lists these warnings in `brokenLinks` with `target`, `path` and `destination`. Link paths stay on this device and never enter the shared inventory.
 

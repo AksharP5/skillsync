@@ -94,6 +94,27 @@ test('sync and target removal leave your own shortcuts into the vault alone', as
   for (const [name, source] of Object.entries(shortcuts)) assert.equal(await readlink(path.join(targetPath, name)), source);
 });
 
+test('a same-name shortcut through another agent stays unmanaged', async (t) => {
+  const root = await tempDir(t, 'skillsync-shared-shortcut-');
+  const { targetPath, options } = await seedAssignedTarget(root, {
+    skills: { example: '# Example' }, autoImport: false,
+  });
+  await applyLinks(options);
+  const shared = path.join(root, 'hermes', 'skills');
+  await addTarget({ ...options, name: 'hermes', targetPath: shared, autoImport: false });
+  await mkdir(shared, { recursive: true });
+  const shortcut = path.join(shared, 'example');
+  const link = path.relative(shared, path.join(targetPath, 'example'));
+  await symlink(link, shortcut, 'dir');
+
+  assert.deepEqual((await applyLinks(options)).operations, []);
+  await installSkill({ ...options, skillName: 'example', targets: ['hermes'] });
+  await assert.rejects(applyLinks(options), /Refusing to overwrite unmanaged target path/);
+  await removeTarget({ ...options, name: 'hermes' });
+  assert.equal(await readlink(shortcut), link);
+  assert.equal(await readFile(path.join(shortcut, 'SKILL.md'), 'utf8'), '# Example');
+});
+
 test('a shortcut to another skill blocks installation at its name', async (t) => {
   const root = await tempDir(t, 'skillsync-assigned-shortcut-');
   const { vaultPath, targetPath, options } = await seedAssignedTarget(root, {
