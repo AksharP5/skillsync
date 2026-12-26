@@ -642,6 +642,23 @@ test('changing a target or scan path baselines existing skills before auto-adopt
   }
 });
 
+test('status and list show current skill folders without changing the registry or validating attachments', async (t) => {
+  const { home, vault } = await configuredVault(t);
+  const skills = path.join(vault, 'skills');
+  const previous = await makeSkill(skills, 'removed');
+  await rebuildRegistry(vault);
+  const registry = await readFile(path.join(vault, 'registry.json'), 'utf8');
+  await rename(previous, path.join(skills, 'renamed'));
+  const added = await makeSkill(skills, 'added');
+  await writeFile(path.join(added, 'unfinished.json'), '{');
+  await mkdir(path.join(skills, 'incomplete'));
+
+  assert.match((await runCli(home, ['status'])).stdout, /Available skills: 2\n/);
+  assert.deepEqual((await runCli(home, ['list'])).stdout.trim().split('\n'), ['○ added', '○ renamed']);
+  assert.equal(await readFile(path.join(vault, 'registry.json'), 'utf8'), registry);
+  await assert.rejects(runCli(home, ['check']), /Invalid JSON: .*unfinished.json/);
+});
+
 test('status counts detected folders separately from distinct managed skills', async (t) => {
   for (const detected of [0, 2]) {
     const { home, vault } = await configuredVault(t, { checkout: 'vault' });

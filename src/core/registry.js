@@ -1,4 +1,4 @@
-import { constants } from 'node:fs';
+import { constants, lstatSync } from 'node:fs';
 import { access, chmod, cp, lstat, mkdtemp, readdir, rename, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -371,14 +371,23 @@ export async function registryEntryForSkill(vaultPath, skillName, ignoredPaths, 
   };
 }
 
+async function skillDirectories(skillsDir) {
+  const entries = await readdir(skillsDir, { withFileTypes: true });
+  return entries.filter((entry) => entry.isDirectory())
+    .map((entry) => assertSafePathSegment(entry.name, 'Skill name'));
+}
+
+export async function vaultSkillNames(vaultPath) {
+  const skillsDir = path.join(vaultPath, 'skills');
+  const names = await skillDirectories(skillsDir);
+  return names.filter((name) => lstatSync(path.join(skillsDir, name, 'SKILL.md'), { throwIfNoEntry: false })?.isFile());
+}
+
 export async function buildRegistry(vaultPath, previousSkills = {}) {
   const skillsDir = path.join(vaultPath, 'skills');
-  const entries = await readdir(skillsDir, { withFileTypes: true });
   const registry = emptyRegistry();
   const ignoredPaths = await ignoredSkillPaths(vaultPath);
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const skillName = assertSafePathSegment(entry.name, 'Skill name');
+  for (const skillName of await skillDirectories(skillsDir)) {
     if (!await exists(path.join(skillsDir, skillName, 'SKILL.md'))) continue;
     registry.skills[skillName] = await registryEntryForSkill(
       vaultPath, skillName, ignoredPaths.get(skillName) ?? [], previousSkills[skillName],
