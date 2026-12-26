@@ -1232,15 +1232,6 @@ export async function planLinks({
       const source = path.join(vaultPath, 'skills', skillName);
       const destination = path.join(group.targetPath, skillName);
       const info = await projectionInfo(destination, vaultPath);
-      const unmanaged = info.exists && !info.ownedSymlink && !info.ownedCopy && !info.deletedSource;
-      if (unmanaged && info.resolved && !info.reachable) {
-        block(blockedPathError(`Refusing to overwrite unmanaged target path: ${destination} (broken link to ${info.resolved}). Repair or remove the link and retry.`));
-        continue;
-      }
-      if (unmanaged && !approvedReplacements.has(canonicalTargetRoot(destination))) {
-        block(blockedPathError(`Refusing to overwrite unmanaged target path: ${destination}. Move or remove it and retry.`));
-        continue;
-      }
       // Copy protection covers every deployed file, including Git-ignored local files.
       let sourceHash = registry.skills[skillName].hash;
       if (group.mode === 'copy' || info.ownedCopy) {
@@ -1251,6 +1242,14 @@ export async function planLinks({
       }
       const status = await projectionStatus(info, group.mode, source, destination, sourceHash);
       if (status === 'ok') continue;
+      if (status === 'unmanaged' && info.resolved && !info.reachable) {
+        block(blockedPathError(`Refusing to overwrite unmanaged target path: ${destination} (broken link to ${info.resolved}). Repair or remove the link and retry.`));
+        continue;
+      }
+      if (status === 'unmanaged' && !approvedReplacements.has(canonicalTargetRoot(destination))) {
+        block(blockedPathError(`Refusing to overwrite unmanaged target path: ${destination}. Move or remove it and retry.`));
+        continue;
+      }
       if (info.ownedCopy && !discardLocalChanges) {
         forgetContent();
         const { drifted } = await copyState({ destination, marker: info.copyMarker, sourceHash });
@@ -1803,9 +1802,10 @@ async function projectionStatus(info, mode, source, destination, sourceHash) {
     if (mode !== 'copy') return 'wrong-mode';
     return localHash === sourceHash && info.copyMarker.source_hash === sourceHash ? 'ok' : 'outdated';
   }
-  if (!info.ownedSymlink) return 'unmanaged';
-  if (mode !== 'symlink') return 'wrong-mode';
-  return info.reachable && info.resolved === realpathOrResolve(source) ? 'ok' : 'wrong-source';
+  // A working shortcut can satisfy an assignment without giving us permission to change it.
+  if (mode === 'symlink' && info.reachable && info.resolved === realpathOrResolve(source)) return 'ok';
+  if (!info.ownedSymlink && !info.deletedSource) return 'unmanaged';
+  return mode === 'symlink' ? 'wrong-source' : 'wrong-mode';
 }
 
 async function projectionInfo(targetPath, vaultPath) {

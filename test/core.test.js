@@ -235,6 +235,7 @@ test('apply repairs vault-owned dangling projections through physical and aliase
     for (const link of links) {
       await symlink(link, projection, 'dir');
       await assert.rejects(realpath(projection), { code: 'ENOENT' });
+      assert.equal((await managedProjections(options))[0].status, 'wrong-source');
       await applyLinks(options);
       assert.equal(await realpath(projection), await realpath(source));
       assert.equal(await readFile(path.join(projection, 'SKILL.md'), 'utf8'), '# Canonical\n');

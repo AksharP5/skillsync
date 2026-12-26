@@ -94,7 +94,7 @@ test('sync and target removal leave your own shortcuts into the vault alone', as
   for (const [name, source] of Object.entries(shortcuts)) assert.equal(await readlink(path.join(targetPath, name)), source);
 });
 
-test('a same-name shortcut through another agent stays unmanaged', async (t) => {
+test('a working shortcut through another agent satisfies a symlink assignment and survives removal', async (t) => {
   const root = await tempDir(t, 'skillsync-shared-shortcut-');
   const { targetPath, options } = await seedAssignedTarget(root, {
     skills: { example: '# Example' }, autoImport: false,
@@ -109,7 +109,13 @@ test('a same-name shortcut through another agent stays unmanaged', async (t) => 
 
   assert.deepEqual((await applyLinks(options)).operations, []);
   await installSkill({ ...options, skillName: 'example', targets: ['hermes'] });
-  await assert.rejects(applyLinks(options), /Refusing to overwrite unmanaged target path/);
+  assert.deepEqual((await applyLinks(options)).operations, []);
+  const hermes = (await managedProjections(options)).find((entry) => entry.targetName === 'hermes');
+  assert.equal(hermes.status, 'ok');
+  await assert.rejects(
+    addTarget({ ...options, name: 'hermes', targetPath: shared, mode: 'copy' }),
+    /Refusing to overwrite unmanaged target path/,
+  );
   await removeTarget({ ...options, name: 'hermes' });
   assert.equal(await readlink(shortcut), link);
   assert.equal(await readFile(path.join(shortcut, 'SKILL.md'), 'utf8'), '# Example');
