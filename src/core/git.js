@@ -385,12 +385,25 @@ async function ignoredCollisions(repoPath, tree, env) {
   for (const entry of files.split('\0').filter(Boolean)) {
     paths.set(spelling(entry.slice(entry.indexOf('\t') + 1)), !entry.startsWith('040000 '));
   }
+  const fileAncestor = (file) => {
+    for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
+      if (paths.get(spelling(parent))) return parent;
+    }
+    return null;
+  };
   const collisions = new Set();
   for (const file of stdout.split('\0').filter(Boolean)) {
-    if (paths.has(spelling(file))) collisions.add(conflictUnit(file));
-    for (let parent = path.posix.dirname(file); parent !== '.'; parent = path.posix.dirname(parent)) {
-      if (paths.get(spelling(parent))) collisions.add(conflictUnit(parent));
+    // Git reports an untracked or ignored nested Git repository with a trailing slash.
+    if (file.endsWith('/')) {
+      const nested = file.slice(0, -1);
+      if (paths.has(spelling(nested)) || fileAncestor(nested)) {
+        throw new Error(`Cannot pull over nested Git repository ${nested}. Move it outside the vault and retry.`);
+      }
+      continue;
     }
+    if (paths.has(spelling(file))) collisions.add(conflictUnit(file));
+    const parent = fileAncestor(file);
+    if (parent) collisions.add(conflictUnit(parent));
   }
   return collisions;
 }
