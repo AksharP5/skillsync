@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.19.4](https://github.com/AksharP5/skillsync/compare/v0.19.3...v0.19.4) (2026-12-26)
+
+
+### Bug Fixes
+
+* distinguish local copies from assigned targets in skill lists ([#472](https://github.com/AksharP5/skillsync/issues/472)) ([974650a](https://github.com/AksharP5/skillsync/commit/974650a3eeb6382d8256dfe5559d523db4208e50))
+* let the daemon finish its first cycle when another sync is running ([#477](https://github.com/AksharP5/skillsync/issues/477)) ([3d47411](https://github.com/AksharP5/skillsync/commit/3d474117b0d1387c2c2783a4cbb53345ee3e4d7a))
+* show current vault membership without rewriting the registry ([#471](https://github.com/AksharP5/skillsync/issues/471)) ([adf3255](https://github.com/AksharP5/skillsync/commit/adf3255239ad4df85447aee05ae8bc26b2127302))
+* skip repair warnings for broken links sync will remove or replace ([#475](https://github.com/AksharP5/skillsync/issues/475)) ([e8ccd55](https://github.com/AksharP5/skillsync/commit/e8ccd557a26fc1764042367b1faca5973988e1bf))
+
+
+### Performance Improvements
+
+* avoid temporary files while waiting for a busy vault ([#478](https://github.com/AksharP5/skillsync/issues/478)) ([0065977](https://github.com/AksharP5/skillsync/commit/00659778bd167755cd888a103d7a5ffd4ea57848))
+* open the main menu before scanning the vault ([#473](https://github.com/AksharP5/skillsync/issues/473)) ([cccbab7](https://github.com/AksharP5/skillsync/commit/cccbab77d16b7771afdfeb04651077bb49268b53))
+* recheck edited copies without rereading unrelated skills ([#476](https://github.com/AksharP5/skillsync/issues/476)) ([adc8397](https://github.com/AksharP5/skillsync/commit/adc8397fe171b2c5a455b196fae42c955c54e3d4))
+
 ## [0.19.3](https://github.com/AksharP5/skillsync/compare/v0.19.2...v0.19.3) (2026-12-26)
 
 
