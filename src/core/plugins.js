@@ -196,12 +196,9 @@ function marketplaceProblems(profile) {
     .map(([name]) => `The ${name} marketplace in ${profile.name} has an unsupported source. Re-import the profile with a portable source.`);
 }
 
-async function writePluginProfile(vaultPath, profile, removed) {
+async function writePluginProfile(vaultPath, profile) {
   const problems = marketplaceProblems(profile);
   if (problems.length) throw new Error(problems.join('\n'));
-  if (removed) {
-    await saveRemovedPlugins({ vaultPath, profile: profile.name, plugins: removed, agent: profile.provider });
-  }
   await writeJson(pluginProfilePath(vaultPath, profile.name, profile.provider), profile);
   return profile;
 }
@@ -423,7 +420,8 @@ export function effectivePluginProfile(profile, {
 } = {}) {
   const agent = profile.provider || 'codex';
   const normalized = normalizeProfile(profile, profile.name, agent);
-  const plugins = new Set(normalized.plugins);
+  const excluded = new Set(removed);
+  const plugins = new Set(normalized.plugins.filter((selector) => !excluded.has(selector)));
   const sources = new Map(Object.entries(normalized.marketplaces || {}));
   const stateByDevice = new Map(states.map((state) => [state.device_id, state]));
   const offer = (offered) => {
@@ -438,24 +436,27 @@ export function effectivePluginProfile(profile, {
     const report = assignment.device_id === deviceId && Array.isArray(installed)
       ? { installed, marketplaces }
       : stateByDevice.get(assignment.device_id);
-    const portable = (report?.installed || []).filter((plugin) => isPortable(plugin, agent));
+    const portable = (report?.installed || []).filter((plugin) => plugin.enabled
+      && !excluded.has(plugin.selector) && isPortable(plugin, agent));
     reports.push({ reporter: assignment.device_id, portable, offered: report?.marketplaces || {} });
   }
   // A source some device installs from outranks one that is only configured.
   for (const { portable, offered } of reports) offer(reportedMarketplaces(portable, offered));
-  for (const { offered } of reports) offer(offered);
+  // A peer with only removed or disabled plugins cannot choose the repository.
+  if (normalized.auto_adopt && installed) offer(marketplaces);
   for (const { reporter, portable, offered: reportedSources } of reports) {
     const offered = new Map(Object.entries(reportedSources));
-    for (const { selector, marketplace, enabled } of portable) {
-      if (!enabled || plugins.has(selector) || sources.get(marketplace) === null) continue;
+    for (const { selector, marketplace } of portable) {
+      if (plugins.has(selector) || sources.get(marketplace) === null) continue;
       const reported = offered.get(marketplace);
-      if (!reported || matchesMarketplaceSource(reported, sources.get(marketplace))) plugins.add(selector);
-      else if (!removed.includes(selector)) {
+      if (matchesMarketplaceSource(reported, sources.get(marketplace))) plugins.add(selector);
+      else if (!reported) {
+        warnings.push(`Did not adopt ${selector} from ${reporter} because its ${marketplace} marketplace source is missing`);
+      } else {
         warnings.push(`Did not adopt ${selector} from ${reporter}; its ${marketplace} marketplace is ${reported}, not ${sources.get(marketplace)}`);
       }
     }
   }
-  for (const selector of removed) plugins.delete(selector);
   const effective = profileWithPlugins(normalized, [...plugins], Object.fromEntries(sources));
   warnings.push(...marketplaceProblems(effective));
   return effective;
@@ -504,8 +505,9 @@ function parsePluginReport(raw, deviceId, agent, warnings) {
       }
     });
   };
-  const marketplaces = isPlainObject(raw.marketplaces ?? {}) ? Object.entries(raw.marketplaces ?? {}) : [];
-  if (!isPlainObject(raw.marketplaces ?? {})) ignore('marketplaces');
+  const invalidSources = raw.marketplaces !== undefined && !isPlainObject(raw.marketplaces);
+  const marketplaces = invalidSources ? [] : Object.entries(raw.marketplaces ?? {});
+  if (invalidSources) ignore('marketplaces');
   const installed = list('installed', (entry) => reportedPlugin(normalizeInstalledPlugin(entry, label)));
   const rejected = new Set();
   const sources = Object.fromEntries(marketplaces.filter(([name, source]) => {
@@ -514,7 +516,7 @@ function parsePluginReport(raw, deviceId, agent, warnings) {
     rejected.add(name);
     return false;
   }));
-  const portable = installed.filter(({ marketplace }) => !rejected.has(marketplace));
+  const portable = invalidSources && agent === 'claude' ? [] : installed.filter(({ marketplace }) => !rejected.has(marketplace));
   return {
     version: 1,
     device_id: deviceId,
@@ -582,8 +584,12 @@ export async function removePluginFromProfile({ vaultPath, deviceId, selector, a
     .filter((state) => assigned.has(state.device_id)
       && state.installed.some((plugin) => plugin.selector === target))
     .map((state) => state.device_id);
-  const remaining = profile.plugins.filter((plugin) => plugin !== target);
-  await writePluginProfile(vaultPath, profileWithPlugins(profile, remaining), [...removed, target]);
+  const excluded = new Set([...removed, target]);
+  const remaining = profileWithPlugins(profile, profile.plugins.filter((plugin) => !excluded.has(plugin)));
+  await saveRemovedPlugins({ vaultPath, profile: profile.name, plugins: [...excluded], agent });
+  // A legacy profile can still contain private URLs. The removal record takes
+  // effect immediately, but only rewrite the profile once it is safe to publish.
+  if (!marketplaceProblems(remaining).length) await writePluginProfile(vaultPath, remaining);
   return { profile: profile.name, installedOn };
 }
 
@@ -732,7 +738,6 @@ function pluginsFromOtherSources(profile, { installed = [], marketplaces = {} } 
   const expected = new Map(Object.entries(profile?.marketplaces ?? {}));
   return installed.filter(({ selector, marketplace, enabled }) => enabled && wanted.has(selector)
     && expected.get(marketplace) !== null
-    && configured.has(marketplace)
     && !matchesMarketplaceSource(configured.get(marketplace), expected.get(marketplace)))
     .map(({ selector, marketplace }) => ({
       selector, source: configured.get(marketplace), expected: expected.get(marketplace),
@@ -1103,7 +1108,9 @@ export async function syncPlugins({
   }
   for (const plugin of inspection.installed) failed.delete(plugin.selector);
   for (const { selector, source, expected } of pluginsFromOtherSources(profile, inspection)) {
-    warnings.push(`${selector} on this device comes from ${source || 'a local or private source'}, not ${expected || 'a source its profile knows'}`);
+    warnings.push(source === undefined
+      ? `${selector} on this device is missing the expected marketplace source ${expected}`
+      : `${selector} on this device comes from ${source || 'a local or private source'}, not ${expected || 'a source its profile knows'}`);
   }
   if (ownReportUnreadable) warnings.push(rewrote);
   if (!inspection.available && previousState && agent === 'claude') {
