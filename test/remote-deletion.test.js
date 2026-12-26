@@ -279,9 +279,9 @@ for (const birthtime of ['ctime', 'zero']) for (const [failure, replace] of [
     const { local, other, options, root, skill, target, remote } = fixture;
     await deleteRemotely(fixture);
     let reusedInode;
-    await scopedMock(t, 'lstat', async (original, file, ...args) => {
-      const info = await original(file, ...args);
-      if (args[0]?.bigint) {
+    await scopedMock(t, 'lstatSync', (original, file, ...args) => {
+      const info = original(file, ...args);
+      if (info && args[0]?.bigint) {
         if (file === skill && reusedInode !== undefined) info.ino = reusedInode;
         info.birthtimeNs = birthtime === 'ctime' ? info.ctimeNs : 0n;
       }
@@ -344,9 +344,9 @@ test('recovery keeps a known creation time when current ctime equals it', async 
   const fixture = await deletionFixture(t);
   await deleteRemotely(fixture);
   let ctime = 2n;
-  await scopedMock(t, 'lstat', async (original, file, ...args) => {
-    const info = await original(file, ...args);
-    if (args[0]?.bigint) {
+  await scopedMock(t, 'lstatSync', (original, file, ...args) => {
+    const info = original(file, ...args);
+    if (info && args[0]?.bigint) {
       info.birthtimeNs = 1n;
       info.ctimeNs = ctime;
     }

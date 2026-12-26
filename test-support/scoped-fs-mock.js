@@ -20,8 +20,9 @@ export async function observeFileReads(t, observe, operation) {
 }
 
 export async function scopedMock(t, method, replacement, operation) {
-  const original = fs[method];
-  const mock = t.mock.method(fs, method, (...args) => replacement(original, ...args));
+  const api = method.endsWith('Sync') ? syncFs : fs;
+  const original = api[method];
+  const mock = t.mock.method(api, method, (...args) => replacement(original, ...args));
   syncBuiltinESMExports();
   try {
     return await operation();

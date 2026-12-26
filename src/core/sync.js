@@ -1,3 +1,4 @@
+import { lstatSync } from 'node:fs';
 import { cp, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -106,7 +107,7 @@ async function remnantCandidates(vaultPath) {
       // Vault validation handles invalid names. They are ineligible for deferred recovery.
       continue;
     }
-    const info = await pathInfo(path.join(root, entry.name), { bigint: true });
+    const info = lstatSync(path.join(root, entry.name), { bigint: true, throwIfNoEntry: false });
     if (!info?.isDirectory()) continue;
     candidates.push(directoryIdentity(entry.name, info));
   }
@@ -122,7 +123,7 @@ async function hasSkillFiles(vaultPath, revision, name) {
 
 async function remnantInfo(vaultPath, name) {
   const skillPath = path.join(vaultPath, 'skills', name);
-  const info = await pathInfo(skillPath, { bigint: true });
+  const info = lstatSync(skillPath, { bigint: true, throwIfNoEntry: false });
   if (!info?.isDirectory() || await pathInfo(path.join(skillPath, 'SKILL.md'))) return null;
   // Files the remote still has are not remnants. Files this device committed before it saw the deletion are.
   return await hasSkillFiles(vaultPath, '@{u}', name) ? null : info;
