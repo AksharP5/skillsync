@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import fs, { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -120,36 +120,26 @@ test('a failed import names the backup of a file it already linked',
     assert.equal(error.message, `${error.cause.message}\nPreserved previous local path: ${backup}`);
   });
 
-for (const order of [['alias/AGENTS.md', 'alias'], ['real-dir/AGENTS.md', 'alias', 'alias/AGENTS.md']]) {
-  test(`a failed import to ${order.join(', ')} reports kept backups at paths that still exist`, async (t) => {
-    const root = await tempDir(t, 'skillsync-instruction-alias-backup-');
-    const sourcePath = path.join(root, 'source.md');
-    await writeFile(sourcePath, '# Profile\n');
-    await mkdir(path.join(root, 'real-dir'));
-    await writeFile(path.join(root, 'real-dir', 'AGENTS.md'), '# The only copy of these notes\n');
-    await symlink('real-dir', path.join(root, 'alias'), 'dir');
+test('a target that is the folder of another target is refused before anything changes', async (t) => {
+  const root = await tempDir(t, 'skillsync-instruction-alias-backup-');
+  const sourcePath = path.join(root, 'source.md');
+  await writeFile(sourcePath, '# Profile\n');
+  await mkdir(path.join(root, 'real-dir'));
+  await writeFile(path.join(root, 'real-dir', 'AGENTS.md'), '# The only copy of these notes\n');
+  await symlink('real-dir', path.join(root, 'alias'), 'dir');
 
-    const error = await importGlobalInstructionsProfile({
-      vaultPath: path.join(root, 'vault'),
-      deviceId: 'local',
-      profile: 'local',
-      sourcePath,
-      targetPaths: order.map((target) => path.join(root, target)),
-    }).then(() => assert.fail('import should fail'), (failure) => failure);
+  await assert.rejects(importGlobalInstructionsProfile({
+    vaultPath: path.join(root, 'vault'),
+    deviceId: 'local',
+    profile: 'local',
+    sourcePath,
+    targetPaths: ['alias/AGENTS.md', 'alias'].map((target) => path.join(root, target)),
+  }), /alias, because it is the folder that holds .*alias\/AGENTS\.md/);
+  assert.equal(await readFile(path.join(root, 'alias', 'AGENTS.md'), 'utf8'), '# The only copy of these notes\n');
+  assert.deepEqual(await readdir(path.join(root, 'real-dir')), ['AGENTS.md']);
+});
 
-    const reported = [
-      ...error.message.matchAll(/^Preserved previous local path: (.+)$/gm),
-      ...error.message.matchAll(/backup retained at (.+?): /g),
-    ].map((match) => match[1]);
-    assert.equal(reported.length, 2);
-    for (const backup of reported) await lstat(backup);
-    const [real] = (await readdir(path.join(root, 'real-dir'))).filter((name) => name.includes('.skillsync-backup-'));
-    assert.ok(reported.includes(path.join(await realpath(path.join(root, 'real-dir')), real)));
-    assert.equal(await readFile(path.join(root, 'real-dir', real), 'utf8'), '# The only copy of these notes\n');
-  });
-}
-
-test('failed instruction restoration keeps its backup and still restores other active files', async (t) => {
+test('a backup that cannot be removed after a failure is reported and every file stays in place', async (t) => {
   const root = await tempDir(t, 'skillsync-instruction-restore-');
   const destinations = ['first.md', 'second.md', 'third.md'].map((name) => path.join(root, name));
   const contents = ['# First\n', '# Second\n', '# Third\n'];
@@ -159,13 +149,15 @@ test('failed instruction restoration keeps its backup and still restores other a
   const backupFailure = Object.assign(new Error('Backup filesystem unavailable'), { code: 'EIO' });
   const restoreFailure = Object.assign(new Error('Restore permission denied'), { code: 'EACCES' });
   let retainedBackup;
-  await scopedMock(t, 'rename', async (originalRename, source, destination) => {
+  await scopedMock(t, 'copyFile', async (copy, source, destination, flags) => {
     if (source === destinations[2]) throw backupFailure;
-    if (destination === destinations[1] && source.includes('.skillsync-backup-')) {
-      retainedBackup = source;
+    return copy(source, destination, flags);
+  }, () => scopedMock(t, 'unlink', async (originalUnlink, file) => {
+    if (file.startsWith(destinations[1])) {
+      retainedBackup = file;
       throw restoreFailure;
     }
-    return originalRename(source, destination);
+    return originalUnlink(file);
   }, async () => {
     await assert.rejects(() => importGlobalInstructionsProfile({
       vaultPath: path.join(root, 'vault'),
@@ -183,10 +175,10 @@ test('failed instruction restoration keeps its backup and still restores other a
       assert.ok(error.message.includes(destinations[1]));
       return true;
     });
-  });
+  }));
   assert.equal(await readFile(destinations[0], 'utf8'), contents[0]);
   assert.equal(await readFile(retainedBackup, 'utf8'), contents[1]);
-  await assert.rejects(() => lstat(destinations[1]), { code: 'ENOENT' });
+  assert.equal(await readFile(destinations[1], 'utf8'), contents[1]);
   assert.equal(await readFile(destinations[2], 'utf8'), contents[2]);
 });
 
@@ -198,15 +190,13 @@ test('an unreadable backup directory still restores the other files and reports 
       await mkdir(path.dirname(destination));
       await writeFile(destination, `# ${path.basename(path.dirname(destination))}\n`);
     }
-    // The lookup can't confirm the unreadable backup, so the stored physical path is reported (/private/var on macOS).
-    const physicalBackupDir = await realpath(path.dirname(destinations[1]));
     const backupFailure = Object.assign(new Error('Backup filesystem unavailable'), { code: 'EIO' });
-    await scopedMock(t, 'rename', async (originalRename, source, destination) => {
+    await scopedMock(t, 'copyFile', async (copy, source, destination, flags) => {
       if (source === destinations[2]) {
         await chmod(path.dirname(destinations[1]), 0o000);
         throw backupFailure;
       }
-      return originalRename(source, destination);
+      return copy(source, destination, flags);
     }, async () => {
       await assert.rejects(() => importGlobalInstructionsProfile({
         vaultPath: path.join(root, 'vault'),
@@ -217,7 +207,7 @@ test('an unreadable backup directory still restores the other files and reports 
       }), (error) => {
         assert.ok(error instanceof AggregateError);
         assert.equal(error.errors[0], backupFailure);
-        assert.match(error.message, new RegExp(`Could not restore ${destinations[1]}; backup retained at ${physicalBackupDir}/AGENTS\\.md\\.skillsync-backup-`));
+        assert.match(error.message, new RegExp(`Could not restore ${destinations[1]}; backup retained at ${destinations[1]}\\.skillsync-backup-`));
         return true;
       });
     });

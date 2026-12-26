@@ -1,11 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { constants } from 'node:fs';
 import {
+  copyFile,
+  lstat,
   readFile,
   readdir,
   readlink,
   realpath,
   rename,
   rm,
+  stat,
   symlink,
   unlink,
 } from 'node:fs/promises';
@@ -159,10 +163,15 @@ function nullIfMissing(error) {
   throw error;
 }
 
+function nullIfBrokenLink(error) {
+  if (error.code === 'ENOTDIR' || error.code === 'ELOOP') return null;
+  return nullIfMissing(error);
+}
+
 async function sameContents(left, right) {
   const contents = await Promise.all([
     readOptionalFile(left),
-    readOptionalFile(right),
+    readFile(right).catch(nullIfBrokenLink),
   ]);
   return Boolean(contents[0] && contents[1] && contents[0].equals(contents[1]));
 }
@@ -291,12 +300,20 @@ async function inspectInstructionLink(destination, vaultPath, selected) {
     realpath(vaultPath).catch(nullIfMissing),
   ]);
   result.link = link;
-  const target = await canonicalDestination(path.resolve(parent, link));
+  // The filesystem follows links in the folders before it applies "..", so ask it instead of collapsing them.
+  const linked = path.isAbsolute(link) ? link : `${parent}${path.sep}${link}`;
+  const directory = path.dirname(linked);
+  // On macOS realpath can simplify a missing component followed by "..".
+  // Require the kernel to traverse the original path before claiming the link.
+  if (link.split(path.sep).includes('..') && !await stat(directory).catch(nullIfBrokenLink)) return result;
+  const folder = await realpath(directory).catch(nullIfBrokenLink);
+  if (!folder) return result;
+  const target = path.join(folder, path.basename(linked));
   result.profile = profileFromVaultPath(canonicalVault || vaultPath, target);
   if (result.profile && result.profile === selected) {
     const source = projectedInstructionsSource(vaultPath, selected, destination);
     const [actual, expected] = await Promise.all([
-      realpath(destination).catch(nullIfMissing),
+      realpath(destination).catch(nullIfBrokenLink),
       realpath(source).catch(nullIfMissing),
     ]);
     result.matches = actual !== null && actual === expected;
@@ -339,7 +356,7 @@ export async function discoverGlobalInstructions({
       destination,
       exists: Boolean(info),
       profile,
-      hash: info ? await globalInstructionsHash(destination).catch(nullIfMissing) : null,
+      hash: info ? await globalInstructionsHash(destination).catch(nullIfBrokenLink) : null,
     });
   }
   return discovered;
@@ -376,11 +393,13 @@ async function reconcileProviders({
       };
     }
     const backup = info && !owned ? await backupPath(destination) : null;
-    let created = false;
+    let provisionalLink;
     try {
+      if (backup && !await sameContents(source, backup)) {
+        throw new Error(`Claude instructions changed during automatic adoption: ${destination}`);
+      }
       if (!info || backup) {
-        await createOwnedInstructionsSymlink(source, destination);
-        created = true;
+        provisionalLink = await createOwnedInstructionsSymlink(source, destination, { backup });
       }
       await configureGlobalInstructions({
         vaultPath,
@@ -390,15 +409,15 @@ async function reconcileProviders({
         appliedProfile: agents.applied_profile,
       });
     } catch (error) {
-      if (created && !backup) {
+      if (provisionalLink && !backup) {
         try {
-          if ((await inspectInstructionLink(destination, vaultPath)).profile === agents.profile) await unlink(destination);
+          if ((await inspectInstructionLink(destination, vaultPath)).link === provisionalLink) await unlink(destination);
         } catch (rollbackError) {
           throw new AggregateError([error, rollbackError],
             `${error.message}\nCould not remove the provisional Claude link at ${destination}: ${rollbackError.message}`);
         }
       }
-      await restoreInstructionBackups(backup ? [{ destination, backup }] : [], error);
+      await restoreInstructionBackups(backup ? [{ destination, backup, provisionalLink }] : [], error);
     }
     return {
       changed: true,
@@ -574,7 +593,7 @@ export async function inspectGlobalInstructions({
   ]);
   const [content, localContent] = await Promise.all([
     sourceInfo?.isFile() ? projectedInstructionsContent(vaultPath, profile, targetPath) : null,
-    link.info ? readOptionalFile(destination) : null,
+    link.info ? readFile(destination).catch(nullIfBrokenLink) : null,
   ]);
   return {
     profile,
@@ -588,42 +607,68 @@ export async function inspectGlobalInstructions({
   };
 }
 
+// Leaves the original in place, so an interruption before its replacement loses nothing.
+async function copyInstructions(destination, backup) {
+  const info = await lstat(destination);
+  if (info.isSymbolicLink()) {
+    await symlink(await readlink(destination), backup);
+    return;
+  }
+  if (!info.isFile()) throw new Error(`Cannot back up non-regular instructions: ${destination}`);
+  // A hard link would let an in-place editor save change the backup too.
+  await copyFile(destination, backup, constants.COPYFILE_EXCL);
+}
+
+async function sameInstructionFile(left, right) {
+  const [first, second] = await Promise.all([pathInfo(left), pathInfo(right)]);
+  if (!first || !second || first.isSymbolicLink() !== second.isSymbolicLink()) return false;
+  if (first.isSymbolicLink()) return await readlink(left) === await readlink(right);
+  if (!first.isFile() || !second.isFile()) return false;
+  return sameContents(left, right);
+}
+
 async function backupPath(destination) {
   const timestamp = new Date().toISOString().replace(/[-:.TZ]/g, '');
   const marker = `.skillsync-backup-${timestamp}`;
-  const moveToBackup = async (base) => {
+  const backUpTo = async (base) => {
     let candidate = base;
     let suffix = 1;
     while (await pathInfo(candidate)) {
       candidate = `${base}-${suffix}`;
       suffix += 1;
     }
-    await rename(destination, candidate);
+    await copyInstructions(destination, candidate);
     return candidate;
   };
   try {
-    return await moveToBackup(`${destination}${marker}`);
+    return await backUpTo(`${destination}${marker}`);
   } catch (error) {
     if (error.code !== 'ENAMETOOLONG') throw error;
-    return moveToBackup(path.join(path.dirname(destination), `instructions${marker}`));
+    return backUpTo(path.join(path.dirname(destination), `instructions${marker}`));
   }
 }
 
-async function createOwnedInstructionsSymlink(source, destination, { replace = false } = {}) {
+async function createOwnedInstructionsSymlink(source, destination, { backup, previousLink } = {}) {
   await ensureDir(path.dirname(destination));
   const [parent, target] = await Promise.all([
     realpath(path.dirname(destination)),
     realpath(source),
   ]);
   const relative = path.relative(parent, target);
-  if (!replace) {
+  if (!backup && !previousLink) {
     await symlink(relative, destination, 'file');
-    return;
+    return relative;
   }
   const temporary = path.join(parent, `.skillsync-link-${randomUUID()}`);
   await symlink(relative, temporary, 'file');
   try {
+    // Check for editor saves after making the backup, just before replacement.
+    const unchanged = backup
+      ? await sameInstructionFile(destination, backup)
+      : await readlink(destination) === previousLink;
+    if (!unchanged) throw new Error(`Global instructions changed while linking: ${destination}`);
     await rename(temporary, destination);
+    return relative;
   } finally {
     await removePath(temporary);
   }
@@ -644,7 +689,7 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
   try {
     for (const [canonical, destination] of unmanaged) {
       const backup = await backupPath(destination);
-      backups.push({ destination, backup, physical: path.join(path.dirname(canonical), path.basename(backup)) });
+      backups.push({ canonical, destination, backup });
     }
   } catch (error) {
     await restoreInstructionBackups(backups, error);
@@ -652,26 +697,26 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
   return backups;
 }
 
-async function restoreInstructionBackups(backups, error, { onlyMissing = false } = {}) {
+async function restoreInstructionBackups(backups, error) {
   const rollbackErrors = [];
   const retained = [];
-  // A moved or replaced directory alias can hide the backup's spelling; its physical directory still holds it.
-  // This only chooses a path to report, so a failed lookup must not stop the rollback.
-  const reachable = async ({ backup, physical }) => (
-    !physical || await pathInfo(backup).catch(() => null) ? backup : physical
-  );
-  for (const entry of [...backups].reverse()) {
-    const { destination, backup } = entry;
+  for (const { destination, backup, provisionalLink } of [...backups].reverse()) {
     try {
-      // The profile link created here stays configured, and a retry finds nothing to back up.
-      if (onlyMissing && await pathInfo(destination)) {
-        retained.unshift(`Preserved previous local path: ${await reachable(entry)}`);
+      if (await sameInstructionFile(destination, backup)) {
+        await unlink(backup);
+        continue;
+      }
+      // Only undo a provisional Claude link. Keep a configured link or a file saved during setup.
+      const current = await pathInfo(destination);
+      const provisional = provisionalLink && current?.isSymbolicLink() && await readlink(destination) === provisionalLink;
+      if (current && !provisional) {
+        retained.unshift(`Preserved previous local path: ${backup}`);
         continue;
       }
       await rename(backup, destination);
     } catch (rollbackError) {
       rollbackErrors.push(new Error(
-        `Could not restore ${destination}; backup retained at ${await reachable(entry)}: ${rollbackError.message}`,
+        `Could not restore ${destination}; backup retained at ${backup}: ${rollbackError.message}`,
         { cause: rollbackError },
       ));
     }
@@ -718,6 +763,8 @@ async function selectProfile({
   deviceId = defaultDeviceId(),
   profile,
   targetPaths,
+  // The files the command names. Any other file with local edits stays, and the next sync reports it.
+  replacePaths = targetPaths,
 }) {
   const selected = await requireProfile(vaultPath, profile);
   await initializeLocalPathState({ vaultPath, deviceId });
@@ -740,10 +787,16 @@ async function selectProfile({
     const matching = await instructionPathsAt(omitted, destination).catch(unlessUnlistable([]));
     return matching.find((match) => path.basename(match) !== path.basename(destination)) ?? destination;
   };
-  const paths = [...new Set(await Promise.all(resolved.map(configuredSpelling)))];
+  const spelled = await Promise.all(resolved.map(configuredSpelling));
+  const paths = [...new Set(spelled)];
+  const replaceable = new Set((replacePaths ?? resolved).map(resolvedDestination));
   if (targetPaths?.length && !paths.includes(claude)
     && configured.some((targetPath) => resolvedDestination(targetPath) === claude)
     && await deviceHasClaude()) paths.push(claude);
+  for (const parent of paths) {
+    const nested = paths.find((child) => child.startsWith(parent + path.sep));
+    if (nested) throw new Error(`Cannot link global instructions at ${parent}, because it is the folder that holds ${nested}`);
+  }
   const destinations = new Set(await Promise.all(paths.map(canonicalDestination)));
   for (const destination of destinations) {
     await assertOutsideVaultProfiles(vaultPath, destination);
@@ -757,7 +810,8 @@ async function selectProfile({
     if (!owned) continue;
     removed.push({ destination, content: await projectedInstructionsContent(vaultPath, owned, targetPath) });
   }
-  const backups = await preserveUnmanagedDestinations(vaultPath, paths);
+  const backups = await preserveUnmanagedDestinations(vaultPath,
+    spelled.filter((_, index) => replaceable.has(resolved[index])));
   try {
     for (const { destination, content } of removed) {
       await writeAtomic(destination, content);
@@ -774,9 +828,12 @@ async function selectProfile({
       automaticPaths: (agents?.auto_paths || []).map(resolvedDestination),
       appliedProfile: agents?.applied_profile,
     });
-    await applyInstructions({ vaultPath, deviceId });
+    await applyInstructions({
+      vaultPath, deviceId, skipBlockedPaths: true,
+      backupsByPath: new Map(backups.map(({ canonical, backup }) => [canonical, backup])),
+    });
   } catch (error) {
-    await restoreInstructionBackups(backups, error, { onlyMissing: true });
+    await restoreInstructionBackups(backups, error);
   }
   return {
     ...selected,
@@ -856,6 +913,7 @@ async function forkProfile({
       vaultPath,
       deviceId,
       profile: next,
+      replacePaths: [],
     });
   } catch (error) {
     const recovery = `Profile ${next} is retained at ${destination}. After repairing the error, select this profile with skillsync instructions use.`;
@@ -882,7 +940,9 @@ async function addPath({
   const profile = device.instructions.agents?.profile;
   if (!profile) throw new Error(`${deviceId} is not using a global instructions profile`);
   return selectProfile({
-    vaultPath, deviceId, profile, targetPaths: [...(device.instructions.agents.paths || []), targetPath],
+    vaultPath, deviceId, profile,
+    targetPaths: [...(device.instructions.agents.paths || []), targetPath],
+    replacePaths: [targetPath],
   });
 }
 
@@ -936,6 +996,7 @@ async function applyInstructions({
   vaultPath,
   deviceId = defaultDeviceId(),
   skipBlockedPaths = false,
+  backupsByPath = new Map(),
 }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const agents = device.instructions.agents;
@@ -979,27 +1040,25 @@ async function applyInstructions({
   const updates = new Map();
   for (const targetPath of paths) {
     const destination = resolvedDestination(targetPath);
-    const { info, profile, matches } = await inspectInstructionLink(destination, vaultPath, selected);
+    const { info, profile, matches, link } = await inspectInstructionLink(destination, vaultPath, selected);
     if (matches) continue;
-    if (info && !profile) {
+    const canonical = await canonicalDestination(targetPath);
+    const backup = backupsByPath.get(canonical);
+    if (info && !profile && !backup) {
       block(blockedPathError(`Refusing to overwrite unmanaged global instructions: ${destination}. Import or link that path explicitly to resolve it.`));
       continue;
     }
-    const canonical = await canonicalDestination(targetPath);
     await assertOutsideVaultProfiles(vaultPath, canonical);
-    updates.set(canonical, {
-      destination,
-      replace: Boolean(info),
-    });
+    updates.set(canonical, { destination, backup, previousLink: link });
   }
   if (paths.some(isCursorRulePath)) {
     await updateCursorRule(vaultPath, selected);
   }
-  for (const { destination, replace } of updates.values()) {
+  for (const { destination, backup, previousLink } of updates.values()) {
     await createOwnedInstructionsSymlink(
       projectedInstructionsSource(vaultPath, selected, destination),
       destination,
-      { replace },
+      { backup, previousLink },
     );
   }
   await configureGlobalInstructions({

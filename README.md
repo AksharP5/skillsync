@@ -210,9 +210,11 @@ Exact-content imports reuse an existing profile by default. If a device sharing 
 skillsync instructions fork workstation-personal
 ```
 
-Editing a shared profile updates every device assigned to that profile. View profiles, assignments, pending changes, and unmanaged global files with `skillsync instructions status`. SkillSync preserves replaced local paths as timestamped backups and never overwrites unmanaged replacements during background sync.
+Editing a shared profile updates every device assigned to that profile. View profiles, assignments, pending changes, and unmanaged global files with `skillsync instructions status`. SkillSync preserves replaced local paths as timestamped backups and never overwrites unmanaged replacements during background sync. `link`, `fork`, and commands with an explicit `--path` replace only the files you name. Other files you edited locally stay as they are, and sync reports them.
 
-If instruction setup fails, SkillSync restores backed-up local files at destinations that are still missing, so you can repair the reported error and retry. Successfully created managed links stay in place with their original backups retained, and the error lists those backups. Automatic Claude adoption prepares its managed link before other instruction projections run, and restores the original local file if saving its configuration fails. If restoration also fails, the error identifies the retained backups and their original destinations.
+A local file stays in place until its link replaces it. SkillSync makes an independent backup of the file and checks it again just before replacement. If an editor saved new contents in place or replaced the file in the meantime, SkillSync leaves the edit in place and reports where it kept the backup. Sync also leaves broken links alone when it cannot resolve the target directory.
+
+If setup fails, SkillSync removes redundant backups and lists the backups it kept for paths it already linked. Automatic Claude adoption restores the original file if saving the configuration fails and the provisional link is still in place. If you saved a new file there, SkillSync keeps both your edit and the backup.
 
 If a fork fails before any device selects or reports its new profile, SkillSync removes that unused profile so the same fork command can retry. An already selected or partly applied fork stays complete; repair the reported error and select it with `skillsync instructions use <name>`.
 

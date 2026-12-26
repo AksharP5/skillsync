@@ -1612,7 +1612,7 @@ async function instructionsCommand({ subcommand, args: [operand] = [], flags = {
     console.log(`Global AGENTS.md profile enabled: ${result.profile}`);
     console.log(`Local path: ${result.destination}`);
     console.log(`Profile file: ${result.source}`);
-    if (result.backup) console.log(`Preserved previous local path: ${result.backup}`);
+    printInstructionBackups(result.backups);
     return;
   }
   if (subcommand === 'disable') {
