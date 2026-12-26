@@ -2,15 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { lstat, mkdir, readFile, readdir, readlink, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, readlink, rename, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import {
   addGlobalInstructionsPath,
   applyGlobalInstructions,
   forkGlobalInstructionsProfile,
   importGlobalInstructionsProfile,
+  reconcileGlobalInstructionProviders,
 } from '../src/core/instructions.js';
 
 async function fixture(t) {
@@ -62,6 +64,59 @@ test('sync keeps your link when ".." reaches another file through a linked folde
   assert.equal(blockedPaths.length, 1);
   assert.equal(await readlink(first), link);
 });
+
+test('a broken link through a missing directory does not belong to SkillSync', async (t) => {
+  const { root, options, first } = await fixture(t);
+  const link = `${root}/missing/../vault/globals/agents/personal.md`;
+  await unlink(first);
+  await symlink(link, first);
+  await assert.rejects(readFile(first), { code: 'ENOENT' });
+
+  const { blockedPaths } = await applyGlobalInstructions({ ...options, skipBlockedPaths: true });
+  assert.equal(await readlink(first), link);
+  assert.equal(blockedPaths.length, 1);
+  assert.ok(blockedPaths[0].includes(first));
+});
+
+for (const operation of ['instructions link', 'automatic Claude adoption', 'Claude rollback']) {
+  test(`${operation} preserves an editor save and the backup made before it`, async (t) => {
+    const { options, added } = await fixture(t);
+    const manual = operation === 'instructions link';
+    const destination = manual ? added : path.join(path.dirname(added), 'CLAUDE.md');
+    const original = manual ? '# Local\n' : '# Shared\n';
+    const edit = '# New local edit\n';
+    await writeFile(destination, original);
+    await writeFile(destination + '.save', edit);
+    const save = () => rename(destination + '.save', destination);
+    const linking = () => manual
+      ? addGlobalInstructionsPath({ ...options, targetPath: destination })
+      : reconcileGlobalInstructionProviders({ ...options, claudePath: destination, commandExistsFn: async () => true });
+    let backup;
+    const rollback = operation === 'Claude rollback';
+    const localState = path.join(options.vaultPath, '.skillsync-local', 'devices', 'local.json');
+    await scopedMock(t, 'link', async (link, from, to) => {
+      await link(from, to);
+      if (from !== destination) return;
+      backup = to;
+      if (!rollback) await save();
+    }, () => scopedMock(t, 'rename', async (move, from, to) => {
+      if (rollback && to === localState) {
+        await save();
+        throw new Error('Could not save Claude configuration');
+      }
+      return move(from, to);
+    }, async () => {
+      await assert.rejects(linking, (error) => {
+        assert.match(error.message, rollback ? /Could not save Claude configuration/ : /changed/i);
+        assert.ok(error.message.includes(backup));
+        return true;
+      });
+    }));
+    assert.equal((await lstat(destination)).isFile(), true);
+    assert.equal(await readFile(destination, 'utf8'), edit);
+    assert.equal(await readFile(backup, 'utf8'), original);
+  });
+}
 
 test('a link operation killed after its backup leaves the original in place', async (t) => {
   const { options, added } = await fixture(t);

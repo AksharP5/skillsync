@@ -297,8 +297,9 @@ async function inspectInstructionLink(destination, vaultPath, selected) {
   result.link = link;
   // The filesystem follows links in the folders before it applies "..", so ask it instead of collapsing them.
   const linked = path.isAbsolute(link) ? link : `${parent}${path.sep}${link}`;
-  const folder = path.dirname(linked);
-  const target = path.join(await realpath(folder).catch(nullIfMissing) ?? folder, path.basename(linked));
+  const folder = await realpath(path.dirname(linked)).catch(nullIfMissing);
+  if (!folder) return result;
+  const target = path.join(folder, path.basename(linked));
   result.profile = profileFromVaultPath(canonicalVault || vaultPath, target);
   if (result.profile && result.profile === selected) {
     const source = projectedInstructionsSource(vaultPath, selected, destination);
@@ -383,11 +384,10 @@ async function reconcileProviders({
       };
     }
     const backup = info && !owned ? await backupPath(destination) : null;
-    let created = false;
+    let provisionalLink;
     try {
       if (!info || backup) {
-        await createOwnedInstructionsSymlink(source, destination, { replace: Boolean(backup) });
-        created = true;
+        provisionalLink = await createOwnedInstructionsSymlink(source, destination, { backup });
       }
       await configureGlobalInstructions({
         vaultPath,
@@ -397,15 +397,15 @@ async function reconcileProviders({
         appliedProfile: agents.applied_profile,
       });
     } catch (error) {
-      if (created && !backup) {
+      if (provisionalLink && !backup) {
         try {
-          if ((await inspectInstructionLink(destination, vaultPath)).profile === agents.profile) await unlink(destination);
+          if ((await inspectInstructionLink(destination, vaultPath)).link === provisionalLink) await unlink(destination);
         } catch (rollbackError) {
           throw new AggregateError([error, rollbackError],
             `${error.message}\nCould not remove the provisional Claude link at ${destination}: ${rollbackError.message}`);
         }
       }
-      await restoreInstructionBackups(backup ? [{ destination, backup }] : [], error);
+      await restoreInstructionBackups(backup ? [{ destination, backup, provisionalLink }] : [], error);
     }
     return {
       changed: true,
@@ -609,11 +609,12 @@ async function copyInstructions(destination, backup) {
 }
 
 async function sameInstructionFile(left, right) {
-  const [first, second] = await Promise.all([left, right].map((file) => pathInfo(file)));
+  const [first, second] = await Promise.all([left, right].map((file) => pathInfo(file, { bigint: true })));
   if (!first || !second || first.isSymbolicLink() !== second.isSymbolicLink()) return false;
-  return first.isSymbolicLink()
-    ? await readlink(left) === await readlink(right)
-    : first.isFile() && sameContents(left, right);
+  if (first.isSymbolicLink()) return await readlink(left) === await readlink(right);
+  if (!first.isFile() || !second.isFile()) return false;
+  if (first.ino > 0n && first.dev === second.dev && first.ino === second.ino) return true;
+  return sameContents(left, right);
 }
 
 async function backupPath(destination) {
@@ -637,21 +638,27 @@ async function backupPath(destination) {
   }
 }
 
-async function createOwnedInstructionsSymlink(source, destination, { replace = false } = {}) {
+async function createOwnedInstructionsSymlink(source, destination, { backup, previousLink } = {}) {
   await ensureDir(path.dirname(destination));
   const [parent, target] = await Promise.all([
     realpath(path.dirname(destination)),
     realpath(source),
   ]);
   const relative = path.relative(parent, target);
-  if (!replace) {
+  if (!backup && !previousLink) {
     await symlink(relative, destination, 'file');
-    return;
+    return relative;
   }
   const temporary = path.join(parent, `.skillsync-link-${randomUUID()}`);
   await symlink(relative, temporary, 'file');
   try {
+    // An editor can save by renaming a new file over the one we backed up.
+    const unchanged = backup
+      ? await sameInstructionFile(destination, backup)
+      : await readlink(destination) === previousLink;
+    if (!unchanged) throw new Error(`Global instructions changed while linking: ${destination}`);
     await rename(temporary, destination);
+    return relative;
   } finally {
     await removePath(temporary);
   }
@@ -680,17 +687,19 @@ async function preserveUnmanagedDestinations(vaultPath, targetPaths) {
   return backups;
 }
 
-async function restoreInstructionBackups(backups, error, { onlyMissing = false } = {}) {
+async function restoreInstructionBackups(backups, error) {
   const rollbackErrors = [];
   const retained = [];
-  for (const { destination, backup } of [...backups].reverse()) {
+  for (const { destination, backup, provisionalLink } of [...backups].reverse()) {
     try {
       if (await sameInstructionFile(destination, backup)) {
         await unlink(backup);
         continue;
       }
-      // The profile link created here stays configured, and a retry finds nothing to back up.
-      if (onlyMissing && await pathInfo(destination)) {
+      // Only undo a provisional Claude link. Keep a configured link or a file saved during setup.
+      const current = await pathInfo(destination);
+      const provisional = provisionalLink && current?.isSymbolicLink() && await readlink(destination) === provisionalLink;
+      if (current && !provisional) {
         retained.unshift(`Preserved previous local path: ${backup}`);
         continue;
       }
@@ -810,10 +819,11 @@ async function selectProfile({
       appliedProfile: agents?.applied_profile,
     });
     await applyInstructions({
-      vaultPath, deviceId, skipBlockedPaths: true, replacing: new Set(backups.map(({ canonical }) => canonical)),
+      vaultPath, deviceId, skipBlockedPaths: true,
+      backupsByPath: new Map(backups.map(({ canonical, backup }) => [canonical, backup])),
     });
   } catch (error) {
-    await restoreInstructionBackups(backups, error, { onlyMissing: true });
+    await restoreInstructionBackups(backups, error);
   }
   return {
     ...selected,
@@ -976,7 +986,7 @@ async function applyInstructions({
   vaultPath,
   deviceId = defaultDeviceId(),
   skipBlockedPaths = false,
-  replacing = new Set(),
+  backupsByPath = new Map(),
 }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
   const agents = device.instructions.agents;
@@ -1020,27 +1030,25 @@ async function applyInstructions({
   const updates = new Map();
   for (const targetPath of paths) {
     const destination = resolvedDestination(targetPath);
-    const { info, profile, matches } = await inspectInstructionLink(destination, vaultPath, selected);
+    const { info, profile, matches, link } = await inspectInstructionLink(destination, vaultPath, selected);
     if (matches) continue;
-    if (info && !profile && !replacing.has(await canonicalDestination(destination))) {
+    const canonical = await canonicalDestination(targetPath);
+    const backup = backupsByPath.get(canonical);
+    if (info && !profile && !backup) {
       block(blockedPathError(`Refusing to overwrite unmanaged global instructions: ${destination}. Import or link that path explicitly to resolve it.`));
       continue;
     }
-    const canonical = await canonicalDestination(targetPath);
     await assertOutsideVaultProfiles(vaultPath, canonical);
-    updates.set(canonical, {
-      destination,
-      replace: Boolean(info),
-    });
+    updates.set(canonical, { destination, backup, previousLink: link });
   }
   if (paths.some(isCursorRulePath)) {
     await updateCursorRule(vaultPath, selected);
   }
-  for (const { destination, replace } of updates.values()) {
+  for (const { destination, backup, previousLink } of updates.values()) {
     await createOwnedInstructionsSymlink(
       projectedInstructionsSource(vaultPath, selected, destination),
       destination,
-      { replace },
+      { backup, previousLink },
     );
   }
   await configureGlobalInstructions({

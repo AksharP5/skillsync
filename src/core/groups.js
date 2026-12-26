@@ -1,7 +1,7 @@
-import { mkdtemp, readFile, readdir, rm, unlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, link, mkdtemp, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
-import { assertSafePathSegment, ensureDir, pathInfo, readJson, writeAtomic } from './fs.js';
+import { assertSafePathSegment, ensureDir, pathInfo, readJson } from './fs.js';
 import { loadRegistry } from './registry.js';
 
 const GROUPS_CONFIG_FILE = 'groups.json';
@@ -427,21 +427,23 @@ async function writeGroupFiles(vaultPath, docs, packs) {
   await assertDistinctPackOutputs(packsPath, packNames.map((name) => `${name}.json`));
   await assertDistinctPackOutputs(groupsPath, packNames.map((name) => `${name}.md`));
 
-  await writeGeneratedFile(path.join(vaultPath, 'README.md'), docs.readme);
-  await writeGeneratedFile(path.join(vaultPath, 'GROUPS.md'), docs.groups, {
+  const changes = [];
+  await planGeneratedFile(changes, path.join(vaultPath, 'README.md'), docs.readme);
+  await planGeneratedFile(changes, path.join(vaultPath, 'GROUPS.md'), docs.groups, {
     marker: '\nLast generated: ', generatedAt: docs.generatedAt,
   });
   for (const packName of packNames) {
     const json = `${JSON.stringify(docs.packJson[packName], null, 2)}\n`;
-    await writeGeneratedFile(path.join(packsPath, `${packName}.json`), json, {
+    await planGeneratedFile(changes, path.join(packsPath, `${packName}.json`), json, {
       marker: '\n  "generated_at": "', generatedAt: docs.generatedAt,
     });
-    await writeGeneratedFile(path.join(groupsPath, `${packName}.md`), docs.packPages[packName]);
+    await planGeneratedFile(changes, path.join(groupsPath, `${packName}.md`), docs.packPages[packName]);
   }
-  await removeObsoletePacks(vaultPath, packs);
+  await planObsoletePacks(changes, vaultPath, packs);
+  await publishGroupFiles(changes);
 }
 
-async function writeGeneratedFile(filePath, text, { marker, generatedAt } = {}) {
+async function planGeneratedFile(changes, filePath, text, { marker, generatedAt } = {}) {
   const contents = Buffer.from(text);
   const info = await pathInfo(filePath);
   // A same-format timestamp has the same length. Avoid reading larger or non-regular files.
@@ -452,7 +454,60 @@ async function writeGeneratedFile(filePath, text, { marker, generatedAt } = {}) 
     });
     if (previous?.equals(contents) || (previous && marker && sameDatedContent(previous, contents, marker, generatedAt))) return;
   }
-  await writeAtomic(filePath, contents, { mode: info ? info.mode & 0o777 : undefined });
+  if (info && !info.isFile()) throw new Error(`Group output is not a regular file: ${filePath}`);
+  changes.push({ filePath, contents, info });
+}
+
+// Prepare each replacement and backup on the output's filesystem before publishing any of them.
+async function publishGroupFiles(changes) {
+  const directories = new Map();
+  const published = [];
+  try {
+    for (const [index, change] of changes.entries()) {
+      const { filePath, contents, info } = change;
+      const parent = path.dirname(filePath);
+      if (!directories.has(parent)) {
+        const directory = await mkdtemp(path.join(parent, '.skillsync-groups-'));
+        directories.set(parent, directory);
+        await writeFile(path.join(directory, '.gitignore'), '*\n');
+      }
+      const directory = directories.get(parent);
+      if (info) {
+        change.backup = path.join(directory, `${index}.old`);
+        await link(filePath, change.backup).catch(async (error) => {
+          if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EMLINK'].includes(error.code)) throw error;
+          await copyFile(filePath, change.backup);
+        });
+      }
+      if (contents) {
+        change.next = path.join(directory, `${index}.new`);
+        await writeFile(change.next, contents);
+        if (info) await chmod(change.next, info.mode & 0o777);
+      }
+    }
+    for (const change of changes) {
+      if (change.next) await rename(change.next, change.filePath);
+      else await unlink(change.filePath);
+      published.push(change);
+    }
+  } catch (error) {
+    const failures = [];
+    for (const { filePath, backup } of published.reverse()) {
+      try {
+        if (backup) await rename(backup, filePath);
+        else await unlink(filePath);
+      } catch (failure) {
+        if (backup) directories.delete(path.dirname(filePath));
+        failures.push(failure);
+      }
+    }
+    if (failures.length) {
+      throw new AggregateError([error, ...failures], `${error.message}\nRollback failed: ${failures.map((e) => e.message).join('\n')}`);
+    }
+    throw error;
+  } finally {
+    for (const directory of directories.values()) await rm(directory, { recursive: true, force: true });
+  }
 }
 
 function sameDatedContent(previous, contents, marker, generatedAt) {
@@ -465,7 +520,7 @@ function sameDatedContent(previous, contents, marker, generatedAt) {
   return Number.isFinite(time) && new Date(time).toISOString() === date;
 }
 
-async function removeObsoletePacks(vaultPath, packs) {
+async function planObsoletePacks(changes, vaultPath, packs) {
   const packsPath = path.join(vaultPath, 'packs');
   const entries = await readdir(packsPath, { withFileTypes: true });
   for (const entry of entries) {
@@ -488,9 +543,9 @@ async function removeObsoletePacks(vaultPath, packs) {
     if (page?.isFile()) {
       const contents = await readFile(pagePath);
       if (contents.equals(Buffer.from(packPage(pack)))
-        || contents.equals(Buffer.from(packPage(pack, true)))) await unlink(pagePath);
+        || contents.equals(Buffer.from(packPage(pack, true)))) changes.push({ filePath: pagePath, info: page });
     }
-    await unlink(manifestPath);
+    changes.push({ filePath: manifestPath, info: entry });
   }
 }
 

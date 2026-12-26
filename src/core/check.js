@@ -5,7 +5,7 @@ import path from 'node:path';
 import { forgetContent, readUnlessUnchanged } from './content-cache.js';
 import { OWNERSHIP_MARKER, assertSafePathSegment, pathInfo } from './fs.js';
 import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
-import { isPluginReportPath } from './plugins.js';
+import { isMarketplaceSource, isPluginReportPath } from './plugins.js';
 import { git, hashSyncedDirectory, ignoredSkillPaths, isGitRepo } from './git.js';
 
 const GIT_ENTRY = '.git';
@@ -329,6 +329,32 @@ export async function checkVault(vaultPath, { verifyRegistry = true } = {}) {
   };
 }
 
+// Inspect each version being pushed, even if the source was removed again before HEAD.
+// A legacy file already upstream must not block unrelated changes.
+async function checkMarketplaceHistory(root, revision, errors) {
+  const { stdout } = await git([
+    'log', '--full-history', '--format=', '--raw', '--cc', '--no-renames', '--no-abbrev', '--diff-filter=d',
+    '-z', '--root', revision, '--', 'plugins/claude/profiles/*.json', 'plugins/claude/state/*.json',
+  ], root);
+  const entries = stdout.split('\0');
+  for (let i = 0; i + 1 < entries.length; i += 2) {
+    // In both ordinary and combined raw diffs the last hash precedes the change type.
+    const blob = entries[i].split(' ').at(-2);
+    const file = entries[i + 1];
+    const { stdout: content } = await git(['cat-file', 'blob', blob], root);
+    let document;
+    try {
+      document = JSON.parse(content);
+    } catch {
+      errors.push(`Invalid JSON: ${file}`);
+      continue;
+    }
+    if (Object.values(document?.marketplaces ?? {}).some((source) => !isMarketplaceSource(source))) {
+      errors.push(`Unsafe marketplace source in an unpushed commit: ${file}`);
+    }
+  }
+}
+
 export async function checkPendingGitHistory(vaultPath) {
   const root = path.resolve(vaultPath);
   if (!await isGitRepo(root)) return { commits: 0 };
@@ -357,6 +383,7 @@ export async function checkPendingGitHistory(vaultPath) {
     '.',
   ], root, { onStdout: inspector.write });
   const errors = inspector.end();
+  await checkMarketplaceHistory(root, revision, errors);
   const { stdout: changed } = upstream
     ? await git(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', `${upstream}...${head}`, '--'], root)
     : await git(['ls-tree', '-r', '--name-only', '-z', head], root);

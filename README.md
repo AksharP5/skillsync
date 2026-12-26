@@ -109,6 +109,8 @@ terminal-tools | ✓      | ✓           | ✓
 
 `○` means SkillSync found a local copy even though the skill is not assigned to that device. This distinction prevents cleanup from deleting skills that are still present somewhere.
 
+When shortened labels would look identical, the matrix shows the ends of the names too. If they still match, it prints a numbered key with the full names below the table.
+
 Open the editable matrix directly:
 
 ```bash
@@ -210,13 +212,17 @@ skillsync instructions fork workstation-personal
 
 Editing a shared profile updates every device assigned to that profile. View profiles, assignments, pending changes, and unmanaged global files with `skillsync instructions status`. SkillSync preserves replaced local paths as timestamped backups and never overwrites unmanaged replacements during background sync. `link`, `fork`, and commands with an explicit `--path` replace only the files you name. Other files you edited locally stay as they are, and sync reports them.
 
-A local file stays in place until its link replaces it. If instruction setup fails before that, SkillSync leaves the file alone and removes its backup, so you can repair the reported error and retry. Successfully created managed links stay in place with their original backups retained, and the error lists those backups. Automatic Claude adoption prepares its managed link before other instruction projections run, and restores the original local file if saving its configuration fails. If that cleanup also fails, the error names the retained backups and their original destinations.
+A local file stays in place until its link replaces it. SkillSync checks the file against its backup just before replacement. If an editor saved a different file in the meantime, SkillSync leaves the edit in place and reports where it kept the backup. Sync also leaves broken links alone when it cannot resolve the target directory.
+
+If setup fails, SkillSync removes redundant backups and lists the backups it kept for paths it already linked. Automatic Claude adoption restores the original file if saving the configuration fails and the provisional link is still in place. If you saved a new file there, SkillSync keeps both your edit and the backup.
 
 If a fork fails before any device selects or reports its new profile, SkillSync removes that unused profile so the same fork command can retry. An already selected or partly applied fork stays complete; repair the reported error and select it with `skillsync instructions use <name>`.
 
 Disabling instructions on another device queues the change for its next sync. Status shows the pending disable and its last applied profile until that device applies the change.
 
 Repeat `--to` to import instructions to several destinations, or pass a comma-separated list. The same forms work for `--target`, `--skill`, and `--plugin` when selecting multiple items.
+
+New target names cannot contain commas. For an older target or a skill with a comma in its name, quote the value and escape each literal comma, as in `--target 'work\,old'`, `--skill 'a\,b'`, or `--exclude 'a\,b'`. If a list also matches an existing name, SkillSync asks you to disambiguate. Use `--target work --target old` for two separate targets.
 
 Instruction destinations are saved as absolute paths when you import, select, enable, or link a profile, so later commands keep using the same files from any directory. For a relative destination saved by an older version, reselect its profile from the original directory to anchor the existing paths.
 
@@ -292,7 +298,9 @@ With auto-adoption on, a plugin you install with `claude plugin install` or `/pl
 
 Claude Code keeps managing plugin files and versions; SkillSync never copies them into the vault. A Claude profile records where each third-party marketplace comes from, such as `hyperframes` from `heygen-com/hyperframes`. A device without that marketplace adds it with `claude plugin marketplace add` before installing. Anthropic's built-in directory needs no entry. An older report made with a different marketplace order can appear pending until that device syncs with the updated client.
 
-A marketplace backed by a local folder, file, sparse checkout, or custom manifest stays on its device. SkillSync skips installs and updates from those sources, even when another device has a plugin with the same name. Status shows the conflict when a desired plugin could not be installed. If marketplace checkout metadata is unreadable or invalid, SkillSync reports an inspection failure and retries on the next sync.
+If an older profile names an unsupported source, the profile stays pending. SkillSync skips installs and updates from that marketplace, even if a different repository has the same name. It also skips those plugins when adopting from older device reports. Other marketplaces still sync. Re-import the profile using GitHub shorthand (`owner/repo`), an SSH remote, or an HTTP or HTTPS URL without credentials or a query. SkillSync checks new profiles and reports before pushing. If an older version saved a credential, rotate it. Re-importing leaves the old commit in Git history.
+
+If marketplace checkout metadata is unreadable or invalid, SkillSync reports an inspection failure and retries on the next sync.
 
 Claude Code auto-updates its official marketplaces, but third-party marketplaces stay off unless you turn auto-update on in `/plugin`. SkillSync never edits Claude Code's settings. At most once a day, each device with a Claude profile runs `claude plugin marketplace update` for marketplaces with the same source as the profile. It runs `claude plugin update` for installed user-scope plugins in the profile, skipping local-only plugins and plugins whose marketplace source differs from the profile. The service and `skillsync sync` run this after skill sync finishes, so it never holds up the sync that started it or blocks another sync, and a run stops after 10 minutes. A sync whose push fails skips the daily update until a sync succeeds. If an update fails, `skillsync plugins status` shows the error until the next daily attempt. If you prefer Claude Code's own auto-update, turn it on for a marketplace from the Marketplaces tab in `/plugin`; the daily update does no harm either way. Restart Claude Code to load updated plugins.
 
@@ -536,7 +544,7 @@ Malformed device assignments or inventories stop sync with an error naming the s
 
 Run `skillsync groups` to regenerate pack manifests and group pages from `groups.json`. Packs removed from the configuration, or left without available skills, disappear from the generated outputs. Cleanup preserves unmanaged files and edited group pages.
 
-Each generated pack needs its own manifest and group page. `skillsync groups` checks for existing output aliases before syncing. Generation checks the full plan before replacing the README, group index, manifests, or pages. If a check reports overlapping names, rename one pack or give the existing file the configured spelling before regenerating.
+Each generated pack needs its own manifest and group page. `skillsync groups` checks for existing output aliases before syncing. Generation prepares all changes before replacing the README, group index, manifests, or pages. If a replacement fails, SkillSync rolls back earlier changes and reports any files it could not restore. If a check reports overlapping names, rename one pack or give the existing file the configured spelling before regenerating.
 
 When multiple outputs are new, generation checks their names in a temporary subdirectory of each output directory. This check assumes the subdirectory inherits its parent's filename rules. Read-only previews show the planned names.
 
@@ -625,11 +633,13 @@ If the filesystem cannot prove a folder's identity after an interrupted backup, 
 
 When two devices change the same skill or file at once and Git cannot combine the changes, everything else still syncs. The version that reached the remote first stays in the vault, and the other device saves its own version under `.git/skillsync/conflicts/`. A skill counts as one unit, so agents never get half of each version. `sync`, `status`, `doctor` and the service log name the saved copy until you delete it. To combine the two, copy what you still want into the vault, sync, and delete the saved copy. If you deleted a skill that another device changed, the skill stays in the vault and sync says so.
 
-Agents do not read conflict markers while sync sets an uncommitted edit aside. If the conflicting edit is already in an unpushed commit, markers can appear for a moment. Sync never treats a deleted skill and a similar new one as a rename, so an edit stays with the skill it was made in.
+Sync resolves conflicts in a private Git worktree. Agents keep reading the live files without conflict markers. If a file has distinct staged and unstaged edits, sync keeps the staged version in a Git stash named `autostash`. Sync treats a deleted skill and a similar new one as separate skills so edits stay with the right one.
 
 Conflicts in `registry.json`, `devices/` or device reports, such as two devices adding skills at once or both changing one device's assignments, are merged automatically. A merged device keeps every skill that either side assigned and drops every skill that either side unassigned. Each device's own version of its report wins. That includes changes left uncommitted by an earlier failed sync.
 
-Sync stops if it finds conflicts from a pull or merge you ran yourself, unless they are only in files it can merge. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check. If a restart or crash interrupts a sync during its pull, a later sync undoes the unfinished pull and starts again. It keeps a copy of the conflicting files in `.git/skillsync/interrupted-pulls/`, and stops instead if you edited or staged other files in the meantime. A rebase you started yourself is left alone. Git's own lock files, such as `.git/index.lock`, are removed once they are an hour old.
+Sync stops if it finds conflicts from a pull or merge you ran yourself, unless they are only in files it can merge. Resolve and stage the affected files before retrying. `--no-pull` does not bypass this check. If a restart interrupts conflict resolution, the next sync retries in a fresh private worktree. SkillSync leaves a rebase in the live checkout alone, including one started by an older release. Finish or abort it yourself before syncing again.
+
+`skillsync doctor` reports Git locks on the vault index and current branch. Finish any active Git operation first. If Git crashed, confirm no process still owns the reported lock before removing it and retrying sync.
 
 Preview local skill projection changes without pulling or writing:
 
@@ -645,7 +655,7 @@ SkillSync checks every destination before applying the plan. It backs up changed
 - a managed copy with local edits
 - a skill assigned to a target this device no longer has
 
-`skillsync sync` then exits with status 1, and other devices see this one's latest changes as pending until nothing is skipped. Move or remove an unmanaged path to let the next sync fill it. Other commands skip blocked paths the same way, but a command that installs, moves or removes a skill still fails when that skill's own path is blocked. After reviewing edits in a managed copy, discard them explicitly with:
+`skillsync sync` then exits with status 1, and other devices see this one's latest changes as pending until nothing is skipped. The report shares only a blocked flag. The affected paths stay on this device. Move or remove an unmanaged path to let the next sync fill it. Other commands skip blocked paths the same way, but a command that installs, moves or removes a skill still fails when that skill's own path is blocked. After reviewing edits in a managed copy, discard them explicitly with:
 
 ```bash
 skillsync sync --discard-local-changes
