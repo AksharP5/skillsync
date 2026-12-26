@@ -13,7 +13,7 @@ import {
 } from './device.js';
 import { checkVault, checkVaultForPush } from './check.js';
 import { forgetContent } from './content-cache.js';
-import { mergeDesiredStates } from './device-assignments.js';
+import { assertDeviceState, mergeDesiredStates } from './device-assignments.js';
 import { assertSafePathSegment, pathInfo, readJson, writeJson, writePrivateJson } from './fs.js';
 import {
   assertGitWorktreeRoot,
@@ -204,14 +204,17 @@ function keepOwnersReport(vaultPath, file, deviceId) {
 
 // Any device can change any device's assignments, so two of them can change the same file.
 async function mergeAssignmentsConflict(vaultPath, file) {
-  const [base, ours, theirs] = await Promise.all([1, 2, 3].map((stage) => (
-    git(['show', `:${stage}:${file}`], vaultPath).then(({ stdout }) => JSON.parse(stdout)).catch(() => null)
-  )));
-  if (!ours || !theirs) return false;
-  const merged = mergeDesiredStates(base, ours, theirs, ASSIGNMENTS_FILE.exec(file)[1]);
-  if (!merged) return false;
-  await writeJson(path.join(vaultPath, file), merged);
-  return true;
+  const { stdout } = await git(['--literal-pathspecs', 'ls-files', '--unmerged', '-z', '--', file], vaultPath);
+  const stages = stdout.split('\0').filter(Boolean).map((entry) => Number(entry.split('\t')[0].split(' ')[2]));
+  if (!stages.includes(2) || !stages.includes(3)) return false;
+  const states = await Promise.all([1, 2, 3].map(async (stage) => {
+    if (!stages.includes(stage)) return null;
+    const { stdout: text } = await git(['show', `:${stage}:${file}`], vaultPath);
+    const state = JSON.parse(text);
+    assertDeviceState(state);
+    return state;
+  }));
+  return mergeDesiredStates(...states, ASSIGNMENTS_FILE.exec(file)[1]);
 }
 
 const PLUGIN_RESULTS = [['plugins', 'codex'], ['claudePlugins', 'claude']];
@@ -287,10 +290,17 @@ async function sync({
   const resolvable = (file) => file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file) || REPORT_FILE.test(file);
   async function resolveConflicts(paths, checkout = vaultPath) {
     if (!paths.every(resolvable)) return false;
+    const assignments = new Map();
     for (const file of paths) {
-      if (ASSIGNMENTS_FILE.test(file) && !await mergeAssignmentsConflict(checkout, file)) return false;
+      if (!ASSIGNMENTS_FILE.test(file)) continue;
+      const merged = await mergeAssignmentsConflict(checkout, file);
+      if (!merged) return false;
+      assignments.set(file, merged);
+    }
+    for (const file of paths) {
       if (REPORT_FILE.test(file) && !await keepOwnersReport(checkout, file, deviceId)) return false;
     }
+    for (const [file, merged] of assignments) await writeJson(path.join(checkout, file), merged);
     // The registry is generated from skill folders, so concurrent additions can be merged by rebuilding it.
     if (paths.includes(REGISTRY_FILE)) await mergeRegistryConflict(checkout);
     return true;

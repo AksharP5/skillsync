@@ -311,9 +311,22 @@ async function rebaseInProgress(repoPath) {
   return false;
 }
 
-async function assertNoGitRebase(repoPath) {
-  if (await rebaseInProgress(repoPath)) {
-    throw new Error(`A Git rebase is already in progress in ${repoPath}. Finish or abort it before syncing.`);
+const GIT_OPERATIONS = [
+  ['MERGE_HEAD', 'merge'], ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert'], ['sequencer', 'sequence'],
+];
+
+async function gitOperationInProgress(repoPath) {
+  if (await rebaseInProgress(repoPath)) return 'rebase';
+  const { gitDir } = await checkoutOf(repoPath);
+  for (const [name, operation] of GIT_OPERATIONS) {
+    if (await exists(path.join(gitDir, name))) return operation;
+  }
+}
+
+async function assertNoGitOperation(repoPath) {
+  const operation = await gitOperationInProgress(repoPath);
+  if (operation) {
+    throw new Error(`A Git ${operation} is already in progress in ${repoPath}. Finish or abort it before syncing.`);
   }
 }
 
@@ -323,6 +336,7 @@ async function conflictedPaths(repoPath) {
 }
 
 const CONFLICTS = 'conflicts';
+const ORPHANED_PULL_MS = 120_000;
 
 // Skills can be so alike that Git takes one deleted and one new skill for a rename, and moves edits between them.
 // Git before 2.50 ignores this for its default merge strategy.
@@ -611,12 +625,10 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
   }
 }
 
-const PULL_RECORD = 'pull.json';
-
 export async function pullRebase(repoPath, { beforePull, resolvable = () => false, resolveConflicts } = {}) {
   if (!await isGitRepo(repoPath)) return [];
   return withVaultReferences(repoPath, async () => {
-    await assertNoGitRebase(repoPath);
+    await assertNoGitOperation(repoPath);
     await resumeCheckout(repoPath, await gitPrivatePath(repoPath, 'pulls', 'checkout.json'));
     await beginInventoryUpdate(repoPath);
     let failure;
@@ -652,29 +664,11 @@ export async function assertNoGitConflicts(repoPath) {
   if (stdout) {
     throw new Error(`Unresolved Git conflicts in ${repoPath}. Resolve them and stage the resolved files before syncing.`);
   }
-  await assertNoGitRebase(repoPath);
+  await assertNoGitOperation(repoPath);
 }
 
-// Git can outlive the sync that started it, so give it time to finish before undoing its rebase.
-const ORPHANED_PULL_MS = 120_000;
-
-// Aborting a rebase resets every tracked file, and agents can have edited some while it was paused.
-async function keepEditsMadeSince(repoPath, error) {
-  const conflicted = await conflictedPaths(repoPath);
-  const { stdout } = await git(['diff', '--name-only', '-z'], repoPath);
-  const edited = [...new Set(stdout.split('\0').filter(Boolean))].filter((file) => !conflicted.includes(file));
-  if (edited.length) {
-    throw new Error(`${error.message} These files were edited after a sync was interrupted: ${edited.join(', ')}.`);
-  }
-  // Git changed the conflicted files itself, so an edit to one cannot be told apart. Keep a copy of each.
-  const backup = await gitPrivatePath(repoPath, 'interrupted-pulls', randomUUID());
-  for (const file of conflicted) {
-    const source = path.join(repoPath, file);
-    if (await pathInfo(source)) await cp(source, path.join(backup, file), { verbatimSymlinks: true });
-  }
-}
-
-/** Undoes a rebase and resolves conflicts left by a sync that was killed during its pull. */
+// Current pulls run in a private worktree. A stale record from an older release cannot
+// prove who started a rebase in the live checkout, even if both started at the same commit.
 export async function finishInterruptedPull(repoPath, resolveConflicts) {
   const journal = await gitPrivatePath(repoPath, 'pulls', 'checkout.json');
   if (journal && await pathInfo(journal)) {
@@ -683,17 +677,10 @@ export async function finishInterruptedPull(repoPath, resolveConflicts) {
   }
   await assertNoGitConflicts(repoPath).catch(async (error) => {
     await withVaultReferences(repoPath, async () => {
-      if (await rebaseInProgress(repoPath)) {
-        // Without this record, the rebase belongs to the user.
-        const pull = await pathInfo(await gitPrivatePath(repoPath, PULL_RECORD));
-        if (!pull || Date.now() - pull.mtimeMs < ORPHANED_PULL_MS) throw error;
-        await keepEditsMadeSince(repoPath, error);
-        await git(['rebase', '--abort'], repoPath);
-      }
-      if (!(await git(['ls-files', '--unmerged'], repoPath)).stdout) return;
+      if (await gitOperationInProgress(repoPath)) throw error;
       const paths = await conflictedPaths(repoPath);
       if (!paths.length || !await resolveConflicts(paths)) throw error;
-      await git(['add', '--', ...paths], repoPath);
+      await git(['--literal-pathspecs', 'add', '--', ...paths], repoPath);
     });
   });
 }
@@ -747,9 +734,9 @@ export async function commitAllIfChanged(repoPath, message) {
   if (!await isGitRepo(repoPath)) return false;
   return withMatrixPublication(repoPath, async () => {
     const staged = await withVaultReferences(repoPath, async () => {
-      // Unmerged files always appear in the status, so a clean one leaves only a paused rebase to rule out.
+      // Unmerged files always appear in the status, so a clean one leaves only paused operations to rule out.
       if (!await statusPorcelain(repoPath)) {
-        await assertNoGitRebase(repoPath);
+        await assertNoGitOperation(repoPath);
         return false;
       }
       await assertNoGitConflicts(repoPath);
