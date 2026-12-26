@@ -151,6 +151,9 @@ export async function compareSkillToVault({ vaultPath, sourcePath, name }) {
       { code: 'SKILLSYNC_DECOMPOSED_NAME' },
     );
   }
+  if (skillName.toLowerCase() === '.git') {
+    throw new Error(`Git cannot store a skill named ${skillName}. Add it under another name with --name.`);
+  }
   const destination = path.join(vaultPath, 'skills', skillName);
   const sourceHash = await hashDirectory(sourcePath, { includeExecutableBits: true });
   if (!await exists(destination)) {
@@ -193,9 +196,9 @@ export async function addSkillToVault(options) {
 }
 
 // An author can commit a file that the skill's own .gitignore matches. Track it here too, or
-// the next commit leaves it out and other devices get the skill without it.
+// the next commit leaves it out and other devices get the skill without it. Returns the newly tracked files.
 async function trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName }) {
-  if (!await isGitRepo(vaultPath)) return;
+  if (!await isGitRepo(vaultPath)) return [];
   const { stdout } = await git(['ls-files', '--cached', '--ignored', '--exclude-standard', '-z'], sourcePath)
     .catch(() => ({ stdout: '' })); // The source is not in a Git checkout.
   const files = [];
@@ -203,7 +206,12 @@ async function trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName }) 
     const relative = path.posix.join('skills', skillName, file);
     if (await pathInfo(path.join(vaultPath, relative))) files.push(relative);
   }
-  if (files.length) await git(['--literal-pathspecs', 'add', '--force', '--', ...files], vaultPath);
+  if (!files.length) return [];
+  const { stdout: tracked } = await git(['--literal-pathspecs', 'ls-files', '-z', '--', ...files], vaultPath);
+  const known = new Set(tracked.split('\0'));
+  const newlyTracked = files.filter((file) => !known.has(file));
+  if (newlyTracked.length) await git(['--literal-pathspecs', 'add', '--force', '--', ...newlyTracked], vaultPath);
+  return newlyTracked;
 }
 
 async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
@@ -212,9 +220,22 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
   if (comparison.status === 'different' && !overwrite) {
     throw new Error(`Skill already exists in vault with different content: ${comparison.name}`);
   }
+  async function register() {
+    const newlyTracked = await trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName: comparison.name });
+    try {
+      if (comparison.status === 'identical') return await updateSkillEntry(vaultPath, comparison.name);
+      const registry = await loadRegistry(vaultPath);
+      registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name);
+      await saveRegistry(vaultPath, registry);
+    } catch (error) {
+      if (newlyTracked.length) {
+        await git(['--literal-pathspecs', 'rm', '--cached', '--force', '--quiet', '--', ...newlyTracked], vaultPath);
+      }
+      throw error;
+    }
+  }
   if (comparison.status === 'identical') {
-    await trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName: comparison.name });
-    await updateSkillEntry(vaultPath, comparison.name);
+    await register();
     return { name: comparison.name, path: comparison.path, status: 'identical' };
   }
   const backup = await publishSkillChange({
@@ -222,12 +243,7 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
     skillPath: comparison.path,
     sourcePath,
     originalName: comparison.status === 'different' ? 'original' : null,
-  }, async () => {
-    await trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName: comparison.name });
-    const registry = await loadRegistry(vaultPath);
-    registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name);
-    await saveRegistry(vaultPath, registry);
-  });
+  }, register);
   return {
     name: comparison.name,
     path: comparison.path,
@@ -247,6 +263,9 @@ async function publishSkillChange({
     || path.join(vaultPath, '.skillsync-local', history);
   await ensureDir(backupRoot);
   const skillRoot = path.dirname(skillPath);
+  if ((await lstat(skillRoot)).isSymbolicLink()) {
+    throw new Error(`${skillRoot} is a link. Replace it with a real folder so SkillSync cannot change files outside the vault.`);
+  }
   const separateFilesystem = (await stat(backupRoot)).dev !== (await stat(skillRoot)).dev;
   const staging = await mkdtemp(separateFilesystem
     ? path.join(skillRoot, sourcePath ? '.skillsync-import-' : '.skillsync-delete-')
@@ -478,6 +497,11 @@ async function deleteSkill(vaultPath, skillName, onlyRequestedName) {
   if (onlyRequestedName && names.size > 1) return false;
   const skill = folder === undefined ? null : requested ?? await lstat(skillPath);
   const registered = [...names].some((name) => Object.hasOwn(registry.skills, name));
+  const assigned = devices.some(({ desired }) => [...names].some((name) => (
+    Object.hasOwn(desired.installed, name) || desired.global_installed.includes(name)
+  )));
+  // A plain file such as .gitignore is not a skill unless the vault recorded it as one.
+  if (skill && !skill.isDirectory() && !registered && !assigned) return false;
   const publish = async () => {
     const { updates, publishesInventory } = await skillAssignmentRemovals(vaultPath, devices, names);
     for (const name of names) delete registry.skills[name];
