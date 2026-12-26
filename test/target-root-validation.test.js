@@ -276,3 +276,25 @@ for (const nested of [false, true]) {
     assert.equal(await readFile(path.join(fresh, 'SKILL.md'), 'utf8'), '# Local work\n');
   });
 }
+
+for (const [kind, operation] of [['regular-file', 'remove'], ['symlink-loop', 'move']]) {
+  test(`target ${operation} leaves a ${kind} at the old location untouched`, async (t) => {
+    const { home, options, vault, deviceId } = await seedCliDevice(t);
+    const old = path.join(home, 'original');
+    const replacement = path.join(home, 'replacement');
+    await addTarget({ ...options, name: 'custom', targetPath: old });
+    await createInvalidRoot(home, kind, old);
+
+    if (operation === 'move') {
+      const link = await readlink(old);
+      await runCli(home, ['target', 'add', 'custom', replacement]);
+      assert.equal((await loadLocalDevice(vault, deviceId)).targets.custom.path, replacement);
+      assert.equal(await readlink(old), link);
+    } else {
+      await runCli(home, ['target', 'remove', 'custom']);
+      assert.equal((await loadLocalDevice(vault, deviceId)).targets.custom, undefined);
+      assert.equal(await readFile(old, 'utf8'), 'keep local file\n');
+    }
+    await runCli(home, ['sync', '--dry-run']);
+  });
+}
