@@ -253,3 +253,26 @@ test('missing ordinary directories, compatible symlink aliases, and broken neste
   assert.equal(await readlink(brokenNested), '../missing-nested-skill');
   assert.ok((await loadDevice(vault, deviceId)).detected.aliased.some((skill) => skill.name === 'alpha'));
 });
+
+for (const nested of [false, true]) {
+  test(`sync checks ${nested ? 'overlapping targets' : 'shared target modes'} before adopting any skills`, async (t) => {
+    const { home, vault, deviceId, options } = await seedCliDevice(t);
+    const first = path.join(home, 'first');
+    const second = path.join(home, 'second');
+    await mkdir(first);
+    await addTarget({ ...options, name: 'first', targetPath: first });
+    await addTarget({ ...options, name: 'second', targetPath: second, mode: 'copy', autoImport: false });
+    await syncVault({ ...options, pull: false, pushChanges: false });
+
+    const shared = nested ? path.join(first, 'subfolder') : first;
+    await mkdir(shared, { recursive: true });
+    await symlink(shared, second, 'dir');
+    const fresh = await makeSkill(first, 'fresh', '# Local work\n');
+    const expected = nested ? /targets cannot overlap/ : /must use the same projection mode/;
+    await assert.rejects(runCli(home, ['sync', '--dry-run']), expected);
+    await assert.rejects(runCli(home, ['sync', '--no-pull']), expected);
+    await assert.rejects(readFile(path.join(vault, 'skills', 'fresh', 'SKILL.md')), { code: 'ENOENT' });
+    assert.equal((await loadLocalDevice(vault, deviceId)).installed.fresh, undefined);
+    assert.equal(await readFile(path.join(fresh, 'SKILL.md'), 'utf8'), '# Local work\n');
+  });
+}

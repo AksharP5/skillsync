@@ -1130,8 +1130,11 @@ async function validateTargetRoot(targetConfig) {
 // Targets that share a folder form one group; groups must agree on mode and must not nest.
 async function groupTargetRoots(targets, desiredByTarget = new Map()) {
   const targetGroups = new Map();
+  const roots = new Map();
   for (const [targetName, targetConfig] of Object.entries(targets)) {
-    const { targetPath, targetInfo } = await validateTargetRoot(targetConfig);
+    const root = await validateTargetRoot(targetConfig);
+    roots.set(targetName, root);
+    const { targetPath, targetInfo } = root;
     const canonicalPath = canonicalTargetRoot(targetPath);
     const existing = targetGroups.get(canonicalPath);
     if (existing && existing.mode !== targetConfig.mode) {
@@ -1155,7 +1158,7 @@ async function groupTargetRoots(targets, desiredByTarget = new Map()) {
       throw new Error(`Configured skill targets cannot overlap: ${root}`);
     }
   }
-  return targetGroups;
+  return { targetGroups, roots };
 }
 
 function shellArgument(value) {
@@ -1201,7 +1204,7 @@ export async function planLinks({
     }
   }
 
-  const targetGroups = await groupTargetRoots(device.targets, desiredByTarget);
+  const { targetGroups } = await groupTargetRoots(device.targets, desiredByTarget);
 
   const operations = [];
   const required = new Set(requiredSkills);
@@ -1470,8 +1473,7 @@ async function runAutoImport({ vaultPath, deviceId, device, preview }) {
   const seen = new Map();
 
   // Check every root before the first adoption changes the vault or the assignments.
-  const roots = new Map();
-  for (const [name, target] of Object.entries(device.targets)) roots.set(name, await validateTargetRoot(target));
+  const { roots } = await groupTargetRoots(device.targets);
   for (const [targetName, targetConfig] of Object.entries(device.targets)) {
     const previous = device.detected?.[targetName];
     const eligible = targetConfig.auto_import && Array.isArray(previous);
