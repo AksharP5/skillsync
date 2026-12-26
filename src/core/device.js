@@ -740,40 +740,35 @@ async function removeOwnedTargetProjections({ vaultPath, device, name, afterAppl
   });
 }
 
-export async function setTargetAutoImport({ vaultPath, deviceId = defaultDeviceId(), name, enabled }) {
-  assertSafePathSegment(name, 'Target name');
-  let inventoryRevision = await readInventoryRevision(vaultPath);
-  let device = await loadLocalDevice(vaultPath, deviceId);
-  if (!Object.hasOwn(device.targets, name)) throw new Error(`Unknown target on this device: ${name}`);
-  if (enabled && !Array.isArray(device.detected?.[name])) {
-    await scanTargets({ vaultPath, deviceId });
-    inventoryRevision = await readInventoryRevision(vaultPath);
-    device = await loadLocalDevice(vaultPath, deviceId);
-  }
-  const target = device.targets[name];
-  if (!target) throw new Error(`Unknown target on this device: ${name}`);
-  if (Boolean(target.auto_import) === Boolean(enabled)) return device;
-  target.auto_import = Boolean(enabled);
-  await saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
-  return device;
+export async function setTargetAutoImport(options) {
+  const name = assertSafePathSegment(options.name, 'Target name');
+  return setAutoImport(options, name);
 }
 
-export async function setDeviceAutoImport({
-  vaultPath,
-  deviceId = defaultDeviceId(),
-  enabled,
-}) {
-  let inventoryRevision = await readInventoryRevision(vaultPath);
-  let device = await loadLocalDevice(vaultPath, deviceId);
-  if (enabled && Object.keys(device.targets).some((name) => !Array.isArray(device.detected?.[name]))) {
-    await scanTargets({ vaultPath, deviceId });
-    inventoryRevision = await readInventoryRevision(vaultPath);
-    device = await loadLocalDevice(vaultPath, deviceId);
+export function setDeviceAutoImport(options) {
+  return setAutoImport(options);
+}
+
+async function setAutoImport({ vaultPath, deviceId = defaultDeviceId(), enabled }, name) {
+  const inventoryRevision = await readInventoryRevision(vaultPath);
+  const device = await loadLocalDevice(vaultPath, deviceId);
+  if (name !== undefined && !Object.hasOwn(device.targets, name)) {
+    throw new Error(`Unknown target on this device: ${name}`);
   }
+
+  const baseline = {};
   let changed = false;
-  for (const target of Object.values(device.targets)) {
+  for (const [key, target] of Object.entries(device.targets)) {
+    if (name !== undefined && name !== key) continue;
+    if (enabled && (!target.auto_import || !Array.isArray(device.detected[key]))) baseline[key] = target;
     if (target.auto_import === Boolean(enabled)) continue;
     target.auto_import = Boolean(enabled);
+    changed = true;
+  }
+  // Refresh only newly enabled targets. Other targets may have skills awaiting adoption.
+  if (Object.keys(baseline).length) {
+    const { detected } = await detectTargets(vaultPath, baseline);
+    Object.assign(device.detected, detected);
     changed = true;
   }
   if (changed) await saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
@@ -1420,12 +1415,12 @@ async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId
   return projections.sort((a, b) => a.skillName.localeCompare(b.skillName) || a.targetName.localeCompare(b.targetName));
 }
 
-async function detectTargets({ vaultPath, device }) {
+async function detectTargets(vaultPath, targets) {
   const registry = await loadRegistry(vaultPath);
   const detected = {};
   const brokenLinks = [];
   const scans = new Map();
-  for (const [targetName, targetConfig] of Object.entries(device.targets)) {
+  for (const [targetName, targetConfig] of Object.entries(targets)) {
     const { scanPath, scanInfo } = await validateTargetRoot(targetConfig);
     if (!scans.has(scanPath)) {
       const links = [];
@@ -1593,7 +1588,7 @@ export async function hasSymlinkBelowRoot(childPath, rootPath) {
 export async function scanTargets({ vaultPath, deviceId = defaultDeviceId(), save = true }) {
   const inventoryRevision = save ? await readInventoryRevision(vaultPath) : undefined;
   const device = await loadLocalDevice(vaultPath, deviceId);
-  const { detected, brokenLinks } = await detectTargets({ vaultPath, device });
+  const { detected, brokenLinks } = await detectTargets(vaultPath, device.targets);
   device.detected = detected;
   if (save) await saveLocalReportedDevice(vaultPath, device, { inventoryRevision });
   return { ...device, brokenLinks };
@@ -1615,7 +1610,7 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
 
 export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId() }) {
   const device = await loadLocalDevice(vaultPath, deviceId, { ensure: false });
-  const { detected, brokenLinks } = await detectTargets({ vaultPath, device });
+  const { detected, brokenLinks } = await detectTargets(vaultPath, device.targets);
   const skills = [];
   for (const [targetName, entries] of Object.entries(detected)) {
     const previous = new Set((device.detected[targetName] || []).map(detectedSkillKey));

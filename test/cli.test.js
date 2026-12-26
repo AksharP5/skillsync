@@ -620,6 +620,29 @@ exec "$SKILLSYNC_TEST_GIT" "$@"
   }
 });
 
+for (const scope of ['target', 'device']) {
+  test(`enabling ${scope} adoption keeps drafts from the disabled period local`, async (t) => {
+    const { home, vault } = await configuredVault(t);
+    const codex = path.join(home, 'codex');
+    const claude = path.join(home, 'claude');
+    await runCli(home, ['target', 'add', 'claude', claude]);
+    await runCli(home, ['target', 'add', 'codex', codex, '--no-auto-adopt']);
+    const draft = await makeSkill(codex, 'private-draft');
+    await makeSkill(claude, 'pending');
+
+    await runCli(home, scope === 'target' ? ['target', 'auto-adopt', 'codex', 'on'] : ['auto-adopt', 'on']);
+    assert.ok((await lstat(draft)).isDirectory());
+    assert.ok((await loadRegistry(vault)).skills.pending);
+
+    const fresh = await makeSkill(codex, 'fresh');
+    await runCli(home, ['sync']);
+    assert.ok((await lstat(fresh)).isSymbolicLink());
+    const remote = path.join(home, '.skillsync', 'test-remote.git');
+    const { stdout } = await git(['ls-tree', '--name-only', 'main:skills'], remote);
+    assert.deepEqual(stdout.trim().split('\n'), ['fresh', 'pending']);
+  });
+}
+
 test('changing a target or scan path baselines existing skills before auto-adopting new ones', async (t) => {
   for (const change of ['target', 'scan']) {
     const { home, vault, deviceId } = await configuredVault(t);
