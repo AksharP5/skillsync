@@ -1242,7 +1242,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     const stillRemoved = removed.filter((selector) => !profile.plugins.includes(selector));
     await saveRemovedPlugins({ ...pluginOptions, profile: profile.name, plugins: stillRemoved });
     await assignPluginProfile({ ...pluginOptions, deviceId, profile: profile.name });
-    await publishLocalChanges(config);
+    await publishLocalChanges(config, [], { relistPlugins: true });
     console.log(`Imported ${profile.plugins.length} ${label} plugins into ${profile.name}, assigned it to ${deviceId}, and set auto-adopt ${profile.auto_adopt ? 'on' : 'off'}.`);
     return;
   }
@@ -1327,7 +1327,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     const live = local && localInspection.available;
     const report = stateByDevice.get(device.device_id);
     const state = live
-      ? { profile: assignment?.profile, ...pluginProfileStatus(profile, localInspection.installed) }
+      ? { profile: assignment?.profile, ...pluginProfileStatus(profile, localInspection) }
       : report;
     const installed = live ? localInspection.installed : report?.installed;
     const hash = profile ? pluginProfileHash(profile) : null;
