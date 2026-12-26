@@ -2,11 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { lstat, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { tempDir } from '../test-support/temp-dir.js';
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
+import { hashDirectory } from '../src/core/fs.js';
 import { applyFilesystemPlan } from '../src/core/transaction.js';
 
 async function fixture(t) {
@@ -26,7 +27,7 @@ async function fixture(t) {
     vaultPath,
     deviceId: 'local',
     roots: [target],
-    operations: [{ type: 'copy', source, destination }],
+    operations: [{ type: 'copy', source, destination, marker: { source_hash: await hashDirectory(source, { includeExecutableBits: true }) } }],
   };
   return { root, target, destination, transactions, lock, ownerPath, options };
 }
@@ -44,17 +45,15 @@ async function interrupted(t) {
 }
 
 test('an EEXIST recovery failure releases its lock and retries in the same process', async (t) => {
-  const { root, target, destination, lock, manifestPath, options } = await interrupted(t);
-  const aside = path.join(root, 'target-aside');
-  await rename(target, aside);
-  await writeFile(target, 'Temporary file at the target path\n');
-
-  await assert.rejects(() => applyFilesystemPlan(options), { code: 'EEXIST', path: target });
+  const { target, destination, lock, manifestPath, options } = await interrupted(t);
+  const failure = Object.assign(new Error('A file is at the target path'), { code: 'EEXIST', path: target });
+  await scopedMock(t, 'mkdir', async (originalMkdir, directory, ...args) => {
+    if (directory === target) throw failure;
+    return originalMkdir(directory, ...args);
+  }, () => assert.rejects(() => applyFilesystemPlan(options), (error) => error === failure));
   await assert.rejects(() => lstat(lock), { code: 'ENOENT' });
   assert.equal(JSON.parse(await readFile(manifestPath, 'utf8')).state, 'in-progress');
 
-  await rm(target);
-  await rename(aside, target);
   await applyFilesystemPlan(options);
 
   assert.equal(await readFile(path.join(destination, 'SKILL.md'), 'utf8'), '# New\n');

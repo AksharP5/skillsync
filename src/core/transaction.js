@@ -8,6 +8,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readFile,
   readdir,
   readlink,
   realpath,
@@ -17,9 +18,12 @@ import {
 } from 'node:fs/promises';
 import path from 'node:path';
 
+import { forgetContent } from './content-cache.js';
 import {
+  OWNERSHIP_MARKER,
   assertSafePathSegment,
   ensureDir,
+  hashDirectory,
   pathInfo,
   readJson,
   removePath,
@@ -153,8 +157,10 @@ async function createBackup(root, deviceId, roots, operations) {
 async function captureSnapshot(backupPath, metadata, operations) {
   try {
     const entries = [];
-    for (const [index, { destination }] of operations.entries()) {
-      entries.push(await captureEntry(destination, backupPath, index));
+    for (const [index, { destination, type, source }] of operations.entries()) {
+      const entry = await captureEntry(destination, backupPath, index);
+      if (type === 'symlink' && source) entry.deployed_source = await realpath(source);
+      entries.push(entry);
     }
     const manifest = { ...metadata, id: path.basename(backupPath), entries };
     await writePrivateJson(path.join(backupPath, 'manifest.json'), manifest);
@@ -171,54 +177,86 @@ async function captureSnapshot(backupPath, metadata, operations) {
 
 // Named after the unique backup, so recovery can find what an interrupted copy left in a target.
 const stagedPath = (destination, id) => path.join(path.dirname(destination), `.skillsync-${id}.tmp`);
+const discardedPath = (destination, id) => path.join(path.dirname(destination), `.skillsync-${id}.discard.tmp`);
+const displacedPath = (destination, id, index) => path.join(path.dirname(destination), `.skillsync-${id}-${index}.old.tmp`);
 
-async function replaceProjection(destination, id, stage) {
+const hashExactly = (directory, exclude) => hashDirectory(directory, { exclude, includeExecutableBits: true });
+
+async function matchesBackup(filePath, entry) {
+  const info = await lstat(filePath);
+  if (entry.type === 'symlink') return info.isSymbolicLink() && await readlink(filePath) === entry.link;
+  if (entry.type === 'file') return info.isFile() && (await readFile(filePath)).equals(await readFile(entry.stored));
+  if (entry.type !== 'directory' || !info.isDirectory()) return false;
+  forgetContent();
+  return await hashExactly(filePath) === await hashExactly(entry.stored);
+}
+
+// Renames, so an interruption leaves the old content, the new content or nothing, never part of either.
+async function swapProjection(destination, id, temporary, backup) {
+  const discard = discardedPath(destination, id);
+  await removeProjectionPath(discard);
+  // Until the backup matches, this can be the only copy of an edit. Keep its destination identifiable.
+  let previous = backup ? displacedPath(destination, id, backup.index) : discard;
+  const existed = await rename(destination, previous).then(() => true, (error) => {
+    if (error.code === 'ENOENT') return false;
+    throw error;
+  });
+  try {
+    if (existed && backup) {
+      if (!await matchesBackup(previous, backup)) {
+        throw new Error(`${destination} changed while sync was updating it. The change is still there. Sync again.`);
+      }
+      await rename(previous, discard);
+      previous = discard;
+    }
+    if (temporary) await rename(temporary, destination);
+  } catch (error) {
+    if (existed) await rename(previous, destination);
+    throw error;
+  }
+  if (existed) await removeProjectionPath(discard);
+}
+
+async function replaceProjection(destination, id, stage, backup) {
   await ensureDir(path.dirname(destination));
   const temporary = stagedPath(destination, id);
   await removeProjectionPath(temporary);
   try {
     await stage(temporary);
-    await removeProjectionPath(destination);
-    await rename(temporary, destination);
+    await swapProjection(destination, id, temporary, backup);
   } finally {
     await removeProjectionPath(temporary);
   }
 }
 
-async function replaceWithCopy(source, destination, id, marker) {
+async function replaceWithCopy(source, destination, id, { marker, backup } = {}) {
   return replaceProjection(destination, id, async (temporary) => {
     await cp(source, temporary, { recursive: true, force: true, dereference: false, verbatimSymlinks: true });
     if (marker !== undefined) {
       const mode = await makeDirectoryWritable(temporary);
       await writeFile(
-        path.join(temporary, '.skillsync-owned.json'),
+        path.join(temporary, OWNERSHIP_MARKER),
         `${JSON.stringify(marker, null, 2)}\n`,
       );
       if (mode !== null) await chmod(temporary, mode);
     }
-  });
+  }, backup);
 }
 
-async function replaceWithSymlink(source, destination, id, explicitLink = null) {
+async function deploymentLink(destination, source) {
+  return path.relative(await realpath(path.dirname(destination)), source);
+}
+
+async function replaceWithSymlink(destination, id, { link, backup }) {
   return replaceProjection(destination, id, async (temporary) => {
-    const link = explicitLink || path.relative(
-      await realpath(path.dirname(destination)),
-      await realpath(source),
-    );
-    await symlink(link, temporary, 'dir');
-  });
+    await symlink(link ?? await deploymentLink(destination, backup.deployed_source), temporary, 'dir');
+  }, backup);
 }
 
-async function applyOperation(operation, id) {
-  if (operation.type === 'remove') {
-    await removeProjectionPath(operation.destination);
-    return;
-  }
-  if (operation.type === 'copy') {
-    await replaceWithCopy(operation.source, operation.destination, id, operation.marker);
-    return;
-  }
-  await replaceWithSymlink(operation.source, operation.destination, id);
+async function applyOperation({ type, source, destination, marker }, id, backup) {
+  if (type === 'remove') return swapProjection(destination, id, null, backup);
+  if (type === 'copy') return replaceWithCopy(source, destination, id, { marker, backup });
+  return replaceWithSymlink(destination, id, { backup });
 }
 
 async function preflightBackup(backupPath, manifest, deviceId, allowedRoots) {
@@ -269,15 +307,42 @@ async function preflightBackup(backupPath, manifest, deviceId, allowedRoots) {
   }
 }
 
-async function restoreBackup(backupPath, manifest, deviceId, allowedRoots) {
+// Whether restoring a backup over this path loses nothing. Deployed copies carry the hash they were written with.
+async function isUneditedDeployment({ destination, deployed_source }) {
+  const info = await pathInfo(destination);
+  if (!info) return true;
+  if (info.isSymbolicLink()) {
+    return Boolean(deployed_source) && await readlink(destination) === await deploymentLink(destination, deployed_source);
+  }
+  if (!info.isDirectory()) return false;
+  const marker = await readJson(path.join(destination, OWNERSHIP_MARKER), null).catch(() => null);
+  forgetContent();
+  return Boolean(marker) && await hashExactly(destination, [OWNERSHIP_MARKER]) === marker.source_hash;
+}
+
+async function restoreBackup(backupPath, manifest, deviceId, allowedRoots, { keepEdits = false } = {}) {
   await preflightBackup(backupPath, manifest, deviceId, allowedRoots);
-  for (const entry of manifest.entries) {
+  for (const [index, entry] of manifest.entries.entries()) {
+    if (keepEdits) {
+      const displaced = displacedPath(entry.destination, manifest.id, index);
+      if (await pathInfo(displaced)) {
+        if (await pathInfo(entry.destination)) {
+          throw new Error(`Cannot restore ${displaced}: ${entry.destination} is occupied. Both paths were kept.`);
+        }
+        await rename(displaced, entry.destination);
+        continue;
+      }
+      // Recovery can reach a copy the interrupted sync never touched. Replacing
+      // it would disconnect editors that still have its files open.
+      if (entry.type === 'directory' && await pathInfo(entry.destination) && await matchesBackup(entry.destination, entry)) continue;
+      if (!await isUneditedDeployment(entry)) continue;
+    }
     if (entry.type === 'missing') {
       await removeProjectionPath(entry.destination);
       continue;
     }
     if (entry.type === 'symlink') {
-      await replaceWithSymlink('', entry.destination, manifest.id, entry.link);
+      await replaceWithSymlink(entry.destination, manifest.id, { link: entry.link });
       continue;
     }
     const stored = path.resolve(entry.stored || '');
@@ -299,7 +364,7 @@ async function updateManifest(backupPath, manifest, state) {
 }
 
 async function removeStaged(entries, id) {
-  const staged = new Set(entries.map(({ destination }) => stagedPath(destination, id)));
+  const staged = new Set(entries.flatMap(({ destination }) => [stagedPath(destination, id), discardedPath(destination, id)]));
   for (const file of staged) await removeProjectionPath(file);
 }
 
@@ -323,7 +388,7 @@ async function recoverInterrupted(root, allowedRoots) {
     await removePath(markerPath);
     return;
   }
-  await restoreBackup(backupPath, manifest, deviceId, allowedRoots);
+  await restoreBackup(backupPath, manifest, deviceId, allowedRoots, { keepEdits: true });
   await removeStaged(manifest.entries, id);
   await updateManifest(backupPath, manifest, 'recovered');
   await removePath(markerPath);
@@ -394,7 +459,7 @@ export async function applyFilesystemPlan({
     let reconciling = false;
     try {
       for (const [index, operation] of plannedOperations.entries()) {
-        await applyOperation(operation, manifest.id);
+        await applyOperation(operation, manifest.id, { ...manifest.entries[index], index });
         if (fault) await fault(index, operation);
       }
       await updateManifest(backupPath, manifest, 'applied');
@@ -414,7 +479,7 @@ export async function applyFilesystemPlan({
         }));
       });
       try {
-        await restoreBackup(backupPath, manifest, deviceId, allowedRoots);
+        await restoreBackup(backupPath, manifest, deviceId, allowedRoots, { keepEdits: true });
         await updateManifest(backupPath, manifest, 'rolled-back');
         await removePath(markerPath);
       } catch (rollbackError) {

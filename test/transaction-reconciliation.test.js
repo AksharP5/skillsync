@@ -7,6 +7,7 @@ import path from 'node:path';
 
 import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { addTarget, applyLinks, installSkill } from '../src/core/device.js';
+import { hashDirectory } from '../src/core/fs.js';
 import { rebuildRegistry } from '../src/core/registry.js';
 import { applyFilesystemPlan } from '../src/core/transaction.js';
 
@@ -24,7 +25,7 @@ async function fixture(t) {
   await fs.writeFile(path.join(destination, 'SKILL.md'), '# Original local skill\n');
   const transactions = path.join(vaultPath, '.skillsync-local', 'transactions');
   const markerPath = path.join(transactions, 'in-progress.json');
-  const options = { vaultPath, deviceId: 'local', roots: [target], operations: [{ type: 'copy', source, destination }] };
+  const options = { vaultPath, deviceId: 'local', roots: [target], operations: [{ type: 'copy', source, destination, marker: { source_hash: await hashDirectory(source, { includeExecutableBits: true }) } }] };
   return { vaultPath, target, destination, transactions, markerPath, options };
 }
 

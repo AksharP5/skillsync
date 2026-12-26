@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-import { writeJson, writePrivateJson } from '../src/core/fs.js';
+import { hashDirectory, writeJson, writePrivateJson } from '../src/core/fs.js';
 import { applyFilesystemPlan, rollbackLatestFilesystemBackup } from '../src/core/transaction.js';
 
 async function snapshot(file) {
@@ -29,6 +29,7 @@ test('every failed operation prefix restores the original targets and permits th
   await fs.mkdir(source);
   await fs.writeFile(path.join(source, 'SKILL.md'), '# Replacement');
   const operations = [];
+  const marker = { source_hash: await hashDirectory(source, { includeExecutableBits: true }) };
   for (const kind of ['absent', 'file', 'directory', 'link']) {
     // These directory names fit the filesystem, but appending a UUID would make them too long.
     const prefix = kind === 'directory' ? 'long-'.repeat(44) : '';
@@ -41,7 +42,7 @@ test('every failed operation prefix restores the original targets and permits th
         await fs.writeFile(path.join(destination, 'notes'), Buffer.from([0, 255, type.length]));
         await fs.symlink('notes', path.join(destination, 'shortcut'));
       }
-      operations.push({ type, source, destination });
+      operations.push({ type, source, destination, marker });
     }
   }
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local', roots: [target], operations };
@@ -56,7 +57,10 @@ test('every failed operation prefix restores the original targets and permits th
   }
   await applyFilesystemPlan(options);
   for (const { type, destination } of operations) {
-    if (type === 'copy') assert.deepEqual(await snapshot(destination), await snapshot(source));
+    if (type === 'copy') {
+      await fs.rm(path.join(destination, '.skillsync-owned.json'));
+      assert.deepEqual(await snapshot(destination), await snapshot(source));
+    }
     if (type === 'symlink') assert.equal(await fs.realpath(destination), await fs.realpath(source));
     if (type === 'remove') assert.equal(await snapshot(destination), null);
   }

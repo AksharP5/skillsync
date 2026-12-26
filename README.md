@@ -662,6 +662,8 @@ Cleanup prepares read-only directories before its first removal pass, preventing
 
 New backups of replaced local folders preserve nested symlinks exactly, including relative paths. Rollback preserves those link targets when restoring the folder. Backup pruning reserves the active snapshot within its ten-backup budget, even if the clock moves backward. Incomplete captures left by interrupted writes do not count toward the limit.
 
+Sync replaces each deployed skill by renaming, so an interrupted sync never leaves part of one. If you edit a copy while sync is deploying, or before the next sync recovers from an interrupted one, your edit stays and sync reports the path as blocked.
+
 When reconciliation fails, sync records recovery state before restoring changed projections. If restoration fails, repairing the reported error lets the next daemon cycle restore the backup before planning a new apply, without a restart.
 
 Manual rollback saves the current projections before it starts, including any edits made after sync. If rollback is interrupted, the next apply or rollback restores those projections first. Each attempt keeps its own backup.
