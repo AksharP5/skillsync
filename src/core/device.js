@@ -1245,7 +1245,7 @@ export async function planLinks({
       const block = blockFor(skillName);
       const source = path.join(vaultPath, 'skills', skillName);
       const destination = path.join(group.targetPath, skillName);
-      const info = await projectionInfo(destination, vaultPath);
+      const info = await projectionInfo(destination, vaultPath, group.mode === 'symlink' ? source : null);
       // Copy protection covers every deployed file, including Git-ignored local files.
       let sourceHash;
       if (group.mode === 'copy' || info.ownedCopy) {
@@ -1254,7 +1254,7 @@ export async function planLinks({
         }
         sourceHash = sourceHashes.get(skillName);
       }
-      const status = await projectionStatus(info, group.mode, source, destination, sourceHash);
+      const status = await projectionStatus(info, group.mode, destination, sourceHash);
       if (status === 'ok') continue;
       if (status === 'unmanaged' && info.resolved && !info.reachable) {
         block(blockedPathError(`Refusing to overwrite unmanaged target path: ${destination} (broken link to ${info.resolved}). Repair or remove the link and retry.`));
@@ -1405,10 +1405,10 @@ async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId
       let status = registered ? 'unknown-target' : 'not-in-vault';
       let resolved = null;
       if (registered && targetConfig) {
-        const info = await projectionInfo(destination, vaultPath);
+        const info = await projectionInfo(destination, vaultPath, mode === 'symlink' ? source : null);
         resolved = info.resolved;
         if (info.ownedCopy) sourceHash ??= await hashDirectory(source, { includeExecutableBits: true });
-        status = await projectionStatus(info, mode, source, destination, sourceHash);
+        status = await projectionStatus(info, mode, destination, sourceHash);
       }
 
       projections.push({
@@ -1863,10 +1863,14 @@ function reachablePath(targetPath) {
   }
 }
 
-function symlinkInfo(targetPath, vaultPath) {
+function symlinkInfo(targetPath, vaultPath, expectedSource) {
   try {
     const linked = readlinkSync(targetPath);
     const canonical = reachablePath(targetPath);
+    // A working shortcut satisfies the assignment. Only a change needs proof of ownership.
+    if (expectedSource && canonical && canonical === realpathOrResolve(expectedSource)) {
+      return { resolved: canonical, reachable: true, matchesSource: true };
+    }
     const vaultSkills = path.resolve(vaultPath, 'skills');
     const canonicalVaultSkills = realpathOrResolve(vaultSkills);
     // Resolve the physical parent first. An alias in the link text belongs
@@ -1898,23 +1902,22 @@ function symlinkInfo(targetPath, vaultPath) {
   }
 }
 
-async function projectionStatus(info, mode, source, destination, sourceHash) {
+async function projectionStatus(info, mode, destination, sourceHash) {
   if (!info.exists) return 'missing';
+  if (info.matchesSource) return 'ok';
   if (info.ownedCopy) {
     const { drifted, localHash } = await copyState({ destination, marker: info.copyMarker, sourceHash });
     if (drifted) return 'drifted';
     if (mode !== 'copy') return 'wrong-mode';
     return localHash === sourceHash && info.copyMarker.source_hash === sourceHash ? 'ok' : 'outdated';
   }
-  // A working shortcut can satisfy an assignment without giving us permission to change it.
-  if (mode === 'symlink' && info.reachable && info.resolved === realpathOrResolve(source)) return 'ok';
   if (!info.ownedSymlink && !info.deletedSource) return 'unmanaged';
   return mode === 'symlink' ? 'wrong-source' : 'wrong-mode';
 }
 
-async function projectionInfo(targetPath, vaultPath) {
+async function projectionInfo(targetPath, vaultPath, symlinkSource) {
   const info = lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
-  const link = info?.isSymbolicLink() ? symlinkInfo(targetPath, vaultPath) : null;
+  const link = info?.isSymbolicLink() ? symlinkInfo(targetPath, vaultPath, symlinkSource) : null;
   let ownedSymlink = Boolean(link?.skillName);
   if (ownedSymlink && link.skillName !== path.basename(targetPath)) {
     // Compare the links themselves. Different shortcuts can point at the same skill.
@@ -1924,6 +1927,7 @@ async function projectionInfo(targetPath, vaultPath) {
   const copyMarker = info?.isDirectory() ? await ownedCopyMarker(targetPath, vaultPath) : null;
   return {
     exists: Boolean(info),
+    matchesSource: Boolean(link?.matchesSource),
     ownedSymlink,
     deletedSource: Boolean(link?.deletedSource),
     ownedCopy: Boolean(copyMarker),
