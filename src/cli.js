@@ -2919,25 +2919,28 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
 
   const replaceUnmanagedPaths = [];
   const updatedNames = [];
+  const assignments = new Map();
   for (const { skill, replacements, targets } of updates) {
-    const { skipped: unavailable } = await inspectRemovableTargetPaths({
-      config, device, targets: replacements, skillName: skill.name,
-    });
-    if (unavailable.length) {
-      printSkippedLocalPaths(unavailable);
-      continue;
+    if (replacements.length) {
+      const { skipped: unavailable } = await inspectRemovableTargetPaths({
+        config, device, targets: replacements, skillName: skill.name,
+      });
+      if (unavailable.length) {
+        printSkippedLocalPaths(unavailable);
+        continue;
+      }
+      replaceUnmanagedPaths.push(...replacements.map((target) => target.absolutePath));
     }
-    replaceUnmanagedPaths.push(...replacements.map((target) => target.absolutePath));
-    await installSkill({
-      vaultPath: config.repoPath,
-      deviceId: config.deviceId,
-      skillName: skill.name,
-      targets,
-    });
+    const key = JSON.stringify(targets);
+    if (!assignments.has(key)) assignments.set(key, { targets, skillNames: [] });
+    assignments.get(key).skillNames.push(skill.name);
     updatedNames.push(skill.name);
   }
   if (!updatedNames.length) return;
 
+  for (const { targets, skillNames } of assignments.values()) {
+    await installSkills({ vaultPath: config.repoPath, deviceId: config.deviceId, skillNames, targets });
+  }
   await publishLocalChanges(config, updatedNames, { replaceUnmanagedPaths });
   console.log(`\nUpdated from vault: ${updatedNames.join(', ')}.${skipped.length ? ` Skipped local-only: ${skipped.join(', ')}.` : ''}\n`);
 }
