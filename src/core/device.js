@@ -987,7 +987,7 @@ export async function uninstallSkills(options) {
   return (await unassignSkills(options)).device;
 }
 
-// `removed` reports whether any assignment changed, decided under the vault reference lock.
+// Report the assignments that actually changed under the lock, even if a menu is stale.
 export async function unassignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNames, targets }) {
   const names = [...new Set(skillNames)];
   for (const name of names) assertSafePathSegment(name, 'Skill name');
@@ -996,7 +996,7 @@ export async function unassignSkills({ vaultPath, deviceId = defaultDeviceId(), 
     const global = new Set(device.global_installed);
     const removeGlobal = !targets?.length || targets.some(isGlobalInstallTarget);
     const removedTargets = new Set((targets || []).filter((target) => !isGlobalInstallTarget(target)));
-    let changed = false;
+    const removedNames = new Set();
     let hadAssignment = false;
     for (const name of names) {
       const previousTargets = assignedTargets(device, name);
@@ -1009,14 +1009,16 @@ export async function unassignSkills({ vaultPath, deviceId = defaultDeviceId(), 
       if (nextTargets.length) device.installed[name] = nextTargets;
       else delete device.installed[name];
       if (removeGlobal) global.delete(name);
-      changed ||= JSON.stringify(previousTargets) !== JSON.stringify(nextTargets)
-        || previousGlobal !== global.has(name);
+      if (previousTargets.length !== nextTargets.length || previousGlobal !== global.has(name)) {
+        removedNames.add(name);
+      }
     }
-    if (!hadAssignment) return { device, removed: false };
-    device.global_installed = [...global].sort();
-    if (changed) bumpDesiredGeneration(device);
-    await persistDesiredDevice(vaultPath, device);
-    return { device, removed: changed };
+    if (hadAssignment) {
+      device.global_installed = [...global].sort();
+      if (removedNames.size) bumpDesiredGeneration(device);
+      await persistDesiredDevice(vaultPath, device);
+    }
+    return { device, removed: removedNames.size > 0, removedNames };
   });
 }
 

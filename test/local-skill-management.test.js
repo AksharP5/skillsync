@@ -57,7 +57,7 @@ async function fixture(t, { mode = 'symlink', scanParent = false, scanAlias = fa
   await writeCliConfig(home, vaultPath, 'local');
   const confirmationMessage = action === 'update'
     ? `Replace ${selected.length} local detected skill folder${selected.length === 1 ? '' : 's'} with vault-managed links/copies?`
-    : 'Uninstall demo from this device?';
+    : `Uninstall ${selected.join(', ')} from this device?`;
   const preload = await writePromptPreload(root, `import { writeFile } from 'node:fs/promises';
 let menus = 0;
 export async function select({message}) {
@@ -169,6 +169,28 @@ for (const alias of [null, 'scanAlias', 'targetAlias']) {
     await assert.rejects(lstat(path.join(targetPath, 'demo')), { code: 'ENOENT' });
   });
 }
+
+test('one menu uninstall removes shortcut and global assignments in one revision', async (t) => {
+  const { options, vaultPath, targetPath, uninstall } = await fixture(t, { selected: ['demo', 'global-only'] });
+  for (const name of ['global-only', 'keep']) {
+    await writeSkill(path.join(vaultPath, 'skills', name), `# ${name}\n`);
+  }
+  await rebuildRegistry(vaultPath);
+  await installSkill({ ...options, skillName: 'global-only', targets: ['global'] });
+  await installSkill({ ...options, skillName: 'keep', targets: ['codex'] });
+  await applyLinks(options);
+  await scanTargets(options);
+  const before = await loadDevice(vaultPath, 'local');
+
+  const { stdout } = await uninstall();
+  assert.match(stdout, /Removed demo, global-only from this device/);
+  const after = await loadDevice(vaultPath, 'local');
+  assert.equal(after.desired_generation, before.desired_generation + 1);
+  assert.equal(after.applied_generation, after.desired_generation);
+  assert.deepEqual(after.installed, { keep: ['codex'] });
+  assert.deepEqual(after.global_installed, []);
+  assert.deepEqual(await readdir(targetPath), ['keep']);
+});
 
 test('a refused install does not make the conflicting local folder managed', async (t) => {
   const { targetPath, options, cli, uninstall } = await fixture(t, { pendingConflict: true });
