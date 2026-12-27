@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.11](https://github.com/AksharP5/skillsync/compare/v0.19.10...v0.19.11) (2026-12-27)
+
+
+### Performance Improvements
+
+* skip redundant filesystem checks for working skill shortcuts ([#494](https://github.com/AksharP5/skillsync/issues/494)) ([2b71fe3](https://github.com/AksharP5/skillsync/commit/2b71fe3a8c8fc81c76e3aff904dc9b3b5b8c3677))
+
 ## [0.19.10](https://github.com/AksharP5/skillsync/compare/v0.19.9...v0.19.10) (2026-12-27)
 
 
