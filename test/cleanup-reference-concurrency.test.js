@@ -173,6 +173,24 @@ for (const action of ['detect', 'policy']) {
   });
 }
 
+test('a cleanup batch removes only skills unused both before and after taking the lease', async (t) => {
+  const f = await fixture(t);
+  for (const name of ['unused', 'just-uninstalled']) {
+    const folder = path.join(f.vaultPath, 'skills', name);
+    await fs.mkdir(folder);
+    await fs.writeFile(path.join(folder, 'SKILL.md'), `# ${name}\n`);
+  }
+  await rebuildRegistry(f.vaultPath);
+  await installSkill({ ...f.options, skillName: 'just-uninstalled', targets: ['global'] });
+  const pruned = await beforeDeletionLease(t, f, () => sweep(f, 'direct-sweep'), async () => {
+    assert.deepEqual(await child(f, 'install'), { ok: true });
+    await uninstallSkill({ ...f.options, skillName: 'just-uninstalled' });
+  });
+  assert.deepEqual(pruned, ['unused']);
+  assert.deepEqual((await fs.readdir(path.join(f.vaultPath, 'skills'))).sort(), ['just-uninstalled', 'victim']);
+  assert.deepEqual((await loadDevice(f.vaultPath, 'local')).global_installed, ['victim']);
+});
+
 test('explicit deletion still removes assigned skills and advances desired generation', async (t) => {
   const f = await fixture(t);
   await installSkill({ ...f.options, skillName: 'victim', targets: ['codex', 'global'] });

@@ -42,7 +42,7 @@ import {
 } from './instructions.js';
 import { withDirectoryLease } from './lease.js';
 import { inspectSlowPlugins, syncPlugins, updatePlugins } from './plugins.js';
-import { REGISTRY_FILE, ensureVault, mergeRegistryConflict, registryForSync } from './registry.js';
+import { REGISTRY_FILE, ensureVault, mergeRegistryConflict, readSweptSkills, registryForSync } from './registry.js';
 import { recordSyncHealth } from './sync-health.js';
 
 function parseRemnantRecovery(value) {
@@ -373,14 +373,12 @@ async function sync({
   }
   // Record cleanup intent before deleting any files, including when a later deletion fails.
   const sweptPath = await gitPrivatePath(vaultPath, 'swept-skills.json');
-  const readSwept = async () => (await readJson(sweptPath, []))
-    .map((name) => assertSafePathSegment(name, 'Swept skill name'));
   // A device may assign or report a swept skill before the deletion is pushed; the
   // rebase cannot see that, so bring the skill back from the remote.
   async function restoreReferencedSweptSkills() {
     if (!sweptPath) return;
     await withVaultReferences(vaultPath, async () => {
-      const swept = await readSwept();
+      const swept = await readSweptSkills(sweptPath);
       if (!swept.length) return;
       const referenced = await referencedSkillNames(vaultPath);
       const pending = [];
@@ -474,10 +472,7 @@ async function sync({
         if (pull) {
           const pruned = await sweepUnusedSkills({
             vaultPath, deviceId, detected: scanned.detected, inventoryRevision,
-            beforeDelete: sweptPath ? async (name) => {
-              const swept = await readSwept();
-              if (!swept.includes(name)) await writePrivateJson(sweptPath, [...swept, name].sort());
-            } : undefined,
+            sweptPath,
           });
           result.prunedSkills.push(...pruned);
         }

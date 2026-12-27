@@ -24,6 +24,7 @@ import {
   readSkillName,
   removePath,
   writeJson,
+  writePrivateJson,
 } from './fs.js';
 
 export const REGISTRY_FILE = 'registry.json';
@@ -257,21 +258,26 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false, kee
   };
 }
 
-// Stage on the skill's filesystem so both installation and rollback can use rename.
-// Publish metadata only after the old contents and permissions have been preserved.
-async function publishSkillChange({
-  vaultPath, skillPath, sourcePath, originalName, originalIsDirectory = true,
-}, publish) {
-  const operation = sourcePath ? 'import' : 'deletion';
-  const history = sourcePath ? 'imports' : 'deleted-skills';
+async function prepareBackupRoot(vaultPath, history) {
   const backupRoot = await gitPrivatePath(vaultPath, history)
     || path.join(vaultPath, '.skillsync-local', history);
   await ensureDir(backupRoot);
+  return { backupRoot, dev: (await stat(backupRoot)).dev };
+}
+
+// Stage on the skill's filesystem so both installation and rollback can use rename.
+// Publish metadata only after the old contents and permissions have been preserved.
+async function publishSkillChange({
+  vaultPath, skillPath, sourcePath, originalName, originalIsDirectory = true, expected,
+}, publish, batch) {
+  const operation = sourcePath ? 'import' : 'deletion';
+  const { backupRoot, dev } = batch ?? await prepareBackupRoot(vaultPath, sourcePath ? 'imports' : 'deleted-skills');
   const skillRoot = path.dirname(skillPath);
-  if ((await lstat(skillRoot)).isSymbolicLink()) {
+  const parent = await lstat(skillRoot);
+  if (parent.isSymbolicLink()) {
     throw new Error(`${skillRoot} is a link. Replace it with a real folder so SkillSync cannot change files outside the vault.`);
   }
-  const separateFilesystem = (await stat(backupRoot)).dev !== (await stat(skillRoot)).dev;
+  const separateFilesystem = dev !== parent.dev;
   const staging = await mkdtemp(separateFilesystem
     ? path.join(skillRoot, sourcePath ? '.skillsync-import-' : '.skillsync-delete-')
     : path.join(backupRoot, 'skill-'));
@@ -292,6 +298,12 @@ async function publishSkillChange({
       replacementMode = await makeDirectoryWritable(replacement);
     }
     if (original) {
+      if (expected) {
+        const current = lstatSync(skillPath, { bigint: true });
+        if (current.dev !== expected.dev || current.ino !== expected.ino || current.ctimeNs !== expected.ctimeNs) {
+          throw new Error(`Skill changed during cleanup: ${skillPath}. Retry sync.`);
+        }
+      }
       if (originalIsDirectory) originalMode = await makeDirectoryWritable(skillPath);
       await rename(skillPath, original);
       preserved = true;
@@ -316,6 +328,9 @@ async function publishSkillChange({
         if (replacementMode !== null) await chmod(replacement, replacementMode);
       }
       if (preserved) {
+        if (batch && await pathInfo(skillPath)) {
+          throw new Error(`Cannot restore ${skillPath} because another entry now occupies that path.`);
+        }
         if (originalIsDirectory) await makeDirectoryWritable(original);
         await rename(original, skillPath);
       }
@@ -336,7 +351,8 @@ async function publishSkillChange({
     }
     throw error;
   }
-  if (!original || separateFilesystem) await removeDisposableDirectory(staging);
+  if (separateFilesystem && batch) batch.cleanup.push(staging);
+  else if (!original || separateFilesystem) await removeDisposableDirectory(staging);
   return backup;
 }
 
@@ -477,6 +493,52 @@ export async function deleteSkillFromVault({ vaultPath, skillName, eligible }) {
   });
 }
 
+// The references lease protects the assignment and inventory checks until publication.
+export async function deleteUnusedSkills({ vaultPath, skillNames, registry, devices, sweptPath }) {
+  const folders = skillSpellings(await readdir(path.join(vaultPath, 'skills')));
+  const metadata = deletionSpellings(registry, devices);
+  const deleted = [];
+  const originals = [];
+  for (const skillName of skillNames) {
+    assertSafePathSegment(skillName, 'Skill name');
+    const { names, folder, requested, skillPath } = await inspectDeletionIdentity({
+      vaultPath, skillName, metadata, onlyRequestedName: true, listing: folders,
+    });
+    if (names.size > 1) continue;
+    if (folder) {
+      const expected = requested ?? await lstat(skillPath, { bigint: true });
+      originals.push({ skillPath, originalName: folder, originalIsDirectory: expected.isDirectory(), expected });
+    }
+    delete registry.skills[skillName];
+    deleted.push(skillName);
+  }
+  if (!deleted.length) return [];
+  if (sweptPath) {
+    const swept = new Set(await readSweptSkills(sweptPath));
+    for (const name of deleted) swept.add(name);
+    await writePrivateJson(sweptPath, [...swept].sort());
+  }
+
+  // Each move wraps the next so a failure rolls them back in reverse order.
+  // Only discard cross-filesystem staging copies after the registry has committed.
+  const batch = originals.length ? { ...await prepareBackupRoot(vaultPath, 'deleted-skills'), cleanup: [] } : null;
+  async function stage(index) {
+    if (index < originals.length) {
+      return publishSkillChange(originals[index], () => stage(index + 1), batch);
+    }
+    await writeDeviceState(vaultPath, [
+      { filePath: path.join(vaultPath, REGISTRY_FILE), value: registry, write: writeJson },
+    ], { publishesInventory: false });
+  }
+  await stage(0);
+  for (const directory of batch?.cleanup ?? []) await removeDisposableDirectory(directory);
+  return deleted;
+}
+
+export async function readSweptSkills(file) {
+  return (await readJson(file, [])).map((name) => assertSafePathSegment(name, 'Swept skill name'));
+}
+
 // Directory listings supply the spellings. Native lookup decides whether another
 // spelling designates that entry on this filesystem.
 export async function aliasesOfSkillEntry(skillsDir, entry, spellings) {
@@ -490,21 +552,34 @@ export async function aliasesOfSkillEntry(skillsDir, entry, spellings) {
   return aliases;
 }
 
+export function skillSpellings(names) {
+  const spellings = new Map();
+  for (const name of names) {
+    const normalized = name.normalize('NFC');
+    if (!spellings.has(normalized)) spellings.set(normalized, []);
+    spellings.get(normalized).push(name);
+  }
+  return spellings;
+}
+
+function deletionSpellings(registry, devices) {
+  const names = new Set(Object.keys(registry.skills));
+  for (const { installed, global_installed } of devices) {
+    for (const name of Object.keys(installed)) names.add(name);
+    for (const name of global_installed) names.add(name);
+  }
+  return skillSpellings(names);
+}
+
 async function inspectDeletionIdentity({
-  vaultPath, skillName, registry, devices, onlyRequestedName, ambiguityOnly = false,
+  vaultPath, skillName, metadata, onlyRequestedName, ambiguityOnly = false, listing,
 }) {
   const skillsDir = path.join(vaultPath, 'skills');
   const normalized = skillName.normalize('NFC');
-  const matches = (name) => name.normalize('NFC') === normalized;
-  const metadataNames = new Set(Object.keys(registry.skills).filter(matches));
-  for (const { installed, global_installed: globalInstalled } of devices) {
-    for (const name of Object.keys(installed)) if (matches(name)) metadataNames.add(name);
-    for (const name of globalInstalled) if (matches(name)) metadataNames.add(name);
-  }
-
+  const metadataNames = metadata.get(normalized) ?? [];
   // Only a second metadata spelling can widen the set of names we would delete.
-  if (ambiguityOnly && ![...metadataNames].some((name) => name !== skillName)) return null;
-  const folders = (await readdir(skillsDir)).filter(matches);
+  if (ambiguityOnly && !metadataNames.some((name) => name !== skillName)) return null;
+  const folders = (listing ?? skillSpellings(await readdir(skillsDir))).get(normalized) ?? [];
   // readdir preserves case. A normalization-insensitive volume can list another spelling
   // for this path, while on Linux the two spellings can be entirely separate skills.
   const requested = await pathInfo(path.join(skillsDir, skillName), { bigint: true });
@@ -514,17 +589,19 @@ async function inspectDeletionIdentity({
     if (aliases.length === 1) folder = aliases[0];
   }
   // Keep the legacy spelling fallback for a lone folder that has no stored identity.
-  if (!folder && !requested && !onlyRequestedName && !metadataNames.size && folders.length === 1) folder = folders[0];
+  if (!folder && !requested && !onlyRequestedName && !metadataNames.length && folders.length === 1) folder = folders[0];
   const names = new Set([skillName]);
   if (folder && requested) {
-    const candidates = [...metadataNames].filter((name) => name !== skillName && (name === folder || !folders.includes(name)));
+    const candidates = metadataNames.filter((name) => name !== skillName && (name === folder || !folders.includes(name)));
     for (const name of await aliasesOfSkillEntry(skillsDir, requested, candidates)) names.add(name);
   }
   return { folder, requested, names, skillPath: path.join(skillsDir, folder ?? skillName) };
 }
 
-export async function hasAmbiguousSkillIdentity(options) {
-  const identity = await inspectDeletionIdentity({ ...options, onlyRequestedName: true, ambiguityOnly: true });
+export async function hasAmbiguousSkillIdentity({ vaultPath, skillName, registry, devices }) {
+  const identity = await inspectDeletionIdentity({
+    vaultPath, skillName, metadata: deletionSpellings(registry, devices), onlyRequestedName: true, ambiguityOnly: true,
+  });
   return identity !== null && identity.names.size > 1;
 }
 
@@ -534,8 +611,7 @@ async function deleteSkill(vaultPath, skillName, onlyRequestedName) {
   const registry = await loadRegistry(vaultPath);
   const devices = await readAssignmentManifests(vaultPath);
   const { folder, requested, names, skillPath } = await inspectDeletionIdentity({
-    vaultPath, skillName, registry, onlyRequestedName,
-    devices: devices.map(({ desired }) => desired),
+    vaultPath, skillName, onlyRequestedName, metadata: deletionSpellings(registry, devices.map(({ desired }) => desired)),
   });
   // Approval covered only the requested registry key.
   if (onlyRequestedName && names.size > 1) return false;
