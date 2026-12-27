@@ -4,6 +4,7 @@ import { mkdir, readFile, readdir, readlink, rename, symlink, unlink, writeFile 
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
+import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, managedProjections, removeTarget, rollbackLinks, uninstallSkill } from '../src/core/device.js';
 import { pathInfo } from '../src/core/fs.js';
@@ -184,6 +185,28 @@ test('removing one skill cannot break a shortcut assigned to another skill', asy
   const plan = await applyLinks({ ...options, skipBlockedPaths: true });
   assert.match(plan.blockedPaths[0], /would break the assigned shortcut .*other[/]beta/);
   assert.equal(await readFile(path.join(shortcut, 'SKILL.md'), 'utf8'), '# Beta');
+});
+
+test('changing a working shortcut to a same-named skill outside the vault blocks replacement', async (t) => {
+  const root = await tempDir(t, 'skillsync-retargeted-shortcut-');
+  const { vaultPath, targetPath, options } = await seedAssignedTarget(root, {
+    skills: { example: '# Assigned' }, autoImport: false,
+  });
+  const alias = path.join(root, 'current');
+  const shortcut = path.join(targetPath, 'example');
+  await mkdir(targetPath, { recursive: true });
+  await symlink(path.join(vaultPath, 'skills'), alias, 'dir');
+  await symlink(path.join(alias, 'example'), shortcut, 'dir');
+  assert.equal((await managedProjections(options))[0].status, 'ok');
+  assert.deepEqual((await applyLinks(options)).operations, []);
+
+  const other = path.join(root, 'other');
+  await makeSkill(other, 'example', '# Personal');
+  await unlink(alias);
+  await symlink(other, alias, 'dir');
+  assert.equal((await managedProjections(options))[0].status, 'unmanaged');
+  await assert.rejects(applyLinks(options), /Refusing to overwrite unmanaged target path/);
+  assert.equal(await readFile(path.join(shortcut, 'SKILL.md'), 'utf8'), '# Personal');
 });
 
 test('a shortcut to another skill blocks installation at its name', async (t) => {
