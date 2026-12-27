@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.10](https://github.com/AksharP5/skillsync/compare/v0.19.9...v0.19.10) (2026-12-27)
+
+
+### Performance Improvements
+
+* cut installed report time by 16% for 2,500 shortcuts ([#492](https://github.com/AksharP5/skillsync/issues/492)) ([2c21bf1](https://github.com/AksharP5/skillsync/commit/2c21bf13402cf9b12c50b905d88f57b3111dcee6))
+
 ## [0.19.9](https://github.com/AksharP5/skillsync/compare/v0.19.8...v0.19.9) (2026-12-27)
 
 
