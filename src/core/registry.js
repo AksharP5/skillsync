@@ -192,8 +192,13 @@ async function removeDisposableDirectory(directory) {
   await removePath(directory);
 }
 
-export async function addSkillToVault(options) {
-  return withVaultReferences(options.vaultPath, () => importSkill(options));
+export async function addSkillToVault(options, afterRegister) {
+  return withVaultReferences(options.vaultPath, async () => {
+    const added = await importSkill(options);
+    // Cleanup must not see an unassigned skill between registration and installation.
+    if (afterRegister) await afterRegister(added.name);
+    return added;
+  });
 }
 
 // Only files the vault would leave behind need a second look in the author's checkout.
@@ -207,7 +212,11 @@ async function trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillPath, ig
   return newlyTracked;
 }
 
-async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
+async function importSkill({ vaultPath, sourcePath, name, overwrite = false, keepVault = false }) {
+  if (keepVault) {
+    await updateSkillEntry(vaultPath, name);
+    return { name, path: path.join(vaultPath, 'skills', name), status: 'kept-vault' };
+  }
   forgetContent();
   const comparison = await compareSkillToVault({ vaultPath, sourcePath, name });
   if (comparison.status === 'different' && !overwrite) {

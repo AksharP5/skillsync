@@ -8,6 +8,7 @@ import path from 'node:path';
 import { loadConfig, saveConfig, defaultRepoPath } from './core/config.js';
 import { releaseVersion } from './core/content-cache.js';
 import {
+  addSkillWithTargets,
   addTarget,
   applyMatrixAssignments,
   defaultDeviceId,
@@ -24,6 +25,7 @@ import {
   previewSkillSync,
   quoteListName,
   removeTarget,
+  requireLocalPathState,
   rollbackLinks,
   setDeviceAutoImport,
   setGlobalInstructionsProfile,
@@ -89,10 +91,8 @@ import {
   unlinkableGlobalInstructionsPaths,
 } from './core/instructions.js';
 import {
-  addSkillToVault,
   compareSkillToVault,
   deleteSkillFromVault,
-  ensureSkillInRegistry,
   ensureVault,
   loadRegistry,
   loadVaultConfig,
@@ -1697,14 +1697,14 @@ async function diffSummary(leftPath, rightPath) {
   }
 }
 
-async function targetsMatchingSourcePath({ device, skillName, sourcePath, preferredTargets }) {
+async function targetsMatchingSourcePath({ targets, skillName, sourcePath, preferredTargets }) {
   const resolvedSource = path.resolve(sourcePath);
   if (path.basename(resolvedSource) !== skillName) return [];
   // Comparing parents keeps unmanaged leaf symlinks from approving outside sources.
   const sourceParent = await realpath(path.dirname(resolvedSource));
   const matching = [];
   for (const targetName of preferredTargets) {
-    const targetConfig = device.targets?.[targetName];
+    const targetConfig = targets[targetName];
     if (!targetConfig) continue;
     const targetRoot = await realpath(path.resolve(expandHome(targetConfig.path))).catch((error) => {
       if (error.code === 'ENOENT') return null;
@@ -1775,25 +1775,19 @@ async function applySkillAdd(config, { sourcePath, name, targets, action }) {
   if (action === 'skip') return { name, status: 'skipped-conflict' };
   if (action === 'refused-name') return { name, status: 'refused-name' };
   const vaultPath = config.repoPath;
-  let status;
-  if (action === 'use-vault') {
-    status = 'kept-vault';
-    if (!targets.length) {
-      console.log(`Keeping vault version for ${name}; local/source copy was left unchanged because no matching local target is configured.`);
-      return { name, status };
-    }
-    await ensureSkillInRegistry(vaultPath, name);
-  } else {
-    // Recheck the source and destination under the vault lock before writing.
-    const added = await addSkillToVault({ vaultPath, sourcePath, name, overwrite: action === 'overwrite-vault' });
-    status = action === 'rename' ? 'renamed' : added.status;
+  if (action === 'use-vault' && !targets.length) {
+    console.log(`Keeping vault version for ${name}; local/source copy was left unchanged because no matching local target is configured.`);
+    return { name, status: 'kept-vault' };
   }
 
-  if (!targets.length) return { name, status };
-  await installSkill({ vaultPath, deviceId: config.deviceId, skillName: name, targets });
-  if (action === 'rename') return { name, status };
-  const device = await loadLocalDevice(vaultPath, config.deviceId);
-  const matches = await targetsMatchingSourcePath({ device, skillName: name, sourcePath, preferredTargets: targets });
+  const added = await addSkillWithTargets({
+    vaultPath, deviceId: config.deviceId, sourcePath, name, targets,
+    overwrite: action === 'overwrite-vault', keepVault: action === 'use-vault',
+  });
+  const status = action === 'rename' ? 'renamed' : added.status;
+  if (!targets.length || action === 'rename') return { name, status };
+  const local = await requireLocalPathState(vaultPath, config.deviceId);
+  const matches = await targetsMatchingSourcePath({ targets: local.targets, skillName: name, sourcePath, preferredTargets: targets });
   if (!matches.length) return { name, status };
   const linked = {
     added: 'added-and-linked',
@@ -1944,7 +1938,7 @@ async function importSkills({ args: [agent], flags, config: menuConfig }) {
   const skills = [];
   for (const { name, path: sourcePath } of selected) {
     const targets = await targetsMatchingSourcePath({
-      device, skillName: name, sourcePath, preferredTargets: [importSource.name],
+      targets: device.targets, skillName: name, sourcePath, preferredTargets: [importSource.name],
     });
     skills.push({ name, sourcePath, targets });
   }

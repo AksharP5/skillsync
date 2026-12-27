@@ -10,7 +10,7 @@ import { writeNamedSkill, writeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill, loadDevice } from '../src/core/device.js';
 import { git, run } from '../src/core/git.js';
-import { addSkillToVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
+import { addSkillToVault, loadRegistry, rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 
 function makeSkill(root, name, body) {
   return writeNamedSkill(path.join(root, name), name, `${body}\n`);
@@ -532,6 +532,39 @@ test('remote add --conflict use-vault registers and assigns a vault copy missing
   assert.equal(Object.hasOwn((await loadRegistry(vault)).skills, 'kept'), true);
   assert.deepEqual((await loadDevice(vault, 'test-device')).installed, { kept: ['codex'] });
   assert.equal(await readFile(path.join(target, 'kept', 'SKILL.md'), 'utf8'), '---\nname: kept\n---\n# Vault\n');
+});
+
+test('a concurrent cleanup cannot prune a skill between add and assignment', async (t) => {
+  const { home, vault } = await fixture(t);
+  const targetPath = path.join(home, 'target');
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath, autoImport: false });
+  await setVaultPolicy({ vaultPath: vault, name: 'delete_unassigned_skills', enabled: true });
+  const source = await makeSkill(home, 'example', '# Keep me');
+
+  // Let the daemon finish a full sync at the first opportunity after registration.
+  const preload = path.join(home, 'cleanup.mjs');
+  await writeFile(preload, `
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+import path from 'node:path';
+const rmdir = fs.rmdir;
+fs.rmdir = async (folder, ...args) => {
+  await rmdir(folder, ...args);
+  if (!folder.endsWith(path.join('references', 'lock'))) return;
+  if (!JSON.parse(await fs.readFile('vault/registry.json', 'utf8')).skills.example) return;
+  fs.rmdir = rmdir;
+  syncBuiltinESMExports();
+  execFileSync(process.execPath, [process.argv[1], 'sync'], { timeout: 20_000 });
+  await fs.writeFile('synced', 'yes');
+};
+syncBuiltinESMExports();
+`);
+  await runCli(home, ['add', source, '--target', 'codex'], { cwd: home, nodeArgs: ['--import', preload] });
+
+  assert.equal(await readFile(path.join(home, 'synced'), 'utf8'), 'yes');
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, { example: ['codex'] });
+  assert.match(await readFile(path.join(targetPath, 'example', 'SKILL.md'), 'utf8'), /# Keep me/);
 });
 
 test('remote add stops at the first failed assignment write before copying later skills', {
