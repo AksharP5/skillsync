@@ -579,6 +579,8 @@ Pack installation validates every member and the requested destinations before s
 
 ## Remove skills
 
+When you remove several managed skills in **Browse/install skills** or **Installed on this device**, SkillSync saves the assignment changes together. If your selection includes standalone folders, it checks and removes each skill separately.
+
 Remove a skill from one device:
 
 ```bash
