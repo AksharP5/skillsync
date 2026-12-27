@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.8](https://github.com/AksharP5/skillsync/compare/v0.19.7...v0.19.8) (2026-12-27)
+
+
+### Performance Improvements
+
+* remember plugin lists refreshed by status ([#487](https://github.com/AksharP5/skillsync/issues/487)) ([cf559ec](https://github.com/AksharP5/skillsync/commit/cf559ec746227f73ae522bf973ef0a33f8a5a243))
+* skip redundant Git lookups during skill imports ([#488](https://github.com/AksharP5/skillsync/issues/488)) ([8e675d0](https://github.com/AksharP5/skillsync/commit/8e675d0866162a4a0cd9c9b70f2cee12f3a62e6e))
+
 ## [0.19.7](https://github.com/AksharP5/skillsync/compare/v0.19.6...v0.19.7) (2026-12-27)
 
 
