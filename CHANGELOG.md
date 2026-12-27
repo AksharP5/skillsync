@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.15](https://github.com/AksharP5/skillsync/compare/v0.19.14...v0.19.15) (2026-12-27)
+
+
+### Performance Improvements
+
+* refresh selected skills together when they share destinations ([#504](https://github.com/AksharP5/skillsync/issues/504)) ([5bfafa2](https://github.com/AksharP5/skillsync/commit/5bfafa20e7732c14d381cd7405e3d3f13c950f81))
+* save managed skill removals once per menu selection ([#503](https://github.com/AksharP5/skillsync/issues/503)) ([3370033](https://github.com/AksharP5/skillsync/commit/3370033bbf9e67766e1391128c732c97d780d084))
+
 ## [0.19.14](https://github.com/AksharP5/skillsync/compare/v0.19.13...v0.19.14) (2026-12-27)
 
 
