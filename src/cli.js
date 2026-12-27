@@ -2812,17 +2812,30 @@ async function uninstallLocalSkills(config, shownDevice, skills) {
     roots: Object.values(targets).map((target) => expandHome(target.path)),
     afterApply: async () => {
       const device = await loadLocalDevice(config.repoPath, config.deviceId);
-      for (const skill of skills) {
+      const eligible = skills.filter((skill) => {
         const names = [...skill.managedTargets, ...skill.detectedTargets.map(({ targetName }) => targetName)];
         const changed = names.find((name) => {
           const shown = shownDevice.targets[name];
           const current = device.targets[name];
           return shown?.path !== current?.path || shown?.scan_path !== current?.scan_path || shown?.mode !== current?.mode;
         });
-        if (changed) {
-          console.log(`Skipped ${skill.name}: target ${changed} changed while the menu was open.`);
-          continue;
+        if (!changed) return true;
+        console.log(`Skipped ${skill.name}: target ${changed} changed while the menu was open.`);
+        return false;
+      });
+      if (!eligible.length) return;
+
+      // Standalone folders still need a fresh ownership and permission check at each removal.
+      if (!eligible.some(hasUnmanagedDetectedTargets)) {
+        const { removedNames: unassigned } = await unassignSkills({
+          vaultPath: config.repoPath, deviceId: config.deviceId, skillNames: eligible.map((skill) => skill.name),
+        });
+        for (const skill of eligible) {
+          if (unassigned.has(skill.name) || skill.detectedTargets.length) removedNames.push(skill.name);
         }
+        return;
+      }
+      for (const skill of eligible) {
         if (await uninstallLocalSkill({ config, device, skill })) removedNames.push(skill.name);
       }
     },
