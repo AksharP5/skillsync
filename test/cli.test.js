@@ -1181,6 +1181,10 @@ test('plugin status answers from the last listing until Codex changes its plugin
   await mkdir(bin);
   await writeFile(path.join(bin, 'codex'), `#!/bin/sh
 echo list >> '${calls}'
+if [ -d "$CODEX_HOME/plugins/cache/tools/two" ]; then
+  echo '{"installed":[{"pluginId":"one@tools"},{"pluginId":"two@tools"}]}'
+  exit 0
+fi
 echo '{"installed":[{"pluginId":"one@tools"}]}'
 `, { mode: 0o755 });
   const run = async (...args) => (await runCli(home, args, {
@@ -1195,9 +1199,13 @@ echo '{"installed":[{"pluginId":"one@tools"}]}'
   assert.match(await run('plugins', 'status'), /local: shared \(applied; 1 installed\)/);
   assert.equal(await listings(), 1);
 
+  const report = await loadPluginState(vault, 'local');
   await mkdir(path.join(home, '.codex', 'plugins', 'cache', 'tools', 'two'), { recursive: true });
-  assert.match(await run('plugins', 'status'), /local: shared \(applied; 1 installed\)/);
+  const updated = await run('plugins', 'status');
+  assert.match(updated, /local: shared \(applied; 2 installed\)/);
+  assert.equal(await run('plugins', 'status'), updated);
   assert.equal(await listings(), 2);
+  assert.deepEqual(await loadPluginState(vault, 'local'), report);
 });
 
 test('plugin status identifies unavailable inspections and scopes reported issues to the assigned profile revision', async (t) => {
