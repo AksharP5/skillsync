@@ -361,6 +361,8 @@ skillsync install my-skill --target codex
 skillsync install my-skill --target codex,claude
 ```
 
+If the skill isn't in this device's vault yet, SkillSync pulls first, so you can install something another device just added. `skillsync pack install` and `skillsync plugins use` do the same.
+
 Use `--global` to record a device-level install without projecting the skill into a particular agent folder:
 
 ```bash

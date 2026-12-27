@@ -115,6 +115,7 @@ import {
   loadRemovedPlugins,
   normalizePluginSelector,
   pluginProfileHash,
+  pluginProfilePath,
   pluginProfileStatus,
   pluginProvider,
   removePluginFromProfile,
@@ -1054,6 +1055,7 @@ async function packCommand({ subcommand, args: [packName], flags }) {
     return;
   }
   if (subcommand === 'install') {
+    await pullBeforeEdit(config, config.deviceId, () => exists(path.join(config.repoPath, 'packs', `${packName}.json`)));
     const device = flags.lists?.targets ? await loadLocalDevice(config.repoPath, config.deviceId) : null;
     const targets = selectedTargets(flags, device);
     const pack = await loadPack(config, packName);
@@ -1117,12 +1119,18 @@ function requestedDeviceId(config, flags) {
 }
 
 // Pulls without publishing, so an edit that then fails validation pushes nothing.
-async function pullBeforeRemoteEdit(config, deviceId) {
-  if (deviceId === config.deviceId) return;
+// An edit to this device only needs it when another device may have just published what it names.
+async function pullBeforeEdit(config, deviceId, isHere = () => true) {
+  const local = deviceId === config.deviceId;
+  if (local && await isHere()) return;
   await syncVault({
     vaultPath: config.repoPath,
     pull: true,
     pushChanges: false,
+  }).catch((error) => {
+    if (!local) throw error;
+    // The edit then reports what is missing.
+    console.warn(`Could not check for changes from other devices: ${error.message}`);
   });
 }
 
@@ -1287,7 +1295,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
   if (subcommand === 'use') {
     const profile = operand;
     const targetDeviceId = requestedDeviceId(config, flags);
-    await pullBeforeRemoteEdit(config, targetDeviceId);
+    await pullBeforeEdit(config, targetDeviceId, () => exists(pluginProfilePath(vaultPath, profile, agent)));
     await requireKnownDevice(vaultPath, targetDeviceId);
     await assignPluginProfile({ ...pluginOptions, deviceId: targetDeviceId, profile });
     const synced = await publishLocalChanges(config, [], { retryFailedPlugins: true, relistPlugins: true });
@@ -1959,7 +1967,9 @@ async function install({ args: [skillName], flags }) {
   const config = await loadConfig();
   const deviceId = requestedDeviceId(config, flags);
   await configured({ config });
-  await pullBeforeRemoteEdit(config, deviceId);
+  await pullBeforeEdit(config, deviceId, async () => (
+    Object.hasOwn((await loadRegistry(config.repoPath)).skills, skillName)
+  ));
   const device = await requireKnownDevice(config.repoPath, deviceId);
   const targets = selectedTargets(flags, device);
   await installSkill({ vaultPath: config.repoPath, deviceId, skillName, targets });
@@ -1979,7 +1989,7 @@ async function uninstall({ args: [skillName], flags }) {
   const config = await loadConfig();
   const deviceId = requestedDeviceId(config, flags);
   await configured({ config });
-  await pullBeforeRemoteEdit(config, deviceId);
+  await pullBeforeEdit(config, deviceId);
   const device = await requireKnownDevice(config.repoPath, deviceId);
   // A target the device doesn't have is a typo, unless it was removed while another device assigned the skill to it.
   const assigned = assignedTargets(device, skillName);
