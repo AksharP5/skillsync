@@ -1,6 +1,6 @@
 import { isUtf8 } from 'node:buffer';
 import { lstatSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, rename, rm } from 'node:fs/promises';
+import { cp, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
@@ -120,14 +120,51 @@ async function remnantCandidates(vaultPath) {
   return candidates;
 }
 
-// The trailing slash lists only immediate children. Read them once per phase,
-// and only if a directory survived the deletion.
+// The trailing slash lists only immediate children. Read them on the first lookup in each phase.
 function skillLookup(vaultPath, revision) {
   let entries;
   return async (name) => {
     entries ??= new Set(await gitPaths(vaultPath, ['ls-tree', '--name-only', '-z', revision, '--', 'skills/']));
     return entries.has(`skills/${name}`);
   };
+}
+
+// A failed checkout may have written SKILL.md before failing on an attachment.
+// Only expose complete folders, so a retry cannot confuse a partial restore with a local edit.
+async function restoreSkillFolders(vaultPath, names) {
+  const root = path.join(vaultPath, 'skills');
+  await mkdir(root, { recursive: true });
+  const info = await lstat(root);
+  if (!info.isDirectory()) throw new Error(`Expected a real directory at ${root}`);
+  function vacantDestination(name) {
+    const destination = path.join(root, name);
+    if (lstatSync(destination, { throwIfNoEntry: false })) {
+      throw new Error(`Cannot restore ${name}. Move ${destination} aside and retry sync.`);
+    }
+    return destination;
+  }
+  // Checkout updates the index too. Protect staged drafts before Git runs and recheck before each move.
+  for (const name of names) vacantDestination(name);
+  const privateRoot = await gitPrivatePath(vaultPath, 'sync');
+  const separateFilesystem = (await lstat(privateRoot)).dev !== info.dev;
+  // A leftover staging directory inside skills/ would itself look like a broken skill.
+  const stage = await mkdtemp(separateFilesystem
+    ? path.join(vaultPath, '.skillsync-restore-')
+    : path.join(privateRoot, 'restore-'));
+  try {
+    if (separateFilesystem) await writeFile(path.join(stage, '.gitignore'), '*\n');
+    await git([
+      '--literal-pathspecs', 'checkout', '@{u}', '--pathspec-from-file=-', '--pathspec-file-nul',
+    ], vaultPath, {
+      env: { GIT_WORK_TREE: stage },
+      input: names.map((name) => `skills/${name}\0`).join(''),
+    });
+    for (const name of names) {
+      await rename(path.join(stage, 'skills', name), vacantDestination(name));
+    }
+  } finally {
+    await rm(stage, { recursive: true, force: true });
+  }
 }
 
 async function remnantInfo(vaultPath, name, trackedUpstream) {
@@ -381,7 +418,9 @@ async function sync({
       const swept = await readSweptSkills(sweptPath);
       if (!swept.length) return;
       const referenced = await referencedSkillNames(vaultPath);
+      const trackedUpstream = skillLookup(vaultPath, '@{u}');
       const pending = [];
+      const restore = [];
       for (const name of swept) {
         if (!referenced.has(name)) {
           pending.push(name);
@@ -389,13 +428,11 @@ async function sync({
         }
         const skillPath = path.join(vaultPath, 'skills', name);
         if (await pathInfo(path.join(skillPath, 'SKILL.md'))) continue;
-        const relative = path.posix.join('skills', name);
-        const { stdout: upstream } = await git([
-          '--literal-pathspecs', 'ls-tree', '--name-only', '-z', '@{u}', '--', relative,
-        ], vaultPath);
-        if (!upstream) continue;
-        await git(['--literal-pathspecs', 'checkout', '@{u}', '--', relative], vaultPath);
-        result.restoredSkills.push(name);
+        if (await trackedUpstream(name)) restore.push(name);
+      }
+      if (restore.length) {
+        await restoreSkillFolders(vaultPath, restore);
+        result.restoredSkills.push(...restore);
       }
       await writePrivateJson(sweptPath, pending);
     });
@@ -425,7 +462,13 @@ async function sync({
     await afterPull();
     await restoreSweptItems();
   }
-  if (pull && await isGitRepo(vaultPath)) await pullChanges();
+  if (pull && await isGitRepo(vaultPath)) {
+    await pullChanges();
+  } else if (pushChanges && sweptPath && await pathInfo(sweptPath)) {
+    // A previous pull may have fetched new assignments but failed to restore their skills.
+    // A --no-pull retry can push immediately, without a rejected push to trigger recovery.
+    await restoreReferencedSweptSkills();
+  }
   let pluginsReconciled = false;
   async function reconcileLocalState() {
     await ensureVault(vaultPath);
