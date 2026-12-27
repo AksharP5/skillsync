@@ -118,7 +118,7 @@ for (const throughSymlink of [false, true]) {
   });
 }
 
-test('missing scan roots and unresolvable links leave neighboring skills and links intact', async (t) => {
+test('scan follows links to skill collections and distinguishes file links from broken links', async (t) => {
   const root = await tempDir(t, 'skillsync-scan-safety-');
   const scanPath = path.join(root, 'scan');
   const options = { vaultPath: path.join(root, 'vault'), deviceId: 'test-device' };
@@ -126,13 +126,20 @@ test('missing scan roots and unresolvable links leave neighboring skills and lin
   assert.deepEqual((await scanTargets(options)).detected.codex, []);
   await mkdir(path.join(scanPath, 'example'), { recursive: true });
   await writeFile(path.join(scanPath, 'example', 'SKILL.md'), '# Example\n');
+  const collection = path.join(root, 'collection');
+  await mkdir(path.join(collection, 'nested'), { recursive: true });
+  await writeFile(path.join(collection, 'nested', 'SKILL.md'), '# Nested\n');
+  await symlink(collection, path.join(scanPath, 'shared'), 'dir');
+  await symlink('example/SKILL.md', path.join(scanPath, 'notes'), 'file');
   const links = [
     ['dangling', path.join(root, 'missing')],
     ['not-directory', 'example/SKILL.md/child'],
     ['cycle-a', 'cycle-b'], ['cycle-b', 'cycle-a'],
   ];
   for (const [name, to] of links) await symlink(to, path.join(scanPath, name), 'dir');
-  assert.deepEqual((await scanTargets(options)).detected.codex.map((skill) => skill.name), ['example']);
+  const { detected, brokenLinks } = await scanTargets(options);
+  assert.deepEqual(detected.codex.map((skill) => skill.path), ['example', 'shared/nested']);
+  assert.deepEqual(brokenLinks.map((link) => path.basename(link.path)).sort(), links.map(([name]) => name).sort());
   assert.deepEqual((await planLinks(options)).operations, []);
   for (const [name, to] of links) assert.equal(await fs.readlink(path.join(scanPath, name)), to);
 });
