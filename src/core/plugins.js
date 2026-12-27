@@ -657,7 +657,7 @@ async function readInventory({ vaultPath, agent, commandAvailable, claudeConfigD
   return { inspection: { available: true, installed, marketplaces, warnings, error: null }, age };
 }
 
-async function inspectAndRemember({ vaultPath, agent, claudeConfigDir, now, ...options }) {
+async function inspectAndRemember({ vaultPath, agent, claudeConfigDir, now, forStatus = false, ...options }) {
   // Taken first, so a change made during a slow listing is noticed next time.
   const fingerprint = await inventoryFingerprint(agent, { claudeConfigDir });
   const inspection = await inspectPlugins({ agent, claudeConfigDir, ...options });
@@ -665,6 +665,9 @@ async function inspectAndRemember({ vaultPath, agent, claudeConfigDir, now, ...o
     const { installed, marketplaces, warnings } = inspection;
     await writePrivateJson(await inventoryPath(vaultPath, agent), {
       version: pluginProvider(agent).cacheVersion, inspected_at: new Date(now).toISOString(), fingerprint, installed, marketplaces, warnings,
+    }).catch((error) => {
+      if (!forStatus) throw error;
+      inspection.warnings = [...(warnings || []), `Could not save the plugin list: ${error.message}`];
     });
   }
   return inspection;
@@ -680,8 +683,9 @@ export async function inspectSlowPlugins(options) {
 
 /** Uses the listing an idle sync would trust, and runs the agent CLI only when there is none. */
 export async function currentPlugins({ vaultPath, agent = 'codex' }) {
-  const remembered = await readInventory({ vaultPath, agent, commandAvailable: commandExists, now: Date.now() });
-  return remembered?.inspection ?? inspectPlugins({ agent });
+  const now = Date.now();
+  const remembered = await readInventory({ vaultPath, agent, commandAvailable: commandExists, now });
+  return remembered?.inspection ?? inspectAndRemember({ vaultPath, agent, now, forStatus: true });
 }
 
 export async function inspectPlugins({
