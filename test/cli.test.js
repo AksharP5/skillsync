@@ -1174,6 +1174,32 @@ exit 1
   assert.equal(JSON.parse(await readFile(profilePath, 'utf8')).auto_adopt, false);
 });
 
+test('plugin status answers from the last listing until Codex changes its plugins', async (t) => {
+  const { home, vault } = await configuredVault(t, { checkout: 'vault', deviceId: 'local' });
+  const bin = path.join(home, 'bin');
+  const calls = path.join(home, 'calls');
+  await mkdir(bin);
+  await writeFile(path.join(bin, 'codex'), `#!/bin/sh
+echo list >> '${calls}'
+echo '{"installed":[{"pluginId":"one@tools"}]}'
+`, { mode: 0o755 });
+  const run = async (...args) => (await runCli(home, args, {
+    env: { ...cliEnv(home), CODEX_HOME: path.join(home, '.codex'), PATH: bin + path.delimiter + process.env.PATH },
+  })).stdout;
+  const listings = async () => (await readFile(calls, 'utf8')).trim().split('\n').length;
+  await addTarget({ vaultPath: vault, deviceId: 'local', name: 'codex', targetPath: path.join(home, 'skills') });
+  await savePluginProfile({ vaultPath: vault, name: 'shared', plugins: ['one@tools'] });
+  await assignPluginProfile({ vaultPath: vault, deviceId: 'local', profile: 'shared' });
+  await run('sync', '--no-pull');
+  assert.equal(await listings(), 1);
+  assert.match(await run('plugins', 'status'), /local: shared \(applied; 1 installed\)/);
+  assert.equal(await listings(), 1);
+
+  await mkdir(path.join(home, '.codex', 'plugins', 'cache', 'tools', 'two'), { recursive: true });
+  assert.match(await run('plugins', 'status'), /local: shared \(applied; 1 installed\)/);
+  assert.equal(await listings(), 2);
+});
+
 test('plugin status identifies unavailable inspections and scopes reported issues to the assigned profile revision', async (t) => {
   const { home, vault } = await configuredVault(t, { checkout: 'vault', deviceId: 'local' });
   const bin = path.join(home, 'bin');
@@ -1205,6 +1231,9 @@ printf '%s\\n' "$SKILLSYNC_INVENTORY"
     });
   }
   const report = await loadPluginState(vault, 'local');
+  // Codex's settings changed after that sync, so its listing no longer counts.
+  await mkdir(path.join(home, '.codex'));
+  await writeFile(path.join(home, '.codex', 'config.toml'), 'model = "changed"\n');
   const unavailable = await status();
   assert.match(unavailable, /local: shared \(inspection unavailable; 2 installed at last report\)\n  missing at last report: missing@tools\n  disabled at last report: disabled@tools\n  failed at last sync: missing@tools/);
   assert.match(unavailable, /remote: shared \(pending; 2 installed\)\n  missing: missing@tools\n  disabled: disabled@tools/);

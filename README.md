@@ -318,7 +318,7 @@ When an install fails, `skillsync sync`, the service log, and `skillsync plugins
 
 If an agent CLI does not list its plugins within 30 seconds, for example because its plugin service is unreachable, sync reports the timeout, keeps the last plugin report, and finishes everything else. It then skips that agent's plugins for an hour, so later syncs do not wait again. Codex can need minutes to refresh its plugin catalog, so the background service then lets one listing run for up to five minutes after the sync has finished, and later syncs use it, including the ones you run yourself.
 
-Listing plugins is slow, so SkillSync remembers the list for up to a day. It lists them again as soon as the agent's own plugin files change, before it installs anything, and when you run `skillsync plugins use`.
+Listing plugins is slow, so SkillSync remembers the list for up to a day. It lists them again as soon as the agent's own plugin files change, before it installs anything, and when you run `skillsync plugins use`. `skillsync plugins status` shows the remembered list under the same rules, so it answers at once even while Codex is refreshing its catalog.
 
 To stop syncing a plugin:
 
