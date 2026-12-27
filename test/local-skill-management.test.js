@@ -17,6 +17,7 @@ import {
   loadLocalDevice,
   scanTargets,
   uninstallSkill,
+  uninstallSkills,
 } from '../src/core/device.js';
 import { git, gitPrivatePath } from '../src/core/git.js';
 import { rebuildRegistry } from '../src/core/registry.js';
@@ -395,6 +396,34 @@ for (const settings of [
     assert.ok(savedBodies.includes(original));
   });
 }
+
+test('refreshing a selection restores assignments together for each distinct set of targets', async (t) => {
+  const selected = ['demo', 'shared', 'last'];
+  const { root, targetPath, vaultPath, options, uninstall: update } = await fixture(t, {
+    action: 'update', selected, allowConfirmation: false,
+  });
+  const other = path.join(root, 'other');
+  await addTarget({ ...options, name: 'claude', targetPath: other, autoImport: false });
+  await writeSkill(path.join(vaultPath, 'skills', 'shared'), '# Shared\n');
+  await writeSkill(path.join(vaultPath, 'skills', 'last'), '# Last\n');
+  await rebuildRegistry(vaultPath);
+  await installSkill({ ...options, skillName: 'shared', targets: ['codex', 'claude', 'global'] });
+  await installSkill({ ...options, skillName: 'last', targets: ['codex'] });
+  await applyLinks(options);
+  await uninstallSkills({ ...options, skillNames: selected, targets: ['codex', 'claude'] });
+  await scanTargets(options);
+  const before = await loadDevice(vaultPath, 'local');
+
+  const { stdout } = await update();
+  assert.match(stdout, /Updated from vault: demo, shared, last\./);
+  const after = await loadDevice(vaultPath, 'local');
+  assert.equal(after.desired_generation, before.desired_generation + 2);
+  assert.equal(after.applied_generation, after.desired_generation);
+  assert.deepEqual(after.installed, { demo: ['codex'], shared: ['claude', 'codex'], last: ['codex'] });
+  assert.deepEqual(after.global_installed, ['shared']);
+  assert.deepEqual((await readdir(targetPath)).sort(), ['demo', 'last', 'shared']);
+  assert.deepEqual(await readdir(other), ['shared']);
+});
 
 for (const mode of ['symlink', 'copy']) {
   test(`selected update retains an owned ${mode} projection whose assignment was removed`, async (t) => {
