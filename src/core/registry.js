@@ -10,7 +10,7 @@ import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
 import {
-  git, gitPrivatePath, hashSyncedDirectory, ignoredSkillPaths, isGitRepo, withVaultContentCache, withVaultReferences,
+  git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, ignoredSkillPaths, withVaultContentCache, withVaultReferences,
 } from './git.js';
 import { forgetContent } from './content-cache.js';
 import {
@@ -196,21 +196,13 @@ export async function addSkillToVault(options) {
   return withVaultReferences(options.vaultPath, () => importSkill(options));
 }
 
-// An author can commit a file that the skill's own .gitignore matches. Track it here too, or
-// the next commit leaves it out and other devices get the skill without it. Returns the newly tracked files.
-async function trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName }) {
-  if (!await isGitRepo(vaultPath)) return [];
+// Only files the vault would leave behind need a second look in the author's checkout.
+async function trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillPath, ignored }) {
+  if (!ignored.length) return [];
   const { stdout } = await git(['ls-files', '--cached', '--ignored', '--exclude-standard', '-z'], sourcePath)
     .catch(() => ({ stdout: '' })); // The source is not in a Git checkout.
-  const files = [];
-  for (const file of stdout.split('\0').filter(Boolean)) {
-    const relative = path.posix.join('skills', skillName, file);
-    if (await pathInfo(path.join(vaultPath, relative))) files.push(relative);
-  }
-  if (!files.length) return [];
-  const { stdout: tracked } = await git(['--literal-pathspecs', 'ls-files', '-z', '--', ...files], vaultPath);
-  const known = new Set(tracked.split('\0'));
-  const newlyTracked = files.filter((file) => !known.has(file));
+  const committed = new Set(stdout.split('\0'));
+  const newlyTracked = ignored.filter((file) => committed.has(path.posix.relative(skillPath, file)));
   if (newlyTracked.length) await git(['--literal-pathspecs', 'add', '--force', '--', ...newlyTracked], vaultPath);
   return newlyTracked;
 }
@@ -222,11 +214,14 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false }) {
     throw new Error(`Skill already exists in vault with different content: ${comparison.name}`);
   }
   async function register() {
-    const newlyTracked = await trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillName: comparison.name });
+    const skillPath = path.posix.join('skills', comparison.name);
+    const ignored = await ignoredGitPaths(vaultPath, skillPath);
+    const newlyTracked = await trackCommittedIgnoredFiles({ vaultPath, sourcePath, skillPath, ignored });
     try {
-      if (comparison.status === 'identical') return await updateSkillEntry(vaultPath, comparison.name);
+      const excluded = newlyTracked.length ? undefined : ignored;
+      if (comparison.status === 'identical') return await updateSkillEntry(vaultPath, comparison.name, excluded);
       const registry = await loadRegistry(vaultPath);
-      registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name);
+      registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name, excluded);
       await saveRegistry(vaultPath, registry);
     } catch (error) {
       if (newlyTracked.length) {
@@ -340,12 +335,12 @@ export async function ensureSkillInRegistry(vaultPath, skillName) {
   return withVaultReferences(vaultPath, () => updateSkillEntry(vaultPath, skillName));
 }
 
-async function updateSkillEntry(vaultPath, skillName) {
+async function updateSkillEntry(vaultPath, skillName, ignoredPaths) {
   assertSafePathSegment(skillName, 'Skill name');
   const registry = await loadRegistry(vaultPath);
   const previous = registry.skills[skillName];
   const previousAtPath = previous?.path === path.posix.join('skills', skillName) ? previous : undefined;
-  const entry = await registryEntryForSkill(vaultPath, skillName, undefined, previousAtPath);
+  const entry = await registryEntryForSkill(vaultPath, skillName, ignoredPaths, previousAtPath);
   if (previous?.path === entry.path && previous.hash === entry.hash && previous.updated_at) {
     return previous;
   }
