@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.9](https://github.com/AksharP5/skillsync/compare/v0.19.8...v0.19.9) (2026-12-27)
+
+
+### Bug Fixes
+
+* keep cleanup from deleting a skill during installation ([#490](https://github.com/AksharP5/skillsync/issues/490)) ([061c729](https://github.com/AksharP5/skillsync/commit/061c7290aba1ea1c215bddb6122538b54d80db13))
+
 ## [0.19.8](https://github.com/AksharP5/skillsync/compare/v0.19.7...v0.19.8) (2026-12-27)
 
 
