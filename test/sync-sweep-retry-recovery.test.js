@@ -14,7 +14,7 @@ import { scopedMock } from '../test-support/scoped-fs-mock.js';
 
 const skills = ['first', 'second', 'third'];
 
-async function fixture(t) {
+async function fixture(t, { notesFor } = {}) {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'skillsync-sweep-retry-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const remote = path.join(root, 'remote');
@@ -24,6 +24,7 @@ async function fixture(t) {
     const skill = path.join(vaultPath, 'skills', name);
     await fs.mkdir(skill, { recursive: true });
     await fs.writeFile(path.join(skill, 'SKILL.md'), `# ${name}\n`);
+    if (name === notesFor) await fs.writeFile(path.join(skill, 'notes.txt'), 'Original notes\n');
   }
   await rebuildRegistry(vaultPath);
   await setVaultPolicy({ vaultPath, name: 'delete_unassigned_skills', enabled: true });
@@ -88,6 +89,52 @@ for (const [blocked, recreated] of [
     assert.deepEqual(again.prunedSkills, []);
   });
 }
+
+test('a failed attachment checkout cannot publish a partial skill on a --no-pull retry', async (t) => {
+  const { vaultPath, remote } = await fixture(t, { notesFor: 'second' });
+  const skill = path.join(vaultPath, 'skills', 'second');
+  const notes = 'skills/second/notes.txt';
+  const options = { vaultPath, deviceId: 'local' };
+  await syncVault({ ...options, pushChanges: false });
+  await saveDevice(vaultPath, { ...newDevice('observer'), global_installed: ['first', 'second'] });
+
+  // Fail after Git writes SKILL.md, as happens when a required filter is unavailable.
+  const attributes = path.join(vaultPath, '.git', 'info', 'attributes');
+  await fs.mkdir(path.dirname(attributes), { recursive: true });
+  await fs.writeFile(attributes, `${notes} filter=notes\n`);
+  await git(['config', 'filter.notes.clean', 'cat'], vaultPath);
+  await git(['config', 'filter.notes.smudge', 'false'], vaultPath);
+  await git(['config', 'filter.notes.required', 'true'], vaultPath);
+  await assert.rejects(syncVault(options), /notes\.txt/);
+  await assert.rejects(fs.lstat(path.join(skill, 'SKILL.md')), { code: 'ENOENT' });
+
+  await fs.unlink(attributes);
+  await syncVault({ ...options, pull: false });
+  assert.equal(await fs.readFile(path.join(vaultPath, notes), 'utf8'), 'Original notes\n');
+  assert.equal((await git(['show', `main:${notes}`], remote)).stdout, 'Original notes\n');
+});
+
+test('a new folder blocks restoration without changing staged or unstaged drafts', async (t) => {
+  const { root, vaultPath, remote } = await fixture(t, { notesFor: 'first' });
+  const folder = path.join(vaultPath, 'skills', 'first');
+  const notes = 'skills/first/notes.txt';
+  const options = { vaultPath, deviceId: 'local' };
+  await syncVault({ ...options, pushChanges: false });
+  await saveDevice(vaultPath, { ...newDevice('observer'), global_installed: ['first'] });
+  await fs.mkdir(folder);
+  await fs.writeFile(path.join(vaultPath, notes), 'Staged draft');
+  await git(['add', '--', notes], vaultPath);
+  await fs.writeFile(path.join(vaultPath, notes), 'Latest draft');
+  await assert.rejects(syncVault({ ...options, pull: false }), /Move .*first aside and retry/);
+  assert.deepEqual(await fs.readdir(folder), ['notes.txt']);
+  assert.equal((await git(['show', `:${notes}`], vaultPath)).stdout, 'Staged draft');
+  assert.equal(await fs.readFile(path.join(vaultPath, notes), 'utf8'), 'Latest draft');
+
+  await fs.rename(folder, path.join(root, 'draft'));
+  await git(['restore', '--staged', '--', notes], vaultPath);
+  await syncVault(options);
+  assert.equal((await git(['show', `main:${notes}`], remote)).stdout, 'Original notes\n');
+});
 
 for (const phase of ['before pull', 'after pull']) {
   test(`overlapping syncs ${phase} preserve the active checkpoint and leave linked worktrees independent`, async (t) => {

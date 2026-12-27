@@ -23,6 +23,14 @@ test('cleanup restores exactly the swept skills another device assigns or detect
     const name = [...targets, ...(detected ? ['detected'] : [])].join('-') || 'unused';
     cases.push({ name, targets, detected });
   }
+  if (process.platform !== 'win32') {
+    // Git must treat each name literally, including the wildcard and newline.
+    cases.push(
+      { name: 'team[1]*', targets: ['global'], detected: false },
+      { name: 'team1', targets: [], detected: false },
+      { name: 'two\nlines', targets: ['global'], detected: false },
+    );
+  }
   const referenced = cases.filter(({ targets, detected }) => targets.length || detected).map(({ name }) => name).sort();
   await git(['init', '--bare', '--quiet', '--initial-branch=main', remote]);
   await git(['clone', '--quiet', remote, cleaner]);
