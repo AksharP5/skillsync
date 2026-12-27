@@ -103,6 +103,7 @@ import {
 } from './core/registry.js';
 import {
   assignPluginProfile,
+  currentPlugins,
   effectivePluginProfile,
   importablePluginSelectors,
   inspectPlugins,
@@ -1336,7 +1337,7 @@ async function pluginsCommand({ subcommand, args: [operand, value], flags }) {
     listPluginAssignments(vaultPath, agent),
     listPluginStates(vaultPath, agent, warnings),
     listDevices(vaultPath),
-    inspectPlugins({ agent }),
+    currentPlugins({ vaultPath, agent }),
     loadLocalPluginState(vaultPath, agent),
   ]);
   const profiles = await effectivePluginProfiles(vaultPath, agent, {
