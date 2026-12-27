@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.14](https://github.com/AksharP5/skillsync/compare/v0.19.13...v0.19.14) (2026-12-27)
+
+
+### Bug Fixes
+
+* restore complete skills after interrupted cleanup ([#501](https://github.com/AksharP5/skillsync/issues/501)) ([a25c4ed](https://github.com/AksharP5/skillsync/commit/a25c4edd71571bacb799452a3bda6be0f2251b69))
+
 ## [0.19.13](https://github.com/AksharP5/skillsync/compare/v0.19.12...v0.19.13) (2026-12-27)
 
 
