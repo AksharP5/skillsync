@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.12](https://github.com/AksharP5/skillsync/compare/v0.19.11...v0.19.12) (2026-12-27)
+
+
+### Performance Improvements
+
+* speed up sync after bulk skill deletions ([#496](https://github.com/AksharP5/skillsync/issues/496)) ([f214d01](https://github.com/AksharP5/skillsync/commit/f214d012b3e48e184e72eb60994b79fdc5979faf))
+
 ## [0.19.11](https://github.com/AksharP5/skillsync/compare/v0.19.10...v0.19.11) (2026-12-27)
 
 
