@@ -592,6 +592,23 @@ test('a fast-forward removing multiple skills backs up only folders with local f
   ]);
 });
 
+test('a batch deleted on both branches leaves a locally recreated folder in place', async (t) => {
+  const { local, other, options } = await deletionFixture(t, { extraSkills: ['demo-old', 'keep'] });
+  await git(['rm', 'skills/demo-old/SKILL.md'], local);
+  await commitAllIfChanged(local, 'remove demo-old here');
+  const recreated = path.join(local, 'skills', 'demo-old');
+  await mkdir(recreated);
+  await writeFile(path.join(recreated, 'cache.bin'), 'new local data');
+  await git(['rm', 'skills/demo-old/SKILL.md', 'skills/demo/SKILL.md'], other);
+  await rebuildRegistry(other);
+  await commitAllIfChanged(other, 'remove both demos elsewhere');
+  await git(['push'], other);
+
+  await assert.rejects(syncVault(options), /regular SKILL\.md file: skills\/demo-old/);
+  assert.equal(await readFile(path.join(recreated, 'cache.bin'), 'utf8'), 'new local data');
+  assert.deepEqual(await preservedSkills(local), [['demo', { 'cache.bin': cache }]]);
+});
+
 test('a deleted non-UTF-8 Git path cannot claim a local commit named with a replacement character', {
   skip: process.platform !== 'linux',
 }, async (t) => {

@@ -120,69 +120,83 @@ async function remnantCandidates(vaultPath) {
   return candidates;
 }
 
-async function hasSkillFiles(vaultPath, revision, name) {
-  const { stdout } = await git([
-    '--literal-pathspecs', 'ls-tree', '--name-only', '-z', revision, '--', path.posix.join('skills', name),
-  ], vaultPath);
-  return Boolean(stdout);
+// The trailing slash lists only immediate children. Read them once per phase,
+// and only if a directory survived the deletion.
+function skillLookup(vaultPath, revision) {
+  let entries;
+  return async (name) => {
+    entries ??= new Set(await gitPaths(vaultPath, ['ls-tree', '--name-only', '-z', revision, '--', 'skills/']));
+    return entries.has(`skills/${name}`);
+  };
 }
 
-async function remnantInfo(vaultPath, name) {
+async function remnantInfo(vaultPath, name, trackedUpstream) {
   const skillPath = path.join(vaultPath, 'skills', name);
   const info = lstatSync(skillPath, { bigint: true, throwIfNoEntry: false });
   if (!info?.isDirectory() || await pathInfo(path.join(skillPath, 'SKILL.md'))) return null;
   // Files the remote still has are not remnants. Files this device committed before it saw the deletion are.
-  return await hasSkillFiles(vaultPath, '@{u}', name) ? null : info;
+  return await trackedUpstream(name) ? null : info;
 }
 
 // Git paths are bytes. Decoding an invalid name could select a different local folder containing U+FFFD.
+async function gitPaths(vaultPath, args) {
+  const chunks = [];
+  await git(['--literal-pathspecs', ...args], vaultPath, { onStdout: (chunk) => chunks.push(chunk) });
+  return utf8GitPaths(Buffer.concat(chunks));
+}
+
 function* utf8GitPaths(bytes) {
   let start = 0;
   while (start < bytes.length) {
     const end = bytes.indexOf(0, start);
-    if (end === -1) throw new Error('Incomplete Git path in remote deletion diff');
+    if (end === -1) throw new Error('Incomplete Git path during remote deletion recovery');
     const file = bytes.subarray(start, end);
     if (isUtf8(file)) yield file.toString();
     start = end + 1;
   }
 }
 
+async function deletedSkillMarkers(vaultPath, base, revision) {
+  const files = await gitPaths(vaultPath, [
+    'diff', '--no-renames', '--diff-filter=D', '--name-only', '-z', base, revision, '--', 'skills/',
+  ]);
+  const names = new Set();
+  for (const file of files) {
+    const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file);
+    if (match) names.add(match[1]);
+  }
+  return names;
+}
+
 async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = false } = {}) {
+  const previous = recovery.previous_head;
+  const upstream = previous ? (await git(['rev-parse', '@{u}'], vaultPath)).stdout.trim() : '@{u}';
   const pending = new Map();
+  const trackedUpstream = skillLookup(vaultPath, upstream);
   for (const entry of recovery.pending) {
-    const info = await remnantInfo(vaultPath, entry.name);
+    const info = await remnantInfo(vaultPath, entry.name, trackedUpstream);
     if (!sameDirectory(info, entry, { resuming })) continue;
     pending.set(entry.name, {
       ...directoryIdentity(entry.name, info), birthtime: entry.birthtime ?? directoryBirthtime(info),
     });
   }
-  if (!recovery.previous_head) return [...pending.values()];
-  const { stdout: upstream } = await git(['rev-parse', '@{u}'], vaultPath);
-  // The checkout already had everything upstream has.
-  if (upstream.trim() === recovery.previous_head) return [...pending.values()];
-  // Local commits are not evidence of remote deletion. Compare upstream to the shared base.
-  const { stdout: base } = await git(['merge-base', recovery.previous_head, upstream.trim()], vaultPath);
-  const deleted = [];
-  await git([
-    'diff', '--no-renames', '--diff-filter=D', '--name-only', '-z',
-    base.trim(), upstream.trim(), '--', 'skills/',
-  ], vaultPath, { onStdout: (chunk) => deleted.push(chunk) });
-  if (!(await pathInfo(path.join(vaultPath, 'skills')))?.isDirectory()) return [...pending.values()];
+  if (!previous || upstream === previous) return [...pending.values()];
+
+  // If both sides deleted the marker, a new directory at the old name belongs to the user.
+  const base = (await git(['merge-base', previous, upstream], vaultPath)).stdout.trim();
+  const deleted = await deletedSkillMarkers(vaultPath, base, upstream);
+  if (!deleted.size || !(await pathInfo(path.join(vaultPath, 'skills')))?.isDirectory()) return [...pending.values()];
+  if (previous !== base) {
+    for (const name of await deletedSkillMarkers(vaultPath, base, previous)) deleted.delete(name);
+  }
   const candidates = new Map(recovery.candidates.map((entry) => [entry.name, entry]));
-  for (const file of utf8GitPaths(Buffer.concat(deleted))) {
-    const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file);
-    if (!match) continue;
-    const name = match[1];
+  const trackedLocally = skillLookup(vaultPath, 'HEAD');
+  for (const name of deleted) {
     const candidate = candidates.get(name);
     if (!candidate) continue;
-    const info = await remnantInfo(vaultPath, name);
+    const info = await remnantInfo(vaultPath, name, trackedUpstream);
     if (!info) continue;
-    // A rebased local deletion may since have been pushed upstream by the user.
-    const { stdout: original } = await git([
-      '--literal-pathspecs', 'ls-tree', '--name-only', '-z', recovery.previous_head, '--', file,
-    ], vaultPath);
-    if (!original) continue;
-    if (await hasSkillFiles(vaultPath, 'HEAD', name)) {
+    if (await trackedLocally(name)) {
       // Rebasing this device's commits recreated the folder, so its identity is new.
       pending.set(name, directoryIdentity(name, info));
     } else if (sameDirectory(info, candidate, { resuming })) {
@@ -195,8 +209,9 @@ async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = f
 async function preserveRemoteDeletionRemnants(vaultPath, pending) {
   if (!pending.length || !(await pathInfo(path.join(vaultPath, 'skills')))?.isDirectory()) return;
   const backupRoot = await gitPrivatePath(vaultPath, 'deleted-skills');
+  const trackedUpstream = skillLookup(vaultPath, '@{u}');
   for (const entry of pending) {
-    const info = await remnantInfo(vaultPath, entry.name);
+    const info = await remnantInfo(vaultPath, entry.name, trackedUpstream);
     // Completed backups must not claim a newly created directory at the old name.
     if (!sameDirectory(info, entry)) continue;
     const skillPath = path.join(vaultPath, 'skills', entry.name);
