@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.13](https://github.com/AksharP5/skillsync/compare/v0.19.12...v0.19.13) (2026-12-27)
+
+
+### Performance Improvements
+
+* speed up automatic cleanup of unused skills ([#498](https://github.com/AksharP5/skillsync/issues/498)) ([cd162f0](https://github.com/AksharP5/skillsync/commit/cd162f05ad3da00f489f72e0b54d5a276f3121e6))
+
 ## [0.19.12](https://github.com/AksharP5/skillsync/compare/v0.19.11...v0.19.12) (2026-12-27)
 
 
