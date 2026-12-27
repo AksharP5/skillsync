@@ -1689,11 +1689,17 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
   const skills = [];
 
   // `vendor` is inherited from the nearest plugin bundle or Claude sync bucket above `current`.
-  async function walk(current, vendor) {
+  async function walk(current, vendor, symlink = false) {
+    const markerInfo = scanEntryInfo(path.join(current, 'SKILL.md'));
+    // A marker under a shortcut already proves the shortcut leads to a directory.
+    if (symlink && !markerInfo) {
+      const info = scanEntryInfo(current);
+      if (!info) await reportBrokenLink(current);
+      if (!info?.isDirectory()) return;
+    }
     const canonical = realpathOrResolve(current);
     if (ancestors.has(canonical)) return;
 
-    const markerInfo = scanEntryInfo(path.join(current, 'SKILL.md'));
     if (markerInfo?.isFile()) {
       const linked = path.dirname(canonical) === vaultSkills;
       const marker = !linked && lstatSync(current).isDirectory()
@@ -1723,12 +1729,8 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
         if (!markerInfo && entry.isSymbolicLink()) await reportBrokenLink(child);
         continue;
       }
-      if (entry.isDirectory()) {
-        await walk(child, childVendor);
-      } else if (entry.isSymbolicLink()) {
-        const info = scanEntryInfo(child);
-        if (!info) await reportBrokenLink(child);
-        if (info?.isDirectory()) await walk(child, childVendor);
+      if (entry.isDirectory() || entry.isSymbolicLink()) {
+        await walk(child, childVendor, entry.isSymbolicLink());
       }
     }
     ancestors.delete(canonical);
@@ -1865,12 +1867,13 @@ function reachablePath(targetPath) {
 
 function symlinkInfo(targetPath, vaultPath, expectedSource) {
   try {
-    const linked = readlinkSync(targetPath);
     const canonical = reachablePath(targetPath);
     // A working shortcut satisfies the assignment. Only a change needs proof of ownership.
-    if (expectedSource && canonical && canonical === realpathOrResolve(expectedSource)) {
+    if (expectedSource && canonical
+      && (canonical === expectedSource || canonical === realpathOrResolve(expectedSource))) {
       return { resolved: canonical, reachable: true, matchesSource: true };
     }
+    const linked = readlinkSync(targetPath);
     const vaultSkills = path.resolve(vaultPath, 'skills');
     const canonicalVaultSkills = realpathOrResolve(vaultSkills);
     // Resolve the physical parent first. An alias in the link text belongs
