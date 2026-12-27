@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.19.7](https://github.com/AksharP5/skillsync/compare/v0.19.6...v0.19.7) (2026-12-27)
+
+
+### Bug Fixes
+
+* install skills another device just added without syncing first ([#486](https://github.com/AksharP5/skillsync/issues/486)) ([6cc2747](https://github.com/AksharP5/skillsync/commit/6cc2747ac7d8f3935d9c8a06b8649f318e9e8e1e))
+
+
+### Performance Improvements
+
+* show plugin status without waiting for a slow agent ([#484](https://github.com/AksharP5/skillsync/issues/484)) ([80a2ac5](https://github.com/AksharP5/skillsync/commit/80a2ac5219c409416988c2bf2b8bd100341ef4a3))
+
 ## [0.19.6](https://github.com/AksharP5/skillsync/compare/v0.19.5...v0.19.6) (2026-12-26)
 
 
