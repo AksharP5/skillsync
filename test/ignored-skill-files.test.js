@@ -62,6 +62,8 @@ for (const overwrite of [false, true]) {
       await writeFile(path.join(vaultPath, asset), 'staged\n');
       await git(['add', '--force', asset], vaultPath);
       await writeFile(path.join(vaultPath, asset), 'working copy\n');
+      // One incoming file needs force-adding while the other already has a staged edit.
+      await writeFile(path.join(sourcePath, 'second.txt'), 'incoming\n');
     }
     await git(['init', '--quiet', sourcePath]);
     await git(['add', '--force', '.'], sourcePath);
@@ -74,8 +76,8 @@ for (const overwrite of [false, true]) {
       await chmod(registry, 0o600);
     }
 
+    assert.equal((await git(['ls-files', '--', 'skills/demo'], vaultPath)).stdout, overwrite ? `${asset}\n` : '');
     if (overwrite) assert.equal((await git(['show', `:${asset}`], vaultPath)).stdout, 'staged\n');
-    else assert.equal((await git(['ls-files', '--', asset], vaultPath)).stdout, '');
     assert.equal(await readFile(path.join(vaultPath, asset), 'utf8'), overwrite ? 'working copy\n' : 'original\n');
   });
 }
