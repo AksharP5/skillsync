@@ -5,6 +5,7 @@ import { chmod, lstat, mkdir, readFile, readdir, readlink, stat, symlink, writeF
 import path from 'node:path';
 
 import { makeSkill } from '../test-support/skill.js';
+import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { crossFilesystemTempDir, permissionsRequired, removeTestDirectory, tempDir } from '../test-support/temp-dir.js';
 import { checkVault } from '../src/core/check.js';
 import { sweepUnusedSkills } from '../src/core/device.js';
@@ -57,7 +58,12 @@ async function backups(vaultPath) {
     if (error.code === 'ENOENT') return [];
     throw error;
   });
-  return entries.map((entry) => path.join(root, entry, 'demo'));
+  return Promise.all(entries.map(async (entry) => {
+    const directory = path.join(root, entry);
+    const names = await readdir(directory);
+    assert.equal(names.length, 1);
+    return path.join(directory, names[0]);
+  }));
 }
 
 for (const kind of ['plain', 'git', 'worktree', 'separate']) {
@@ -103,6 +109,78 @@ test('policy cleanup preserves read-only unassigned skills and still protects as
   await assertOriginal(retained[0]);
   await assertOriginal(path.join(vaultPath, 'skills', 'retained'));
 });
+
+test('cleanup leaves a later skill alone if its folder was replaced during an earlier move', permissionsRequired, async (t) => {
+  const { vaultPath, sourcePath, skillPath } = await fixture(t);
+  await addSkillToVault({ vaultPath, sourcePath, name: 'later' });
+  const later = path.join(vaultPath, 'skills', 'later');
+  const moved = path.join(vaultPath, 'skills', 'moved');
+  const original = await loadRegistry(vaultPath);
+  await scopedMock(t, 'rename', async (rename, from, to) => {
+    if (from === skillPath) {
+      await chmod(later, 0o755);
+      await rename(later, moved);
+      await chmod(moved, 0o555);
+      await makeSkill(path.dirname(later), 'later', '# Replacement\n');
+    }
+    return rename(from, to);
+  }, () => assert.rejects(sweepUnusedSkills({ vaultPath, requirePolicy: false }), /changed during cleanup/));
+
+  await assertOriginal(skillPath);
+  await assertOriginal(moved);
+  assert.equal(await readFile(path.join(later, 'SKILL.md'), 'utf8'), '# Replacement\n');
+  assert.deepEqual(await loadRegistry(vaultPath), original);
+});
+
+test('cleanup keeps the backup when a new folder occupies the rollback path', permissionsRequired, async (t) => {
+  const { vaultPath, sourcePath, skillPath } = await fixture(t);
+  await addSkillToVault({ vaultPath, sourcePath, name: 'later' });
+  const later = path.join(vaultPath, 'skills', 'later');
+  await scopedMock(t, 'rename', async (rename, from, to) => {
+    if (from === later) {
+      await mkdir(skillPath);
+      throw new Error('Cannot move the second skill');
+    }
+    return rename(from, to);
+  }, () => assert.rejects(sweepUnusedSkills({ vaultPath, requirePolicy: false }), /Recover skill files from/));
+
+  assert.deepEqual(await readdir(skillPath), []);
+  await assertOriginal(later);
+  const [saved] = await backups(vaultPath);
+  await assertOriginal(saved);
+});
+
+for (const kind of ['git', 'separate']) {
+  test(`cleanup restores earlier read-only skills when a later move fails in a ${kind} vault`, permissionsRequired, async (t) => {
+    const options = await fixture(t, kind);
+    if (!options) return;
+    const { vaultPath, sourcePath, skillPath } = options;
+    const later = path.join(vaultPath, 'skills', 'later');
+    await addSkillToVault({ vaultPath, sourcePath, name: 'later' });
+    await setVaultPolicy({ vaultPath, name: 'delete_unassigned_skills', enabled: true });
+    const original = await loadRegistry(vaultPath);
+
+    const failure = new Error('Cannot move the second skill');
+    await scopedMock(t, 'rename', async (rename, from, to) => {
+      if (from === later) {
+        await assert.rejects(lstat(skillPath), { code: 'ENOENT' });
+        throw failure;
+      }
+      return rename(from, to);
+    }, () => assert.rejects(sweepUnusedSkills({ vaultPath }), (error) => error === failure));
+
+    await assertOriginal(skillPath);
+    await assertOriginal(later);
+    assert.deepEqual(await loadRegistry(vaultPath), original);
+    assert.deepEqual(await backups(vaultPath), []);
+    assert.deepEqual(await sweepUnusedSkills({ vaultPath }), ['demo', 'later']);
+    assert.deepEqual(await readdir(path.join(vaultPath, 'skills')), []);
+    assert.deepEqual((await loadRegistry(vaultPath)).skills, {});
+    const saved = await backups(vaultPath);
+    assert.deepEqual(saved.map((file) => path.basename(file)).sort(), ['demo', 'later']);
+    for (const file of saved) await assertOriginal(file);
+  });
+}
 
 for (const failure of ['device', 'registry']) {
   for (const kind of ['git', 'separate']) {

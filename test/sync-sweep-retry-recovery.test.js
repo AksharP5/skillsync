@@ -43,9 +43,11 @@ for (const [blocked, recreated] of [
     const swept = blocked ? skills.slice(0, skills.indexOf(blocked)) : skills;
     const options = { vaultPath, deviceId: 'local' };
     if (blocked) {
-      const blockedPath = path.join(vaultPath, 'skills', blocked);
+      const skillsDir = path.join(vaultPath, 'skills');
+      const blockedPath = path.join(skillsDir, blocked);
       await scopedMock(t, 'rename', (rename, from, to) => {
-        if (from === blockedPath) throw new Error('Deletion interrupted');
+        // Keep the directory unwritable through rollback so retry sees a partial sweep.
+        if (from === blockedPath || path.dirname(to) === skillsDir) throw new Error('Deletion interrupted');
         return rename(from, to);
       }, () => assert.rejects(syncVault(options), /Deletion interrupted/));
     } else {

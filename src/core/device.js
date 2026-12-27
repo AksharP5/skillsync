@@ -44,11 +44,13 @@ import {
   aliasesOfSkillEntry,
   compareSkillToVault,
   deleteSkillFromVault,
+  deleteUnusedSkills,
   ensureVault,
   hasAmbiguousSkillIdentity,
   loadRegistry,
   loadVaultConfig,
   previewSkillNames,
+  skillSpellings,
   vaultSkillNames,
 } from './registry.js';
 import {
@@ -1057,12 +1059,7 @@ async function inspectUnusedSkills(vaultPath, { deviceId, detected, inventoryRev
   const nonAscii = (name) => /[^\x00-\x7f]/.test(name);
   if (!unused.some(nonAscii) && !Array.from(present).some(nonAscii)) return { unused, registry, devices };
 
-  const spellings = new Map();
-  for (const name of present) {
-    const normalized = name.normalize('NFC');
-    if (!spellings.has(normalized)) spellings.set(normalized, []);
-    spellings.get(normalized).push(name);
-  }
+  const spellings = skillSpellings(present);
   const skillsDir = path.join(vaultPath, 'skills');
   const unreferenced = [];
   for (const name of unused) {
@@ -1076,12 +1073,23 @@ async function inspectUnusedSkills(vaultPath, { deviceId, detected, inventoryRev
   return { unused: unreferenced, registry, devices };
 }
 
-export async function sweepUnusedSkills({ vaultPath, requirePolicy = true, deviceId, detected, inventoryRevision, beforeDelete }) {
+export async function sweepUnusedSkills({ vaultPath, requirePolicy = true, deviceId, detected, inventoryRevision, beforeDelete, sweptPath }) {
   if (requirePolicy) {
     const config = await loadVaultConfig(vaultPath);
     if (!config.policies.delete_unassigned_skills) return [];
   }
   const unused = await listUnusedSkills(vaultPath, { deviceId, detected, inventoryRevision });
+  if (!unused.length) return [];
+  if (beforeDelete == null) {
+    const candidates = new Set(unused);
+    return withVaultReferences(vaultPath, async () => {
+      if (requirePolicy && !(await loadVaultConfig(vaultPath)).policies.delete_unassigned_skills) return [];
+      const current = await inspectUnusedSkills(vaultPath, { deviceId, detected, inventoryRevision });
+      const skillNames = current.unused.filter((name) => candidates.has(name));
+      if (!skillNames.length) return [];
+      return deleteUnusedSkills({ vaultPath, skillNames, registry: current.registry, devices: current.devices, sweptPath });
+    });
+  }
   const deleted = [];
   for (const skillName of unused) {
     const committed = await deleteSkillFromVault({
@@ -1091,11 +1099,9 @@ export async function sweepUnusedSkills({ vaultPath, requirePolicy = true, devic
         if (requirePolicy && !(await loadVaultConfig(vaultPath)).policies.delete_unassigned_skills) return false;
         const { unused, registry, devices } = await inspectUnusedSkills(vaultPath, { deviceId, detected, inventoryRevision });
         if (!unused.includes(skillName)) return false;
-        if (beforeDelete != null) {
-          // The callback is allowed to edit the checkout, so deletion will check again afterwards.
-          if (await hasAmbiguousSkillIdentity({ vaultPath, skillName, registry, devices })) return false;
-          await beforeDelete(skillName);
-        }
+        // The callback is allowed to edit the checkout, so deletion will check again afterwards.
+        if (await hasAmbiguousSkillIdentity({ vaultPath, skillName, registry, devices })) return false;
+        await beforeDelete(skillName);
         return true;
       },
     });
