@@ -123,10 +123,7 @@ async function loadComposedDevice(vaultPath, deviceId, { ensure, local = false }
     && Object.hasOwn(instructionSelection, 'profile')
     ? normalizeInstructionProfile(instructionSelection.profile)
     : reportedState.instructions.applied_profile || null;
-  const privateState = local ? await readLocalPathState(vaultPath, deviceId) : null;
-  if (local && !privateState) {
-    throw new Error(`Local paths for ${deviceId} are not initialized; run SkillSync setup or reconnect this device`);
-  }
+  const privateState = local ? await requireLocalPathState(vaultPath, deviceId) : null;
   return {
     ...newDevice(deviceId),
     ...reportedState,
@@ -261,6 +258,12 @@ async function readLocalPathState(vaultPath, deviceId) {
   if (!await exists(statePath)) return null;
   const state = normalizeLocalPathState(await readJson(statePath), deviceId);
   await normalizeAntigravityTargetModes(state.targets);
+  return state;
+}
+
+export async function requireLocalPathState(vaultPath, deviceId) {
+  const state = await readLocalPathState(vaultPath, deviceId);
+  if (!state) throw new Error(`Local paths for ${deviceId} are not initialized; run SkillSync setup or reconnect this device`);
   return state;
 }
 
@@ -924,6 +927,11 @@ export async function installSkills(options) {
   return assignSkills(options, false);
 }
 
+export function addSkillWithTargets(options) {
+  if (!options.targets.length) return addSkillToVault(options);
+  return addSkillToVault(options, (name) => assignRegisteredSkills(options, [name]));
+}
+
 async function applySkillAssignments(device, names, targets, { replace = false, adoptionConflicts } = {}) {
   const requestedTargets = targets?.length ? targets : Object.keys(device.targets);
   const requested = validateRequestedTargets(device, requestedTargets);
@@ -946,7 +954,8 @@ async function applySkillAssignments(device, names, targets, { replace = false, 
   if (changed) bumpDesiredGeneration(device);
 }
 
-async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillNames, targets, adoptionConflicts }, replace) {
+async function assignSkills(options, replace) {
+  const { vaultPath, skillNames } = options;
   const names = [...new Set(skillNames)];
   for (const name of names) assertSafePathSegment(name, 'Skill name');
   return withVaultReferences(vaultPath, async () => {
@@ -956,12 +965,16 @@ async function assignSkills({ vaultPath, deviceId = defaultDeviceId(), skillName
         throw new Error(`Skill not found in vault: ${name}`);
       }
     }
-    const device = adoptionConflicts ? await loadLocalDevice(vaultPath, deviceId) : await loadDevice(vaultPath, deviceId);
-    if (!names.length) return device;
-    await applySkillAssignments(device, names, targets, { replace, adoptionConflicts });
-    await persistDesiredDevice(vaultPath, device);
-    return device;
+    return assignRegisteredSkills(options, names, replace);
   });
+}
+
+async function assignRegisteredSkills({ vaultPath, deviceId = defaultDeviceId(), targets, adoptionConflicts }, names, replace = false) {
+  const device = adoptionConflicts ? await loadLocalDevice(vaultPath, deviceId) : await loadDevice(vaultPath, deviceId);
+  if (!names.length) return device;
+  await applySkillAssignments(device, names, targets, { replace, adoptionConflicts });
+  await persistDesiredDevice(vaultPath, device);
+  return device;
 }
 
 export async function uninstallSkill({ vaultPath, deviceId = defaultDeviceId(), skillName, targets }) {
@@ -1559,8 +1572,7 @@ async function runAutoImport({ vaultPath, deviceId, device, preview }) {
         adoption.path = sourcePath;
         adoption.sharedTargets = assignedTargets(device, name).filter((target) => target !== targetName && !before.has(target));
       } else {
-        await addSkillToVault({ vaultPath, sourcePath, name });
-        await installSkill({ vaultPath, deviceId, skillName: name, targets, adoptionConflicts });
+        await addSkillWithTargets({ vaultPath, sourcePath, name, deviceId, targets, adoptionConflicts });
       }
       replaceUnmanagedPaths.push(sourcePath);
       adopted.push(adoption);

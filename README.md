@@ -385,6 +385,8 @@ skillsync import hermes
 
 Imports skip existing managed projections at configured target paths, so rerunning an import only processes standalone skills.
 
+When you add or import a skill with an install target, SkillSync holds the vault lock until it saves that skill's assignment. A background sync with automatic cleanup enabled can no longer remove the skill between those steps.
+
 Manual `add` and agent imports recognize existing skills at configured targets through directory aliases and convert them to managed projections.
 
 An unreadable source directory stops discovery before any skills are imported. Repair the reported permission or I/O error and retry. A missing agent skills directory still reports that no skills were found.
