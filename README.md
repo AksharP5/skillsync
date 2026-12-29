@@ -121,7 +121,7 @@ skillsync matrix --edit
 
 Choose a skill, check or uncheck the devices that should have it, and select destinations for newly enabled devices. You can stage multiple rows before applying them all in one sync commit. The same editor is available under **Skill matrix → Edit by skill** in the interactive UI.
 
-Before applying, the editor syncs, then checks the staged cells and saves them under one references lease. If a staged cell differs from its original assignment, SkillSync writes none of the batch. Reopen the editor to review the current assignments and stage your changes again. Changes to other cells do not block the batch.
+The matrix editor and **Devices** menu sync before saving and check each assignment you edited. If another session changed one of those assignments while the menu was open, SkillSync saves none of your edits. Reopen the menu to review the current assignments and try again. Changes to other skills or devices do not block the save.
 
 If a write fails during that save, SkillSync restores the earlier assignments before a later sync can publish them. If storage also prevents restoration, repair it and run sync to recover, then reopen the editor to retry the batch. Recovery leaves independently changed files untouched for manual review.
 

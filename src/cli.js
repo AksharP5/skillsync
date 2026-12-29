@@ -31,11 +31,9 @@ import {
   setDeviceAutoImport,
   setGlobalInstructionsProfile,
   setSkillSharing,
-  setSkillTargets,
   setTargetAutoImport,
   unassignSkills,
   uninstallSkill,
-  uninstallSkills,
   unmanagedSkillFolders,
   validateRequestedTargets,
 } from './core/device.js';
@@ -3075,9 +3073,8 @@ function matrixChangeSummary(changes) {
   });
 }
 
-async function applyMatrixDraft({ config, changes }) {
-  await syncDevice(config);
-  await applyMatrixAssignments({ vaultPath: config.repoPath, changes });
+async function applyAssignmentDraft({ config, changes, editor }) {
+  await applyMatrixAssignments({ vaultPath: config.repoPath, changes, editor });
   return publishLocalChanges(config, changes.map(({ skillName }) => skillName));
 }
 
@@ -3164,7 +3161,8 @@ async function matrixEditorScreen(config, { syncFirst = true } = {}) {
         default: true,
       });
       if (!confirmed) continue;
-      const result = await applyMatrixDraft({ config, changes });
+      await syncDevice(config);
+      const result = await applyAssignmentDraft({ config, changes });
       console.log('\nMatrix changes saved.');
       if (changes.some((change) => change.deviceId !== config.deviceId)) {
         console.log('Remote device changes will apply automatically on their next sync.');
@@ -3179,24 +3177,18 @@ async function matrixEditorScreen(config, { syncFirst = true } = {}) {
   }
 }
 
-async function applyDeviceAssignmentChanges({ config, deviceId, toInstall, toUninstall, targets }) {
-  if (toInstall.length) {
-    await installSkills({
-      vaultPath: config.repoPath,
-      deviceId,
-      skillNames: toInstall,
-      targets,
-    });
-  }
-  if (toUninstall.length) {
-    await uninstallSkills({
-      vaultPath: config.repoPath,
-      deviceId,
-      skillNames: toUninstall,
-    });
-  }
-  const syncResult = await publishLocalChanges(config, [...toInstall, ...toUninstall]);
-  return syncResult.prunedSkills || [];
+async function saveDeviceEdits(config, device, edits) {
+  const globalSkills = new Set(device.global_installed);
+  const changes = edits.map(({ skillName, after }) => ({
+    deviceId: device.device_id,
+    displayName: device.display_name,
+    skillName,
+    before: skillAssignmentTargets(device, skillName, globalSkills),
+    after,
+  }));
+  // Refresh assignments without publishing a device report for a rejected edit.
+  await syncVault({ vaultPath: config.repoPath, pushChanges: false });
+  return applyAssignmentDraft({ config, changes, editor: 'Devices menu' });
 }
 
 async function deviceDetailScreen(config, deviceId) {
@@ -3257,13 +3249,10 @@ async function deviceSkillsScreen(config, deviceId) {
     default: true,
   });
   if (!confirmed) return;
-  const pruned = await applyDeviceAssignmentChanges({
-    config,
-    deviceId,
-    toInstall,
-    toUninstall,
-    targets,
-  });
+  const { prunedSkills: pruned = [] } = await saveDeviceEdits(config, device, [
+    ...toInstall.map((skillName) => ({ skillName, after: targets })),
+    ...toUninstall.map((skillName) => ({ skillName, after: [] })),
+  ]);
   console.log(`\nUpdated ${device.display_name}.${deviceId === config.deviceId ? '' : ' Changes are queued for its next sync.'}${pruned.length ? ` Deleted from vault: ${pruned.join(', ')}.` : ''}\n`);
 }
 
@@ -3279,15 +3268,17 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
     choices,
   });
   if (!skillName) return;
+  const currentTargets = skillAssignmentTargets(device, skillName);
   const targets = await chooseTargetsForDevice(device, {
     message: `${skillName} destinations on ${device.display_name}`,
-    currentTargets: skillAssignmentTargets(device, skillName),
+    currentTargets,
   });
   if (targets === null) return;
-  const assignment = { vaultPath: config.repoPath, deviceId, skillName };
-  if (targets.length) await setSkillTargets({ ...assignment, targets });
-  else await uninstallSkill(assignment);
-  const syncResult = await publishLocalChanges(config, [skillName]);
+  if (JSON.stringify(targets.toSorted()) === JSON.stringify(currentTargets)) {
+    console.log('\nNo assignment changes.\n');
+    return;
+  }
+  const syncResult = await saveDeviceEdits(config, device, [{ skillName, after: targets }]);
   console.log(`\nUpdated ${skillName} on ${device.display_name}.${deviceId === config.deviceId ? '' : ' It will apply on the next sync.'}${syncResult.prunedSkills?.length ? ` Deleted from vault: ${syncResult.prunedSkills.join(', ')}.` : ''}\n`);
 }
 

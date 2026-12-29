@@ -875,7 +875,7 @@ function updateSkillAssignment(device, global, name, targets, wantsGlobal) {
   return changed;
 }
 
-export async function applyMatrixAssignments({ vaultPath, changes }) {
+export async function applyMatrixAssignments({ vaultPath, changes, editor = 'matrix editor' }) {
   return withMatrixPublication(vaultPath, () => withVaultReferences(vaultPath, async (referencesRoot) => {
     const registry = await loadRegistry(vaultPath);
     const devices = new Map((await listDevices(vaultPath)).map((device) => [device.device_id, device]));
@@ -884,14 +884,14 @@ export async function applyMatrixAssignments({ vaultPath, changes }) {
       assertSafePathSegment(skillName, 'Skill name');
       if (!Object.hasOwn(registry.skills, skillName)
         || (after.length && !await exists(path.join(vaultPath, 'skills', skillName, 'SKILL.md')))) {
-        throw new Error(`${skillName} was removed from the vault while the matrix editor was open. Reopen the editor and try again.`);
+        throw new Error(`${skillName} was removed from the vault while the ${editor} was open. Reopen the editor and try again.`);
       }
       const device = devices.get(deviceId);
       if (!device) {
-        throw new Error(`${displayName} was removed while the matrix editor was open. Reopen the editor and try again.`);
+        throw new Error(`${displayName} was removed while the ${editor} was open. Reopen the editor and try again.`);
       }
       if (JSON.stringify(skillAssignmentTargets(device, skillName)) !== JSON.stringify(before)) {
-        throw new Error(`${skillName} on ${displayName} changed while the matrix editor was open. Reopen the editor to review its current assignments and try again.`);
+        throw new Error(`${skillName} on ${displayName} changed while the ${editor} was open. Reopen the editor to review its current assignments and try again.`);
       }
       const unavailable = after.find((target) => !isGlobalInstallTarget(target) && !Object.hasOwn(device.targets, target));
       if (unavailable) {
