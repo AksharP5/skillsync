@@ -864,14 +864,15 @@ async function listSkills() {
     console.log('No skills in vault yet. Add one with: skillsync add <skill-folder>');
     return;
   }
-  const localByName = localSkillsByName(device, new Set(names));
-  for (const name of names) {
+  const localByName = localSkillsByName(device, new Set(names), { sortPaths: false });
+  const lines = names.map((name) => {
     const label = localTargetLabel(localByName.get(name));
-    console.log(`${label ? '✓' : '○'} ${name}${label}`);
-  }
+    return `${label ? '✓' : '○'} ${name}${label}`;
+  });
+  console.log(lines.join('\n'));
 }
 
-function localSkillsByName(device, available) {
+function localSkillsByName(device, available, { sortPaths = true } = {}) {
   const byName = new Map();
   const globalSkills = new Set(device.global_installed);
   function entryFor(name) {
@@ -900,6 +901,7 @@ function localSkillsByName(device, available) {
       });
     }
   }
+  if (!sortPaths) return byName;
   for (const entry of byName.values()) {
     entry.detectedTargets.sort((a, b) => compareLabels(a.targetName, b.targetName)
       || compareLabels(a.path ?? '', b.path ?? ''));

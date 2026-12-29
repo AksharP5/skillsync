@@ -749,15 +749,18 @@ async function linkedSkillVault(t, skillName, body) {
   return { home, vault, target, deviceId };
 }
 
-test('list separates assigned targets from other local copies of the same skill', async (t) => {
+test('list sorts the local targets separately from the assigned ones for each skill', async (t) => {
   const { home, vault, deviceId } = await linkedSkillVault(t, 'notes', '# Shared\n');
-  const targetPath = path.join(home, '.claude', 'skills');
-  await makeSkill(targetPath, 'notes', '# Personal\n');
-  await addTarget({ vaultPath: vault, deviceId, name: 'claude', targetPath, autoImport: false });
+  for (const name of ['claude', 'agents']) {
+    const targetPath = path.join(home, `.${name}`, 'skills');
+    await makeSkill(targetPath, 'notes', '# Personal\n');
+    await addTarget({ vaultPath: vault, deviceId, name, targetPath, autoImport: false });
+  }
+  await makeSkill(path.join(vault, 'skills'), 'draft');
   await scanTargets({ vaultPath: vault, deviceId });
 
   const { stdout } = await runCli(home, ['list']);
-  assert.equal(stdout.trim(), '✓ notes  [managed: codex | local: claude]');
+  assert.equal(stdout, '○ draft\n✓ notes  [managed: codex | local: agents, claude]\n');
 });
 
 test('installed command shows concrete paths for managed symlink projections', async (t) => {
