@@ -277,6 +277,35 @@ for (const localExists of [true, false]) {
   });
 }
 
+test('Esc cancels local and Git adds while confirming no targets saves to the vault', async (t) => {
+  const { home, vault } = await fixture(t);
+  await addTarget({ vaultPath: vault, deviceId: 'test-device', name: 'codex', targetPath: path.join(home, 'target') });
+  const local = await makeSkill(home, 'local', '# Local');
+  const remote = await makeSkill(home, 'remote', '# Remote');
+  await commitFixture(remote);
+  const saved = await makeSkill(home, 'saved', '# Saved');
+  const preload = await writePromptPreload(home, `
+const sources = ${JSON.stringify([local, 'example/remote', saved])};
+export async function select() { return sources.length ? 'add' : 'quit'; }
+export async function input() { return sources.shift(); }
+export async function confirm() { return true; }
+export async function checkbox() {
+  if (sources.length) throw Object.assign(Error('cancelled'), { name: 'CancelPromptError' });
+  return [];
+}
+`);
+  await runCli(home, [], {
+    nodeArgs: ['--import', preload],
+    env: cliEnv(home, {
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`,
+      GIT_CONFIG_VALUE_0: 'https://github.com/example/remote.git',
+    }),
+  });
+  assert.deepEqual(await readdir(path.join(vault, 'skills')), ['saved']);
+  assert.deepEqual((await loadDevice(vault, 'test-device')).installed, {});
+});
+
 test('remote root skills without frontmatter keep the repository name across repeated imports and URL forms', async (t) => {
   const { home, vault, cli } = await fixture(t);
   const source = path.join(home, 'remote');

@@ -1853,6 +1853,7 @@ async function addSkill({ args: [source], flags, config: menuConfig }) {
   if (remoteOnly) throw new Error(`${remoteOnly} requires a Git source. A local source must be a single skill folder.`);
   const config = await configured({ config: menuConfig });
   const targets = await chooseInstallTargets(config, flags);
+  if (targets === null) return;
   const plan = await planSkillAdd({ config, sourcePath, name: flags['--name'], flags, targets });
   const result = await applySkillAdd(config, plan);
   await publishSkillAdds(config, [result]);
@@ -1879,11 +1880,11 @@ async function addRemoteSkills(source, flags, menuConfig) {
 
     let selected = matching;
     if (!wanted.length && matching.length > 1 && process.stdin.isTTY) {
-      const { checkbox } = await import('@inquirer/prompts');
-      selected = await checkbox({
+      selected = await promptMenu('checkbox', {
+        loop: true,
         message: `Select skills to add from ${source}`,
         choices: matching.map((skill) => ({ name: `${skill.name} (${skill.relative})`, value: skill })),
-      });
+      }, []);
     }
     if (!selected.length) {
       console.log('No skills selected.');
@@ -1895,6 +1896,7 @@ async function addRemoteSkills(source, flags, menuConfig) {
 
     const config = await configured({ config: menuConfig });
     const targets = await chooseInstallTargets(config, flags);
+    if (targets === null) return;
     const results = await addSkills({
       config,
       flags,
@@ -1929,11 +1931,11 @@ async function importSkills({ args: [agent], flags, config: menuConfig }) {
   }
   let selected = found;
   if (process.stdin.isTTY) {
-    const { checkbox } = await import('@inquirer/prompts');
-    selected = await checkbox({
+    selected = await promptMenu('checkbox', {
+      loop: true,
       message: `Select ${importSource.label} skills to import into the vault`,
       choices: found.map((skill) => ({ name: `${skill.name} (${skill.relative})`, value: skill })),
-    });
+    }, []);
   }
   const skills = [];
   for (const { name, path: sourcePath } of selected) {
@@ -2051,11 +2053,10 @@ async function chooseInstallTargets(config, flags) {
   const shouldInstall = await confirm({ message: 'Install on this device now?', default: true });
   if (!shouldInstall) return [];
   return promptMenu('checkbox', {
-    message: 'Choose local targets',
+    message: 'Choose local targets (Enter adds to the vault, Esc cancels)',
     pageSize: promptPageSize(available.length, { min: 6, max: 18 }),
     choices: available.map((target) => ({ name: target, value: target, checked: true })),
-    instructions: 'Space toggles targets. Enter confirms. Esc cancels.',
-  }, []);
+  });
 }
 
 async function deviceCommand({ subcommand, args: [deviceId] }) {
