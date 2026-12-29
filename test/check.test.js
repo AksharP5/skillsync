@@ -27,6 +27,15 @@ test('vault checks distinguish manifests in directories skipped by the tree walk
   await rejectsWith(nestedGit, invalidRegistry);
 });
 
+test('a file with several secrets reports the highest priority type without exposing values', async (t) => {
+  const directory = await tempDir(t, 'skillsync-secret-check-');
+  const tokens = [`xoxb-${'a'.repeat(24)}`, `ghp_${'b'.repeat(25)}`];
+  await writeFile(path.join(directory, 'SKILL.md'), tokens.join('\n'));
+  await assert.rejects(checkSkillFolder(directory), {
+    message: 'Skill check failed:\n- Possible GitHub token: SKILL.md',
+  });
+});
+
 test('JSON checks report secrets and invalid syntax from the same file', async (t) => {
   const directory = await tempDir(t, 'skillsync-json-check-');
   await writeFile(path.join(directory, 'SKILL.md'), '# Demo\n');
