@@ -6,7 +6,7 @@ import { forgetContent, readUnlessUnchanged } from './content-cache.js';
 import { OWNERSHIP_MARKER, assertSafePathSegment, pathInfo, readFileForScan } from './fs.js';
 import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
 import { isMarketplaceSource, isPluginReportPath } from './plugins.js';
-import { git, hashSyncedDirectory, ignoredSkillPaths, isGitRepo } from './git.js';
+import { git, hashSyncedDirectory, ignoredSkillPaths, isGitRepo, readGitBlobs } from './git.js';
 
 const GIT_ENTRY = '.git';
 const LOCAL_STATE_ENTRY = '.skillsync-local';
@@ -362,29 +362,80 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
   return { files: inspected.files.length, skillNames, skillFiles, registry };
 }
 
-// Inspect each version being pushed, even if the source was removed again before HEAD.
-// A legacy file already upstream must not block unrelated changes.
-async function checkMarketplaceHistory(root, revision, errors) {
-  const { stdout } = await git([
-    'log', '--full-history', '--format=', '--raw', '--cc', '--no-renames', '--no-abbrev', '--diff-filter=d',
-    '-z', '--root', revision, '--', 'plugins/claude/profiles/*.json', 'plugins/claude/state/*.json',
-  ], root);
-  const entries = stdout.split('\0');
+const RAW_CHANGES = ['--raw', '--no-abbrev', '--no-renames', '--diff-filter=d', '-z'];
+
+function* changedBlobs(diff) {
+  const entries = diff.split('\0');
   for (let i = 0; i + 1 < entries.length; i += 2) {
     // In both ordinary and combined raw diffs the last hash precedes the change type.
-    const blob = entries[i].split(' ').at(-2);
-    const file = entries[i + 1];
-    const { stdout: content } = await git(['cat-file', 'blob', blob], root);
+    yield { blob: entries[i].split(' ').at(-2), file: entries[i + 1] };
+  }
+}
+
+async function* pendingFiles(root, head, upstream) {
+  const paths = ['globals/assignments', 'plugins'];
+  if (upstream) {
+    const { stdout } = await git(['diff', ...RAW_CHANGES, `${upstream}...${head}`, '--', ...paths], root);
+    yield* changedBlobs(stdout);
+    return;
+  }
+  const { stdout } = await git(['ls-tree', '-r', '-z', head, '--', ...paths], root);
+  for (const entry of stdout.split('\0')) {
+    if (!entry) continue;
+    const tab = entry.indexOf('\t');
+    yield { blob: entry.slice(0, tab).split(' ').at(-1), file: entry.slice(tab + 1) };
+  }
+}
+
+async function checkPendingDocuments(root, head, upstream, revision, errors) {
+  // Inspect every marketplace version being pushed, even if later removed.
+  const { stdout } = await git([
+    'log', '--full-history', '--format=', '--cc', ...RAW_CHANGES,
+    '--root', revision, '--', 'plugins/claude/profiles/*.json', 'plugins/claude/state/*.json',
+  ], root);
+  const documents = [];
+  for (const entry of changedBlobs(stdout)) documents.push({ ...entry, marketplace: true });
+  // Only check reports and assignments this push introduces. An old bad report can stay upstream.
+  for await (const { blob, file } of pendingFiles(root, head, upstream)) {
+    const assignment = /^globals\/assignments\/[^/]+\.json$/.test(file);
+    if (assignment || isPluginReportPath(file)) documents.push({ blob, file, assignment });
+  }
+  if (!documents.length) return;
+
+  const profiles = [];
+  await readGitBlobs(root, documents, ({ file, marketplace, assignment }, bytes) => {
     let document;
     try {
-      document = JSON.parse(content);
+      document = JSON.parse(bytes.toString('utf8'));
     } catch {
       errors.push(`Invalid JSON: ${file}`);
-      continue;
+      return;
     }
-    if (Object.values(document?.marketplaces ?? {}).some((source) => !isMarketplaceSource(source))) {
+    if (marketplace && Object.values(document?.marketplaces ?? {}).some((source) => !isMarketplaceSource(source))) {
       errors.push(`Unsafe marketplace source in an unpushed commit: ${file}`);
     }
+    if (assignment && document?.profile != null) {
+      try {
+        const profilePath = globalInstructionsVaultPath('', document.profile).split(path.sep).join('/');
+        profiles.push({ file, profile: document.profile, profilePath });
+      } catch (error) {
+        errors.push(`${file}: ${error.message}`);
+      }
+    }
+  });
+  if (!profiles.length) return;
+
+  // A rebase can replay new assignments after another device has already deleted a profile.
+  const paths = [...new Set(profiles.map(({ profilePath }) => profilePath))];
+  const available = new Set();
+  for (let i = 0; i < paths.length; i += 128) {
+    const { stdout } = await git([
+      '--literal-pathspecs', 'ls-tree', '--name-only', '-z', head, '--', ...paths.slice(i, i + 128),
+    ], root);
+    for (const file of stdout.split('\0')) available.add(file);
+  }
+  for (const { file, profile, profilePath } of profiles) {
+    if (!available.has(profilePath)) errors.push(`Instruction assignment ${file} refers to a missing profile: ${profile}`);
   }
 }
 
@@ -416,37 +467,7 @@ export async function checkPendingGitHistory(vaultPath) {
     '.',
   ], root, { onStdout: inspector.write });
   const errors = inspector.end();
-  await checkMarketplaceHistory(root, revision, errors);
-  const { stdout: changed } = upstream
-    ? await git(['diff', '--name-only', '--no-renames', '--diff-filter=d', '-z', `${upstream}...${head}`, '--'], root)
-    : await git(['ls-tree', '-r', '--name-only', '-z', head], root);
-  for (const file of changed.split('\0')) {
-    const isAssignment = /^globals\/assignments\/[^/]+\.json$/.test(file);
-    // Existing bad plugin reports can be read, but older clients reject newly published invalid JSON.
-    if (!isAssignment && !isPluginReportPath(file)) continue;
-    const { stdout: content } = await git(['show', `${head}:${file}`], root);
-    let document;
-    try {
-      document = JSON.parse(content);
-    } catch {
-      errors.push(`Invalid JSON: ${file}`);
-      continue;
-    }
-    if (isAssignment && document?.profile != null) {
-      let profilePath;
-      try {
-        profilePath = globalInstructionsVaultPath('', document.profile).split(path.sep).join('/');
-      } catch (error) {
-        errors.push(`${file}: ${error.message}`);
-        continue;
-      }
-      // A rebase can replay a new assignment after another device has already deleted its profile.
-      const { stdout: available } = await git([
-        '--literal-pathspecs', 'ls-tree', '--name-only', '-z', head, '--', profilePath,
-      ], root);
-      if (!available) errors.push(`Instruction assignment ${file} refers to a missing profile: ${document.profile}`);
-    }
-  }
+  await checkPendingDocuments(root, head, upstream, revision, errors);
   if (errors.length) throw validationError('Pending Git history check', errors);
   return { commits };
 }

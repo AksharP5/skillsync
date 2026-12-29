@@ -896,3 +896,32 @@ test('push checks reject new Claude marketplace credentials even after a later c
   await commitFile(local, file, '{}', 'clear unsafe source');
   await blocked();
 });
+
+test('the first push checks each report and assignment after a large multilingual report', async (t) => {
+  const vault = await tempDir(t);
+  await initializeVaultRepo(vault);
+  for (const directory of ['plugins/state', 'globals/assignments', 'globals/agents']) {
+    await mkdir(path.join(vault, directory), { recursive: true });
+  }
+  const report = 'plugins/state/office.json';
+  const profile = 'team[1]';
+  await writeFile(path.join(vault, 'globals/agents', profile + '.md'), 'Shared instructions\n');
+  await writeFile(path.join(vault, 'globals/assignments/desk.json'), JSON.stringify({ profile }));
+  await writeFile(path.join(vault, 'globals/assignments/work.json'), JSON.stringify({ profile: 'other' }));
+  await writeFile(path.join(vault, 'plugins/state/laptop.json'), JSON.stringify({
+    installed: ['café'.repeat(64 * 1024)],
+  }, null, 2));
+  await writeFile(path.join(vault, report), '');
+  await commitAllIfChanged(vault, 'initial reports');
+  await assert.rejects(checkVaultForPush(vault), (error) => {
+    assert.equal(error.code, 'SKILLSYNC_CHECK_FAILED');
+    assert.match(error.message, /Invalid JSON: plugins\/state\/office\.json/);
+    assert.match(error.message, /work\.json refers to a missing profile: other/);
+    assert.doesNotMatch(error.message, /desk\.json|laptop\.json/);
+    return true;
+  });
+  await writeFile(path.join(vault, 'globals/agents/other.md'), 'Other instructions\n');
+  await writeFile(path.join(vault, report), '{}');
+  await commitAllIfChanged(vault, 'repair the pending reports');
+  await checkVaultForPush(vault);
+});
