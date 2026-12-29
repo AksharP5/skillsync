@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.19.19](https://github.com/AksharP5/skillsync/compare/v0.19.18...v0.19.19) (2026-12-29)
+
+
+### Bug Fixes
+
+* cancel skill adds when Esc is pressed at the target picker ([#523](https://github.com/AksharP5/skillsync/issues/523)) ([299f532](https://github.com/AksharP5/skillsync/commit/299f532c937972c549e0ebd732cfb126b08598a4))
+* keep stale device menus from overwriting newer skill assignments ([#528](https://github.com/AksharP5/skillsync/issues/528)) ([8905dc9](https://github.com/AksharP5/skillsync/commit/8905dc9c715e33f6ad31a7291be4d2a8794245b4))
+* let Esc cancel confirmation prompts without applying changes ([#526](https://github.com/AksharP5/skillsync/issues/526)) ([0015cee](https://github.com/AksharP5/skillsync/commit/0015ceeb03b1c4afb3b1021f6df86516a4b83aa9))
+
+
+### Performance Improvements
+
+* open menus without scanning every vault file ([#524](https://github.com/AksharP5/skillsync/issues/524)) ([fd0cda9](https://github.com/AksharP5/skillsync/commit/fd0cda9b94e04ad2e9a8f97cafd47091231b3b6c))
+* resolve target folders once when importing local skills ([#527](https://github.com/AksharP5/skillsync/issues/527)) ([ff20ff4](https://github.com/AksharP5/skillsync/commit/ff20ff4aaa1cb8aaa1e92cdbe689d904584fe407))
+
 ## [0.19.18](https://github.com/AksharP5/skillsync/compare/v0.19.17...v0.19.18) (2026-12-29)
 
 
