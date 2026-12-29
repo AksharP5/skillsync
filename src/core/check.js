@@ -21,7 +21,11 @@ const SECRET_PATTERNS = [
   ['Slack token', /\bxox[baprs]-[A-Za-z0-9-]{20,}\b/],
 ];
 
+// Scan clean text once. When there is a match, report the same highest-priority type as before.
+const POSSIBLE_SECRET = new RegExp(SECRET_PATTERNS.map(([, pattern]) => pattern.source).join('|'));
+
 function secretType(text) {
+  if (!POSSIBLE_SECRET.test(text)) return null;
   return SECRET_PATTERNS.find(([, pattern]) => pattern.test(text))?.[0] || null;
 }
 
@@ -39,8 +43,15 @@ async function detectedSecret(filePath) {
 
 async function contentProblems(filePath, size, parsesJson) {
   // Opening a stream costs more than reading a typical skill file. JSON is always checked whole.
-  const content = path.extname(filePath) === '.json' || size <= STREAM_BYTES ? await readFileForScan(filePath, size) : null;
-  const secret = content ? secretType(content.toString('latin1')) : await detectedSecret(filePath);
+  if (size <= STREAM_BYTES || path.extname(filePath) === '.json') {
+    return bufferProblems(await readFileForScan(filePath, size), parsesJson);
+  }
+  const secret = await detectedSecret(filePath);
+  return secret ? [`Possible ${secret}`] : [];
+}
+
+function bufferProblems(content, parsesJson) {
+  const secret = secretType(content.toString('latin1'));
   const problems = secret ? [`Possible ${secret}`] : [];
   if (!parsesJson) return problems;
   try {
@@ -106,7 +117,10 @@ async function inspectTree(rootPath, {
   untrustedJson = () => false,
 } = {}) {
   const errors = [];
-  const files = [];
+  const paths = [];
+  const individualFiles = [];
+  // Small files share one validation record per skill. Larger files keep their own.
+  const skills = new Map();
   const directories = captureDirectories && new Map();
 
   function walk(current, relative = '') {
@@ -124,7 +138,14 @@ async function inspectTree(rootPath, {
         errors.push(`Reserved file name: ${relative}`);
         return;
       }
-      files.push({ path: current, relative, info });
+      paths.push(relative);
+      const folder = skillOf(relative);
+      if (folder !== null) {
+        if (!skills.has(folder)) skills.set(folder, []);
+        skills.get(folder).push([folder ? relative.slice(folder.length + 1) : relative, info]);
+        if (info.size <= STREAM_BYTES) return;
+      }
+      individualFiles.push({ path: current, relative, info });
       return;
     }
     if (!info.isDirectory()) {
@@ -147,38 +168,38 @@ async function inspectTree(rootPath, {
   }
 
   walk(rootPath);
-  // Maps each skill folder to a [path in the folder, stats] pair for every file in it, sorted by path.
-  const skills = new Map();
-  const report = (relative, problems) => errors.push(...problems.map((problem) => `${problem}: ${relative}`));
-  for (const { path: filePath, relative, info } of files) {
-    const folder = skillOf(relative);
-    if (folder !== null) {
-      if (!skills.has(folder)) skills.set(folder, []);
-      skills.get(folder).push([folder ? relative.slice(folder.length + 1) : relative, info]);
-      // An edit elsewhere in the skill should not read its large files again.
-      if (info.size <= STREAM_BYTES) continue;
-    }
+  for (const { path: filePath, relative, info } of individualFiles) {
     const parsesJson = path.extname(filePath) === '.json' && !untrustedJson(relative);
-    report(relative, await readUnlessUnchanged(parsesJson ? 'json' : 'file', filePath, [['', info]], () => (
+    const problems = await readUnlessUnchanged(parsesJson ? 'json' : 'file', filePath, [['', info]], () => (
       contentProblems(filePath, info.size, parsesJson)
-    )));
+    ));
+    for (const problem of problems) errors.push(`${problem}: ${relative}`);
   }
+  // The walk's order depends on the locale, which can differ between the daemon and a terminal.
+  for (const members of skills.values()) members.sort(([left], [right]) => (left < right ? -1 : 1));
+  return { errors, paths, skills, directories };
+}
+
+async function inspectSmallSkillFiles(rootPath, skills, checked) {
+  const errors = [];
   for (const [folder, members] of skills) {
-    // The walk's order depends on the locale, which can differ between the daemon and a terminal.
-    members.sort(([left], [right]) => (left < right ? -1 : 1));
     const directory = path.join(rootPath, folder);
     const found = await readUnlessUnchanged('skill', directory, members, async () => {
       const problems = [];
       for (const [name, { size }] of members) {
         if (size > STREAM_BYTES) continue;
-        const inFile = await contentProblems(directory + path.sep + name, size, path.extname(name) === '.json');
+        const file = directory + path.sep + name;
+        const inFile = checked?.get(file) ?? await contentProblems(file, size, path.extname(name) === '.json');
         if (inFile.length) problems.push([name, inFile]);
       }
       return problems;
     });
-    for (const [name, problems] of found) report(folder ? `${folder}/${name}` : name, problems);
+    for (const [name, problems] of found) {
+      const relative = folder ? `${folder}/${name}` : name;
+      for (const problem of problems) errors.push(`${problem}: ${relative}`);
+    }
   }
-  return { errors, files, skills, directories };
+  return errors;
 }
 
 function validationError(label, errors) {
@@ -206,9 +227,9 @@ export async function checkSkillFolder(sourcePath) {
     ignoreRootEntries: new Set(['.git']),
     rejectOwnershipMarkers: true,
   });
-  errors.push(...inspected.errors);
+  errors.push(...inspected.errors, ...await inspectSmallSkillFiles(root, inspected.skills));
   if (errors.length) throw validationError('Skill check', errors);
-  return { files: inspected.files.length };
+  return { files: inspected.paths.length };
 }
 
 async function readRequiredJson(vaultPath, relative, errors) {
@@ -273,8 +294,8 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
     // checkPendingGitHistory still keeps a push from introducing one.
     untrustedJson: isPluginReportPath,
   });
-  const errors = [...inspected.errors];
-  for (const { relative } of inspected.files) {
+  const errors = [];
+  for (const relative of inspected.paths) {
     const error = instructionProfilePathError(relative);
     if (error) errors.push(error);
   }
@@ -297,7 +318,6 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
     errors.push('vault.json has an unsupported shape');
   }
 
-  const inspectedFiles = new Set(inspected.files.map(({ relative }) => relative));
   const skillEntries = inspected.directories.get('skills')
     ?? await vaultDirectoryEntries(root, 'skills', errors, { required: true });
   const skillNames = [];
@@ -309,14 +329,18 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
       errors.push(`skills/${entry.name}: ${error.message}`);
       continue;
     }
+    if (skillFiles.get(entry.name)?.some(([name]) => name === 'SKILL.md')) continue;
     const skillFile = path.posix.join('skills', entry.name, 'SKILL.md');
-    if (inspectedFiles.has(skillFile)) continue;
     const info = await pathInfo(path.join(root, skillFile));
     if (!info?.isFile() || info.isSymbolicLink()) {
       errors.push(`Skill folder must contain a regular SKILL.md file: skills/${entry.name}`);
     }
   }
 
+  const checked = new Map();
+  function inspectContent(file, content) {
+    checked.set(file, bufferProblems(content, path.extname(file) === '.json'));
+  }
   if (verifyRegistry) {
     if (registry?.version !== 1
       || !registry.skills
@@ -341,7 +365,7 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
         if (!unsafeTree) {
           const legacy = typeof entry.hash === 'string' && entry.hash.startsWith('sha256:');
           const hash = await hashSyncedDirectory(root, path.posix.join('skills', name), ignoredPaths.get(name) ?? [], {
-            legacy, inspected: { files: skillFiles.get(name) ?? [], expected: entry.hash },
+            legacy, inspected: { files: skillFiles.get(name) ?? [], expected: entry.hash, inspectContent },
           });
           if (entry.hash !== hash) errors.push(`Registry hash is stale: ${name}`);
         }
@@ -358,8 +382,11 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
     validateNamedJsonFiles(entries, directory, 'Device ID', errors);
   }
 
-  if (errors.length) throw validationError('Vault check', [...new Set(errors)]);
-  return { files: inspected.files.length, skillNames, skillFiles, registry };
+  // Hashing skips ignored files and can reuse a digest. Check the other files separately.
+  const skillErrors = await inspectSmallSkillFiles(root, inspected.skills, checked);
+  const allErrors = new Set([...inspected.errors, ...skillErrors, ...errors]);
+  if (allErrors.size) throw validationError('Vault check', [...allErrors]);
+  return { files: inspected.paths.length, skillNames, skillFiles, registry };
 }
 
 const RAW_CHANGES = ['--raw', '--no-abbrev', '--no-renames', '--diff-filter=d', '-z'];

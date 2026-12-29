@@ -43,6 +43,32 @@ async function countReads(t, files, operation) {
   return reads;
 }
 
+test('a fresh vault check reads small skill files once and still validates files Git ignores', async (t) => {
+  const { vaultPath, notes } = await createVault(t);
+  const settings = path.join(path.dirname(notes), 'settings.json');
+  const local = path.join(path.dirname(notes), 'ignored.local');
+  await writeFile(path.join(vaultPath, '.gitignore'), '*.local\n');
+  await writeFile(local, 'local notes\n');
+  await writeFile(settings, '{"enabled": true}');
+  await refreshChangedRegistryEntries(vaultPath);
+
+  const reads = new Map();
+  await observeFileReads(t, (file) => {
+    if (file === settings || file === local) reads.set(file, (reads.get(file) || 0) + 1);
+  }, () => checkVault(vaultPath));
+  assert.equal(reads.get(settings), 1);
+  assert.equal(reads.get(local), 1);
+
+  await writeFile(local, `ghp_${'a'.repeat(25)}`);
+  await writeFile(settings, '{"enabled":');
+  await assert.rejects(checkVault(vaultPath), (error) => {
+    assert.match(error.message, /Possible GitHub token: skills\/demo\/ignored\.local/);
+    assert.match(error.message, /Invalid JSON: skills\/demo\/settings\.json/);
+    assert.match(error.message, /Registry hash is stale: demo/);
+    return true;
+  });
+});
+
 test('a sync preview checks a skill that arrived during validation before planning links', async (t) => {
   const { vaultPath, options, notes } = await createVault(t);
   const late = path.join(vaultPath, 'skills', 'late');

@@ -204,6 +204,7 @@ export async function readFileForScan(filePath, size, encoding) {
 /**
  * `inspected` holds a [relative path, BigInt stats] pair, sorted by path, for every regular file a
  * check of this folder just found, and the `expected` hash. The folder is not listed again when remembered contents confirm that hash.
+ * Its optional inspectContent callback sees only files actually read into a buffer to calculate a new hash.
  */
 export async function hashDirectory(dirPath, {
   exclude = [], includeExecutableBits = false, legacy = false, fresh = false, inspected,
@@ -222,12 +223,12 @@ export async function hashDirectory(dirPath, {
     link ? [[relativePath, link], [relativePath, info]] : [[relativePath, info]]
   ));
   const digest = await readUnlessUnchanged(algorithm, dirPath, stats, () => (
-    hashFiles(dirPath, files, { includeExecutableBits, legacy })
+    hashFiles(dirPath, files, { includeExecutableBits, legacy, inspectContent: inspected?.inspectContent })
   ), { fresh });
   return `${algorithm}:${digest}`;
 }
 
-async function hashFiles(dirPath, files, { includeExecutableBits, legacy }) {
+async function hashFiles(dirPath, files, { includeExecutableBits, legacy, inspectContent }) {
   const hash = createHash('sha256');
   for (const { relativePath, link, info } of files) {
     const filePath = path.join(dirPath, relativePath);
@@ -260,6 +261,7 @@ async function hashFiles(dirPath, files, { includeExecutableBits, legacy }) {
       }
     } else {
       const content = await readFileForScan(filePath, size);
+      inspectContent?.(filePath, content);
       if (!legacy) hash.update(`${content.length}\0`);
       hash.update(content);
     }
