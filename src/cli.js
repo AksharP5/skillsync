@@ -36,6 +36,7 @@ import {
   unassignSkills,
   uninstallSkill,
   uninstallSkills,
+  unmanagedSkillFolders,
   validateRequestedTargets,
 } from './core/device.js';
 import { checkSkillFolder, checkVault, checkVaultForPush, inspectVault } from './core/check.js';
@@ -1916,17 +1917,11 @@ async function importSkills({ args: [agent], flags, config: menuConfig }) {
   const importSource = importSourceForAgent(agent);
   const config = await configured({ config: menuConfig });
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
-  const found = [];
-  for (const skill of await discoverSkillFolders(expandHome(importSource.root), { skipVendor: true })) {
-    const managed = await Promise.all(Object.keys(device.targets).map((targetName) => isManagedSkillPath({
-      vaultPath: config.repoPath,
-      device,
-      targetName,
-      // Projections keep their vault folder name when frontmatter retains the original name.
-      skill: { name: path.basename(skill.path), path: skill.path },
-    })));
-    if (!managed.includes(true)) found.push(skill);
-  }
+  const found = await unmanagedSkillFolders({
+    vaultPath: config.repoPath,
+    targets: device.targets,
+    skills: await discoverSkillFolders(expandHome(importSource.root), { skipVendor: true }),
+  });
   if (!found.length) {
     console.log(`No unmanaged ${importSource.label} skills found under ${importSource.root}`);
     return;

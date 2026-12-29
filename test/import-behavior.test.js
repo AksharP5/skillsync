@@ -207,6 +207,28 @@ export async function select() { throw Error('Unexpected select'); }
   assert.match(await readFile(path.join(managed, 'SKILL.md'), 'utf8'), /name: original/);
 });
 
+test('Hermes import distinguishes an owned copy from the same folder name in a different category', async (t) => {
+  const { home, vault, cli } = await fixture(t);
+  const root = path.join(home, '.hermes', 'skills');
+  const managed = path.join(root, 'managed');
+  const options = { vaultPath: vault, deviceId: 'test-device' };
+  const sourcePath = await makeSkill(home, 'demo', '# Managed');
+  await addSkillToVault({ vaultPath: vault, sourcePath });
+  await addTarget({ ...options, name: 'other', targetPath: managed, mode: 'copy', autoImport: false });
+  await installSkill({ ...options, skillName: 'demo', targets: ['other'] });
+  await applyLinks(options);
+  await makeSkill(path.join(root, 'personal'), 'demo', '# Personal');
+  const preload = await writePromptPreload(home, `
+export async function checkbox({ choices }) {
+  console.log(choices.map(({ value }) => value.relative).join(', '));
+  return [];
+}
+`);
+
+  const { stdout } = await cli(['import', 'hermes'], { NODE_OPTIONS: `--import=${preload}` });
+  assert.equal(stdout, 'personal/demo\n');
+});
+
 for (const kind of ['foreign', 'mismatched', 'malformed', 'symlinked', 'outside-target']) {
   test(`agent import rejects an unmanaged skill with a ${kind} ownership marker`, async (t) => {
     const { home, vault, cli } = await fixture(t);
