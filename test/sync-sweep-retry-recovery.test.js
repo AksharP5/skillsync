@@ -90,6 +90,26 @@ for (const [blocked, recreated] of [
   });
 }
 
+test('a retry without an upstream keeps cleanup recoverable until the deletion is pushed', async (t) => {
+  const { root, vaultPath, remote } = await fixture(t, { notesFor: 'first' });
+  const observer = path.join(root, 'observer');
+  const options = { vaultPath, deviceId: 'local' };
+  await git(['clone', '--quiet', remote, observer]);
+  await syncVault({ ...options, pushChanges: false });
+  await commitAllIfChanged(vaultPath, 'unpublished cleanup');
+  await git(['branch', '--unset-upstream'], vaultPath);
+  await assert.rejects(syncVault({ ...options, pull: false }), /cannot check for unpushed commits/i);
+
+  await saveDevice(observer, { ...newDevice('observer'), global_installed: ['first'] });
+  await commitAllIfChanged(observer, 'assign first');
+  await git(['push'], observer);
+  await git(['branch', '--set-upstream-to=origin/main'], vaultPath);
+  const result = await syncVault(options);
+  assert.deepEqual(result.restoredSkills, ['first']);
+  assert.equal((await git(['show', 'main:skills/first/notes.txt'], remote)).stdout, 'Original notes\n');
+  assert.deepEqual(await fs.readdir(path.join(vaultPath, 'skills')), ['first']);
+});
+
 test('a failed attachment checkout cannot publish a partial skill on a --no-pull retry', async (t) => {
   const { vaultPath, remote } = await fixture(t, { notesFor: 'second' });
   const skill = path.join(vaultPath, 'skills', 'second');
