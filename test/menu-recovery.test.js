@@ -40,6 +40,22 @@ export async function checkbox({ choices }) {
   assert.deepEqual(Object.keys((await loadRegistry(vault)).skills), ['after']);
 });
 
+test('backing out of Targets, Settings, Add and Import leaves the registry alone', async (t) => {
+  const home = await tempDir(t, 'skillsync-menu-');
+  const vault = path.join(home, 'vault');
+  await initGitVault(vault, path.join(home, 'remote.git'));
+  await ensureVault(vault);
+  await writeCliConfig(home, vault, 'local');
+  await makeSkill(path.join(vault, 'skills'), 'unindexed');
+  const preload = await writePromptPreload(home, `
+const answers = ['targets', 'back', 'settings', 'back', 'add', null, 'import-local', null, 'quit'];
+export async function select() { return answers.shift(); }
+export const input = select;
+`);
+  await runCli(home, [], { nodeArgs: ['--import', preload] });
+  assert.deepEqual((await loadRegistry(vault)).skills, {});
+});
+
 test('the menu survives an empty vault, a cancelled answer and a wrong skill folder', async (t) => {
   const root = await tempDir(t, 'skillsync-menu-');
   const [home, vaultPath, remote] = ['home', 'vault', 'remote.git'].map((name) => path.join(root, name));
