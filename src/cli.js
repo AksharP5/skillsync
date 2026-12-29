@@ -2548,12 +2548,11 @@ async function runUi() {
     });
     if (!choice || choice === 'quit') return;
     try {
-      // Sync resolves Git conflicts before reading the registry. Scan leaves it untouched.
-      if (choice === 'scan' || choice === 'sync') {
-        await runCommand([choice], config);
-        continue;
+      // Sync now, Skill matrix and Devices all sync first, which can repair a conflicted registry.
+      if (['skills', 'targets', 'settings', 'add', 'import-local'].includes(choice)) {
+        await refreshChangedRegistryEntries(config.repoPath);
       }
-      if (choice !== 'installed') await refreshChangedRegistryEntries(config.repoPath);
+      if (choice === 'scan' || choice === 'sync') await runCommand([choice], config);
       if (choice === 'skills') await skillsScreen(config);
       if (choice === 'installed') await installedScreen(config);
       if (choice === 'matrix') await matrixScreen(config);
