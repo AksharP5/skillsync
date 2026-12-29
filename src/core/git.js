@@ -903,10 +903,11 @@ export async function pushWithPullRebaseRetry(repoPath, { beforePush, pull = () 
 export async function hasLocalCommitsToPush(repoPath) {
   if (!await isGitRepo(repoPath)) return false;
   try {
-    const { stdout } = await git(['rev-list', '--count', '@{u}..HEAD'], repoPath);
-    return Number(stdout.trim()) > 0;
-  } catch {
-    return false;
+    const { stdout } = await git(['rev-list', '--max-count=1', '@{u}..HEAD'], repoPath);
+    return Boolean(stdout.trim());
+  } catch (error) {
+    // Only a successful comparison can authorize clearing pending cleanup.
+    throw new Error(`Cannot check for unpushed commits in ${repoPath}. Check the branch's upstream and retry sync.\n${error.message}`, { cause: error });
   }
 }
 
