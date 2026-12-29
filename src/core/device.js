@@ -1434,7 +1434,7 @@ async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId
   return projections.sort((a, b) => a.skillName.localeCompare(b.skillName) || a.targetName.localeCompare(b.targetName));
 }
 
-async function detectTargets(vaultPath, targets, available) {
+async function detectTargets(vaultPath, targets, available, ownership) {
   available ??= new Set(Object.keys((await loadRegistry(vaultPath)).skills));
   const detected = {};
   const brokenLinks = [];
@@ -1443,7 +1443,7 @@ async function detectTargets(vaultPath, targets, available) {
     const { scanPath, scanInfo } = await validateTargetRoot(targetConfig);
     if (!scans.has(scanPath)) {
       const links = [];
-      const skills = scanInfo ? await findLocalSkills(scanPath, vaultPath, links) : [];
+      const skills = scanInfo ? await findLocalSkills(scanPath, vaultPath, links, ownership) : [];
       scans.set(scanPath, { skills, links });
     }
     const { skills, links } = scans.get(scanPath);
@@ -1636,7 +1636,7 @@ export async function scanTargets({ vaultPath, deviceId = defaultDeviceId(), sav
   return { ...device, brokenLinks };
 }
 
-export async function isManagedSkillPath({ vaultPath, device, targetName, skill }) {
+export async function isManagedSkillPath({ vaultPath, device, targetName, skill }, ownership) {
   const target = Object.hasOwn(device.targets, targetName) ? device.targets[targetName] : null;
   // Shared device reports omit private filesystem paths.
   if (!target?.path) return assignedTargets(device, skill.name).includes(targetName);
@@ -1645,6 +1645,7 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
   const parent = path.dirname(detectedPath);
   const installRoot = expandHome(target.path);
   if (parent !== installRoot && realpathOrResolve(parent) !== realpathOrResolve(installRoot)) return false;
+  if (ownership?.has(detectedPath)) return ownership.get(detectedPath);
   const info = await projectionInfo(detectedPath, vaultPath);
   if (info.ownedSymlink) return path.basename(info.resolved) === skill.name;
   return info.ownedCopy && path.basename(detectedPath) === skill.name;
@@ -1653,7 +1654,8 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
 export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId(), available }) {
   const device = await loadLocalDevice(vaultPath, deviceId, { ensure: false });
   available ??= new Set(await vaultSkillNames(vaultPath));
-  const { detected, brokenLinks } = await detectTargets(vaultPath, device.targets, available);
+  const ownership = new Map();
+  const { detected, brokenLinks } = await detectTargets(vaultPath, device.targets, available, ownership);
   const skills = [];
   for (const [targetName, entries] of Object.entries(detected)) {
     const previous = new Set((device.detected[targetName] || []).map(detectedSkillKey));
@@ -1663,7 +1665,7 @@ export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId(), 
         target: targetName,
         path: skill.path,
         in_vault: skill.in_vault,
-        managed: await isManagedSkillPath({ vaultPath, device, targetName, skill }),
+        managed: await isManagedSkillPath({ vaultPath, device, targetName, skill }, ownership),
         new: !previous.has(detectedSkillKey(skill)),
         ...(skill.vendor ? { vendor: skill.vendor } : {}),
       });
@@ -1682,7 +1684,7 @@ export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId(), 
   };
 }
 
-async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
+async function findLocalSkills(scanPath, vaultPath, brokenLinks, ownership) {
   const root = path.resolve(scanPath);
   async function reportBrokenLink(file) {
     if (!brokenLinks) return;
@@ -1697,7 +1699,7 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
   const skills = [];
 
   // `vendor` is inherited from the nearest plugin bundle or Claude sync bucket above `current`.
-  async function walk(current, vendor, symlink = false) {
+  async function walk(current, vendor, symlink = false, parent) {
     const markerInfo = scanEntryInfo(path.join(current, 'SKILL.md'));
     // A marker under a shortcut already proves the shortcut leads to a directory.
     if (symlink && !markerInfo) {
@@ -1715,6 +1717,15 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
         : null;
       const name = linked ? path.basename(canonical) : marker?.skill || await readSkillName(current, markerInfo.size);
       assertSafePathSegment(name, `Detected skill name at ${current}`);
+      // Only a read-only report reuses these observations. Mutations must recheck the path.
+      if (ownership && parent) {
+        if (symlink && linked && path.basename(current) === name) {
+          const link = symlinkInfo(current, vaultPath, { scanned: { canonical, vaultSkills, parent } });
+          ownership.set(current, link?.skillName === name);
+        } else if (!symlink && !linked) {
+          ownership.set(current, Boolean(marker));
+        }
+      }
       skills.push({
         name,
         path: path.relative(root, current).split(path.sep).join(path.posix.sep) || '.',
@@ -1738,7 +1749,7 @@ async function findLocalSkills(scanPath, vaultPath, brokenLinks) {
         continue;
       }
       if (entry.isDirectory() || entry.isSymbolicLink()) {
-        await walk(child, childVendor, entry.isSymbolicLink());
+        await walk(child, childVendor, entry.isSymbolicLink(), canonical);
       }
     }
     ancestors.delete(canonical);
@@ -1873,9 +1884,9 @@ function reachablePath(targetPath) {
   }
 }
 
-function symlinkInfo(targetPath, vaultPath, expectedSource) {
+function symlinkInfo(targetPath, vaultPath, { expectedSource, scanned }) {
   try {
-    const canonical = reachablePath(targetPath);
+    const canonical = scanned?.canonical ?? reachablePath(targetPath);
     // A working shortcut satisfies the assignment. Only a change needs proof of ownership.
     if (expectedSource && canonical
       && (canonical === expectedSource || canonical === realpathOrResolve(expectedSource))) {
@@ -1883,11 +1894,11 @@ function symlinkInfo(targetPath, vaultPath, expectedSource) {
     }
     const linked = readlinkSync(targetPath);
     const vaultSkills = path.resolve(vaultPath, 'skills');
-    const canonicalVaultSkills = realpathOrResolve(vaultSkills);
+    const canonicalVaultSkills = scanned?.vaultSkills ?? realpathOrResolve(vaultSkills);
     // Resolve the physical parent first. An alias in the link text belongs
     // to the user even if it ultimately reaches the vault.
     const parent = path.dirname(targetPath);
-    const firstHop = path.resolve(realpathOrResolve(parent), linked);
+    const firstHop = path.resolve(scanned?.parent ?? realpathOrResolve(parent), linked);
     const inVault = (file) => [vaultSkills, canonicalVaultSkills].includes(path.dirname(file));
     let direct;
     if (path.normalize(linked) === linked) {
@@ -1900,7 +1911,7 @@ function symlinkInfo(targetPath, vaultPath, expectedSource) {
     }
     // An assignment can repair an old link to a deleted skill, even if its name has changed.
     const deletedSource = Boolean(direct && !canonical && !lstatSync(direct, { throwIfNoEntry: false }));
-    const skill = direct && (deletedSource || scanEntryInfo(path.join(direct, 'SKILL.md'))?.isFile());
+    const skill = direct && (deletedSource || scanned !== undefined || scanEntryInfo(path.join(direct, 'SKILL.md'))?.isFile());
     return {
       resolved: canonical ?? direct ?? firstHop,
       reachable: Boolean(canonical),
@@ -1928,7 +1939,7 @@ async function projectionStatus(info, mode, destination, sourceHash) {
 
 async function projectionInfo(targetPath, vaultPath, symlinkSource) {
   const info = lstatSync(targetPath, { bigint: true, throwIfNoEntry: false });
-  const link = info?.isSymbolicLink() ? symlinkInfo(targetPath, vaultPath, symlinkSource) : null;
+  const link = info?.isSymbolicLink() ? symlinkInfo(targetPath, vaultPath, { expectedSource: symlinkSource }) : null;
   let ownedSymlink = Boolean(link?.skillName);
   if (ownedSymlink && link.skillName !== path.basename(targetPath)) {
     // Compare the links themselves. Different shortcuts can point at the same skill.
