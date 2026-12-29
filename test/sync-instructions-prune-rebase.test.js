@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { newDevice, saveDevice, setGlobalInstructionsProfile } from '../src/core/device.js';
-import { commitAllIfChanged, git, gitPrivatePath } from '../src/core/git.js';
+import { commitAllIfChanged, git, gitPrivatePath, pullRebase } from '../src/core/git.js';
 import {
   assignGlobalInstructionsProfile,
   globalInstructionsVaultPath,
@@ -73,6 +73,63 @@ for (const [selected, applied] of [['shared', 'team'], ['team', 'shared']]) {
     await assert.rejects(readFile(journal), { code: 'ENOENT' });
   });
 }
+
+async function interruptedCleanup(t) {
+  const root = await tempDir(t, 'skillsync-profile-retry-');
+  const remote = path.join(root, 'remote.git');
+  const vaultPath = path.join(root, 'cleaner');
+  const controller = path.join(root, 'controller');
+  const profile = 'globals/agents/team.md';
+  const rule = 'globals/cursor/team.mdc';
+  await initGitVault(vaultPath, remote);
+  await ensureVault(vaultPath);
+  await saveDevice(vaultPath, { ...newDevice('reader'), instructions: { version: 1 } });
+  await mkdir(path.join(vaultPath, 'globals', 'agents'), { recursive: true });
+  await mkdir(path.join(vaultPath, 'globals', 'cursor'), { recursive: true });
+  await writeFile(path.join(vaultPath, profile), '# Team\n');
+  await writeFile(path.join(vaultPath, rule), 'Team rule\n');
+  await publishGitVault(vaultPath, remote, 'seed team instructions');
+  await git(['clone', remote, controller]);
+
+  const options = { vaultPath, deviceId: 'cleaner' };
+  const cleanup = await syncVault({ ...options, pushChanges: false });
+  assert.deepEqual(cleanup.prunedInstructionProfiles, ['team']);
+  await commitAllIfChanged(vaultPath, 'remove unused instructions');
+  await assignGlobalInstructionsProfile({ vaultPath: controller, deviceId: 'reader', profile: 'team' });
+  await commitAllIfChanged(controller, 'assign team to reader');
+  await git(['push'], controller);
+
+  // Stop after incorporating the assignment, before sync can restore the deleted files.
+  await pullRebase(vaultPath);
+  return { remote, vaultPath, profile, rule, options };
+}
+
+test('a --no-pull retry restores instructions assigned during cleanup before pushing', async (t) => {
+  const { remote, profile, rule, options } = await interruptedCleanup(t);
+  const retry = await syncVault({ ...options, pull: false });
+  assert.equal(retry.pushed, true);
+  assert.equal((await git(['show', `main:${profile}`], remote)).stdout, '# Team\n');
+  assert.equal((await git(['show', `main:${rule}`], remote)).stdout, 'Team rule\n');
+});
+
+test('instruction recovery preserves a blocking folder and a draft saved only in the index', async (t) => {
+  const { remote, vaultPath, profile, options } = await interruptedCleanup(t);
+  const source = path.join(vaultPath, profile);
+  const published = (await git(['rev-parse', 'main'], remote)).stdout;
+  await mkdir(path.dirname(source), { recursive: true });
+  await writeFile(source, 'Staged draft');
+  await git(['add', '--', profile], vaultPath);
+  await unlink(source);
+  await assert.rejects(syncVault({ ...options, pull: false }), /staged changes.*team\.md/);
+  assert.equal((await git(['show', `:${profile}`], vaultPath)).stdout, 'Staged draft');
+
+  await git(['restore', '--staged', '--', profile], vaultPath);
+  await mkdir(source);
+  await writeFile(path.join(source, 'notes'), 'Local notes');
+  await assert.rejects(syncVault({ ...options, pull: false }), /Cannot restore.*team\.md/);
+  assert.equal(await readFile(path.join(source, 'notes'), 'utf8'), 'Local notes');
+  assert.equal((await git(['rev-parse', 'main'], remote)).stdout, published);
+});
 
 test('sync cannot publish a new assignment whose instructions profile was already removed upstream', async (t) => {
   const root = await tempDir(t, 'skillsync-profile-deleted-upstream-');

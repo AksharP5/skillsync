@@ -222,6 +222,8 @@ If a fork fails before any device selects or reports its new profile, SkillSync 
 
 Disabling instructions on another device queues the change for its next sync. Status shows the pending disable and its last applied profile until that device applies the change.
 
+If another device selects a profile during cleanup, sync restores any missing instructions and Cursor rule before pushing. After an interruption, `sync --no-pull` retries the restore using the last fetched assignments. If a folder or a staged draft blocks the restore, sync stops and names the path. Move the folder aside or save the staged copy outside the vault and unstage that path, then retry.
+
 Repeat `--to` to import instructions to several destinations, or pass a comma-separated list. The same forms work for `--target`, `--skill`, and `--plugin` when selecting multiple items.
 
 New target names cannot contain commas. For an older target or a skill with a comma in its name, quote the value and escape each literal comma, as in `--target 'work\,old'`, `--skill 'a\,b'`, or `--exclude 'a\,b'`. If a list also matches an existing name, SkillSync asks you to disambiguate. Use `--target work --target old` for two separate targets.
