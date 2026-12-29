@@ -134,7 +134,7 @@ test('a failed attachment checkout cannot publish a partial skill on a --no-pull
   assert.equal((await git(['show', `main:${notes}`], remote)).stdout, 'Original notes\n');
 });
 
-test('a new folder blocks restoration without changing staged or unstaged drafts', async (t) => {
+test('skill recovery preserves staged drafts even after moving the blocking folder aside', async (t) => {
   const { root, vaultPath, remote } = await fixture(t, { notesFor: 'first' });
   const folder = path.join(vaultPath, 'skills', 'first');
   const notes = 'skills/first/notes.txt';
@@ -151,6 +151,10 @@ test('a new folder blocks restoration without changing staged or unstaged drafts
   assert.equal(await fs.readFile(path.join(vaultPath, notes), 'utf8'), 'Latest draft');
 
   await fs.rename(folder, path.join(root, 'draft'));
+  await assert.rejects(syncVault({ ...options, pull: false }), /staged changes.*notes\.txt/);
+  assert.equal((await git(['show', `:${notes}`], vaultPath)).stdout, 'Staged draft');
+  await assert.rejects(fs.lstat(folder), { code: 'ENOENT' });
+
   await git(['restore', '--staged', '--', notes], vaultPath);
   await syncVault(options);
   assert.equal((await git(['show', `main:${notes}`], remote)).stdout, 'Original notes\n');

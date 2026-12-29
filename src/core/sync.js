@@ -28,6 +28,7 @@ import {
   isGitRepo,
   pullRebase,
   readInventoryRevision,
+  restoreUpstreamPaths,
   savedConflicts,
   recoverPendingMatrixAssignments,
   pushWithPullRebaseRetry,
@@ -143,7 +144,7 @@ async function restoreSkillFolders(vaultPath, names) {
     }
     return destination;
   }
-  // Checkout updates the index too. Protect staged drafts before Git runs and recheck before each move.
+  // Reject occupied folders before checkout updates the index, then check again before each move.
   for (const name of names) vacantDestination(name);
   const privateRoot = await gitPrivatePath(vaultPath, 'sync');
   const separateFilesystem = (await lstat(privateRoot)).dev !== info.dev;
@@ -153,12 +154,7 @@ async function restoreSkillFolders(vaultPath, names) {
     : path.join(privateRoot, 'restore-'));
   try {
     if (separateFilesystem) await writeFile(path.join(stage, '.gitignore'), '*\n');
-    await git([
-      '--literal-pathspecs', 'checkout', '@{u}', '--pathspec-from-file=-', '--pathspec-file-nul',
-    ], vaultPath, {
-      env: { GIT_WORK_TREE: stage },
-      input: names.map((name) => `skills/${name}\0`).join(''),
-    });
+    await restoreUpstreamPaths(vaultPath, names.map((name) => `skills/${name}`), stage);
     for (const name of names) {
       await rename(path.join(stage, 'skills', name), vacantDestination(name));
     }
