@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.19.17](https://github.com/AksharP5/skillsync/compare/v0.19.16...v0.19.17) (2026-12-29)
+
+
+### Bug Fixes
+
+* let Sync now recover a conflicted skill registry ([#516](https://github.com/AksharP5/skillsync/issues/516)) ([54cb2b5](https://github.com/AksharP5/skillsync/commit/54cb2b5163482caf117bd58b518b99a7bbd2e7c5))
+* preserve staged drafts when restoring a skill after cleanup ([#513](https://github.com/AksharP5/skillsync/issues/513)) ([b4d1425](https://github.com/AksharP5/skillsync/commit/b4d142532d5fc3283cd5d244b3483678f8e5feb1))
+* restore assigned instruction profiles before a no-pull retry pushes ([#511](https://github.com/AksharP5/skillsync/issues/511)) ([ac9d0bc](https://github.com/AksharP5/skillsync/commit/ac9d0bccad4ea20a7cc2fbd8a35c142dbf3bf6e9))
+
+
+### Performance Improvements
+
+* check folder ownership when you select skills in the menu ([#514](https://github.com/AksharP5/skillsync/issues/514)) ([71b9e0a](https://github.com/AksharP5/skillsync/commit/71b9e0a1121150fcd63554659d140e65c0927614))
+* walk unchanged skill folders once when refreshing the registry ([#515](https://github.com/AksharP5/skillsync/issues/515)) ([f17fce2](https://github.com/AksharP5/skillsync/commit/f17fce20c8bce0c88db2ebbf8e3ef90c2469fe9b))
+
 ## [0.19.16](https://github.com/AksharP5/skillsync/compare/v0.19.15...v0.19.16) (2026-12-29)
 
 
