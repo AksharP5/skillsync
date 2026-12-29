@@ -82,6 +82,30 @@ test('scans resolve vault identity through aliased vault and scan roots', async 
   ]);
 });
 
+test('a shared scan only marks a direct shortcut under its own install folder as managed', async (t) => {
+  const { root, vaultPath } = await renamedSkillVault(t);
+  const options = { vaultPath, deviceId: 'local' };
+  const scanPath = path.join(root, 'scan');
+  const destination = path.join(vaultPath, 'skills', 'renamed');
+  const alias = path.join(root, 'alias');
+  await symlink(destination, alias, 'dir');
+  for (const name of ['left', 'right']) {
+    const targetPath = path.join(scanPath, name);
+    await mkdir(targetPath, { recursive: true });
+    const source = name === 'left' ? destination : alias;
+    await symlink(path.relative(targetPath, source), path.join(targetPath, 'renamed'), 'dir');
+    await addTarget({ ...options, name, targetPath, scanPath });
+  }
+
+  const { skills } = await inspectTargets(options);
+  assert.deepEqual(skills.map(({ target, path, managed }) => [target, path, managed]), [
+    ['left', 'left/renamed', true],
+    ['left', 'right/renamed', false],
+    ['right', 'left/renamed', false],
+    ['right', 'right/renamed', false],
+  ]);
+});
+
 test('scans keep frontmatter names for unmanaged paths with unrelated markers or links', async (t) => {
   const { root, vaultPath } = await renamedSkillVault(t);
   const targetPath = path.join(root, 'target');
