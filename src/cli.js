@@ -864,15 +864,14 @@ async function listSkills() {
     console.log('No skills in vault yet. Add one with: skillsync add <skill-folder>');
     return;
   }
-  const localByName = await localSkillsByName(device, new Set(names));
+  const localByName = localSkillsByName(device, new Set(names));
   for (const name of names) {
     const label = localTargetLabel(localByName.get(name));
     console.log(`${label ? '✓' : '○'} ${name}${label}`);
   }
 }
 
-// Only the TUI removal flows read `managed`; pass vaultPath to inspect each detected folder for it.
-async function localSkillsByName(device, available, vaultPath) {
+function localSkillsByName(device, available) {
   const byName = new Map();
   const globalSkills = new Set(device.global_installed);
   function entryFor(name) {
@@ -898,7 +897,6 @@ async function localSkillsByName(device, available, vaultPath) {
         targetName,
         path: skill.path,
         inVault: entry.inVault,
-        ...(vaultPath && { managed: await isManagedSkillPath({ vaultPath, device, targetName, skill }) }),
       });
     }
   }
@@ -1159,7 +1157,7 @@ async function installedCommand({ flags }) {
   const known = await requireKnownDevice(config.repoPath, deviceId, { forDisplay: true });
   const device = deviceId === config.deviceId ? await withoutLocalVendorSkills(config.repoPath, known) : known;
   const available = new Set(await vaultSkillNames(config.repoPath));
-  const localByName = await localSkillsByName(device, available);
+  const localByName = localSkillsByName(device, available);
   const isLocalDevice = deviceId === config.deviceId;
   const projectionsBySkill = isLocalDevice
     ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, deviceId, available }))
@@ -2589,7 +2587,7 @@ async function skillsScreen(config) {
     console.log('\nNo skills in vault yet. Use Add/import first.\n');
     return;
   }
-  const localByName = await localSkillsByName(device, new Set(names), config.repoPath);
+  const localByName = localSkillsByName(device, new Set(names));
   const selectionChanges = (selectedNames) => skillSelectionChanges({
     skills: names,
     selected: selectedNames,
@@ -2629,6 +2627,7 @@ async function skillsScreen(config) {
   }
 
   const localToRemove = toUninstall.map((name) => localByName.get(name));
+  await inspectSelectedTargets(config.repoPath, device, localToRemove);
   if (localToRemove.some(hasUnmanagedDetectedTargets)) {
     const confirmed = await confirm({
       message: 'Remove selected local detected skill folders from this device?',
@@ -2652,7 +2651,7 @@ async function installedScreen(config) {
   const { confirm } = await import('@inquirer/prompts');
   const registry = await refreshChangedRegistryEntries(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
-  const localByName = await localSkillsByName(device, new Set(Object.keys(registry.skills)), config.repoPath);
+  const localByName = localSkillsByName(device, new Set(Object.keys(registry.skills)));
   if (!localByName.size) {
     await promptMenu('select', {
       message: `Local skills on ${device.display_name}`,
@@ -2689,6 +2688,7 @@ async function installedScreen(config) {
   if (!action || action === 'back') return;
 
   const selectedSkills = selected.map((name) => localByName.get(name)).filter(Boolean);
+  await inspectSelectedTargets(config.repoPath, device, selectedSkills);
   if (action === 'update') {
     await updateLocalSkillsFromVault({ config, device, selectedSkills });
     return;
@@ -2706,6 +2706,16 @@ async function installedScreen(config) {
   const removedNames = await uninstallLocalSkills(config, device, selectedSkills);
   await publishLocalChanges(config, removedNames);
   if (removedNames.length) console.log(`\nRemoved ${removedNames.join(', ')} from this device.\n`);
+}
+
+async function inspectSelectedTargets(vaultPath, device, skills) {
+  for (const { name, detectedTargets } of skills) {
+    for (const target of detectedTargets) {
+      target.managed = await isManagedSkillPath({
+        vaultPath, device, targetName: target.targetName, skill: { name, path: target.path },
+      });
+    }
+  }
 }
 
 function hasUnmanagedDetectedTargets(skill) {

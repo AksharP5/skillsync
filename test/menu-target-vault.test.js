@@ -157,3 +157,30 @@ export async function confirm() {
   assert.equal(await readFile(file, 'utf8'), edited);
   assert.deepEqual((await loadLocalDevice(shown, 'local')).installed, { abcd: ['work'] });
 });
+
+test('unchecking a skill asks before removing a standalone folder created while browsing', async (t) => {
+  const { root, home, shown } = await menuFixture(t);
+  const source = await makeSkill(root, 'demo', '# Vault\n');
+  await runCli(home, ['add', source, '--target', 'codex']);
+  const destination = path.join(`${shown}-skills`, 'demo');
+  const preload = await writePromptPreload(root, `
+import { mkdir, unlink, writeFile } from 'node:fs/promises';
+const answers = ['skills', 'quit'];
+export async function select() { return answers.shift(); }
+export async function checkbox() {
+  const folder = ${JSON.stringify(destination)};
+  await unlink(folder);
+  await mkdir(folder);
+  await writeFile(folder + '/SKILL.md', '# Local draft');
+  return [];
+}
+export async function confirm({ message }) {
+  console.log(message);
+  return false;
+}
+`);
+  const { stdout } = await runCli(home, [], { nodeArgs: ['--import', preload] });
+  assert.match(stdout, /Remove selected local detected skill folders/);
+  assert.equal(await readFile(path.join(destination, 'SKILL.md'), 'utf8'), '# Local draft');
+  assert.deepEqual((await loadLocalDevice(shown, 'local')).installed.demo, ['codex']);
+});
