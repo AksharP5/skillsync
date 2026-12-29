@@ -8,6 +8,7 @@ import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
+import { addTarget, loadLocalDevice } from '../src/core/device.js';
 import { git } from '../src/core/git.js';
 import { ensureVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 
@@ -54,6 +55,28 @@ export const input = select;
 `);
   await runCli(home, [], { nodeArgs: ['--import', preload] });
   assert.deepEqual((await loadRegistry(vault)).skills, {});
+});
+
+test('Esc cancels the skill or target being added instead of answering No', async (t) => {
+  const home = await tempDir(t, 'skillsync-cancel-');
+  const vault = path.join(home, 'vault');
+  await initGitVault(vault, path.join(home, 'remote.git'));
+  await ensureVault(vault);
+  await writeCliConfig(home, vault, 'local');
+  await addTarget({ vaultPath: vault, deviceId: 'local', name: 'codex', targetPath: path.join(home, 'codex') });
+  const source = await makeSkill(home, 'draft');
+  const preload = await writePromptPreload(home, `
+const choices = ['add', 'targets', 'add', 'quit'];
+const inputs = ${JSON.stringify([source, 'claude', path.join(home, 'claude'), ''])};
+export async function select() { return choices.shift(); }
+export async function input() { return inputs.shift(); }
+export async function confirm() {
+  throw Object.assign(Error('cancelled'), { name: 'CancelPromptError' });
+}
+`);
+  await runCli(home, [], { nodeArgs: ['--import', preload] });
+  assert.deepEqual((await loadRegistry(vault)).skills, {});
+  assert.deepEqual(Object.keys((await loadLocalDevice(vault, 'local')).targets), ['codex']);
 });
 
 test('the menu survives an empty vault, a cancelled answer and a wrong skill folder', async (t) => {
