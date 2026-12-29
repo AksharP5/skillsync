@@ -43,6 +43,25 @@ async function countReads(t, files, operation) {
   return reads;
 }
 
+test('a repeat registry refresh walks an unchanged skill once and notices new files', async (t) => {
+  const { vaultPath, notes } = await createVault(t);
+  const skill = path.dirname(notes);
+  settleFiles(t);
+  const refresh = () => refreshChangedRegistryEntries(vaultPath);
+  const before = await refresh();
+  let visits = 0;
+  const same = await scopedMock(t, 'readdirSync', (read, directory, ...args) => {
+    if (path.resolve(directory) === skill) visits++;
+    return read(directory, ...args);
+  }, refresh);
+  assert.equal(visits, 1);
+  assert.deepEqual(same, before);
+
+  await writeFile(path.join(skill, 'extra.md'), 'Another file\n');
+  assert.notEqual((await refresh()).skills.demo.hash, before.skills.demo.hash);
+  await checkVault(vaultPath);
+});
+
 test('a fresh vault check reads small skill files once and still validates files Git ignores', async (t) => {
   const { vaultPath, notes } = await createVault(t);
   const settings = path.join(path.dirname(notes), 'settings.json');
