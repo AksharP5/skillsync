@@ -71,7 +71,7 @@ export async function confirm() { return false; }
   assert.match(stdout, /demo: added/i);
 });
 
-test('Sync now recovers a conflicted registry after applying a stash', async (t) => {
+async function applyConflictingStash(t) {
   const home = await tempDir(t, 'skillsync-menu-sync-');
   const vault = path.join(home, 'vault');
   const remote = path.join(home, 'remote.git');
@@ -92,17 +92,23 @@ test('Sync now recovers a conflicted registry after applying a stash', async (t)
   await git(['push'], vault);
   await assert.rejects(git(['stash', 'apply'], vault));
   assert.equal((await git(['diff', '--name-only', '--diff-filter=U'], vault)).stdout, 'registry.json\n');
+  return { home, vault, remote, stash };
+}
 
-  const preload = await writePromptPreload(home, `
-const answers = ['sync', 'quit'];
+for (const choice of ['sync', 'matrix', 'devices']) {
+  test(`the ${choice} menu recovers a conflicted registry after applying a stash`, async (t) => {
+    const { home, vault, remote, stash } = await applyConflictingStash(t);
+    const preload = await writePromptPreload(home, `
+const answers = [${JSON.stringify(choice)}, null];
 export async function select() { return answers.shift(); }
 `);
-  const { stdout } = await runCli(home, [], { nodeArgs: ['--import', preload] });
-  assert.match(stdout, /Synced and pushed changes/);
-  assert.equal((await git(['status', '--porcelain'], vault)).stdout, '');
-  assert.deepEqual(await git(['rev-parse', 'refs/stash'], vault), stash);
-  const registry = JSON.parse((await git(['show', 'main:registry.json'], remote)).stdout);
-  assert.deepEqual(Object.keys(registry.skills).sort(), ['published', 'stashed']);
-  assert.equal((await git(['show', 'main:skills/stashed/SKILL.md'], remote)).stdout, '# Stashed\n');
-  assert.equal((await git(['show', 'main:skills/published/SKILL.md'], remote)).stdout, '# Published\n');
-});
+    const { stdout } = await runCli(home, [], { nodeArgs: ['--import', preload] });
+    if (choice === 'sync') assert.match(stdout, /Synced and pushed changes/);
+    assert.equal((await git(['status', '--porcelain'], vault)).stdout, '');
+    assert.deepEqual(await git(['rev-parse', 'refs/stash'], vault), stash);
+    const registry = JSON.parse((await git(['show', 'main:registry.json'], remote)).stdout);
+    assert.deepEqual(Object.keys(registry.skills).sort(), ['published', 'stashed']);
+    assert.equal((await git(['show', 'main:skills/stashed/SKILL.md'], remote)).stdout, '# Stashed\n');
+    assert.equal((await git(['show', 'main:skills/published/SKILL.md'], remote)).stdout, '# Published\n');
+  });
+}
