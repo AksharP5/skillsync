@@ -20,6 +20,7 @@ import {
   initializeLocalPathState,
   listDevices,
   loadLocalDevice,
+  localDeviceForReport,
   managedProjections,
   migrateLegacyLocalPathState,
   previewSkillSync,
@@ -36,7 +37,6 @@ import {
   uninstallSkill,
   uninstallSkills,
   validateRequestedTargets,
-  withoutLocalVendorSkills,
 } from './core/device.js';
 import { checkSkillFolder, checkVault, checkVaultForPush, inspectVault } from './core/check.js';
 import {
@@ -1155,12 +1155,12 @@ async function installedCommand({ flags }) {
   const config = await configured();
   const deviceId = requestedDeviceId(config, flags);
   const known = await requireKnownDevice(config.repoPath, deviceId, { forDisplay: true });
-  const device = deviceId === config.deviceId ? await withoutLocalVendorSkills(config.repoPath, known) : known;
+  const isLocalDevice = deviceId === config.deviceId;
+  const device = isLocalDevice ? await localDeviceForReport(config.repoPath, known) : known;
   const available = new Set(await vaultSkillNames(config.repoPath));
   const localByName = localSkillsByName(device, available);
-  const isLocalDevice = deviceId === config.deviceId;
   const projectionsBySkill = isLocalDevice
-    ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, deviceId, available }))
+    ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, device, available }))
     : new Map();
   if (!localByName.size) {
     console.log(`No skills are recorded for ${device.display_name}.`);
