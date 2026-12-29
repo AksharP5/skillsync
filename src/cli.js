@@ -20,6 +20,7 @@ import {
   initializeLocalPathState,
   listDevices,
   loadLocalDevice,
+  localDeviceForReport,
   managedProjections,
   migrateLegacyLocalPathState,
   previewSkillSync,
@@ -36,7 +37,6 @@ import {
   uninstallSkill,
   uninstallSkills,
   validateRequestedTargets,
-  withoutLocalVendorSkills,
 } from './core/device.js';
 import { checkSkillFolder, checkVault, checkVaultForPush, inspectVault } from './core/check.js';
 import {
@@ -1157,12 +1157,12 @@ async function installedCommand({ flags }) {
   const config = await configured();
   const deviceId = requestedDeviceId(config, flags);
   const known = await requireKnownDevice(config.repoPath, deviceId, { forDisplay: true });
-  const device = deviceId === config.deviceId ? await withoutLocalVendorSkills(config.repoPath, known) : known;
+  const isLocalDevice = deviceId === config.deviceId;
+  const device = isLocalDevice ? await localDeviceForReport(config.repoPath, known) : known;
   const available = new Set(await vaultSkillNames(config.repoPath));
   const localByName = localSkillsByName(device, available);
-  const isLocalDevice = deviceId === config.deviceId;
   const projectionsBySkill = isLocalDevice
-    ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, deviceId, available }))
+    ? projectionDetailsBySkill(await managedProjections({ vaultPath: config.repoPath, device, available }))
     : new Map();
   if (!localByName.size) {
     console.log(`No skills are recorded for ${device.display_name}.`);
@@ -2550,12 +2550,11 @@ async function runUi() {
     });
     if (!choice || choice === 'quit') return;
     try {
-      // Sync resolves Git conflicts before reading the registry. Scan leaves it untouched.
-      if (choice === 'scan' || choice === 'sync') {
-        await runCommand([choice], config);
-        continue;
+      // Sync now, Skill matrix and Devices all sync first, which can repair a conflicted registry.
+      if (['skills', 'targets', 'settings', 'add', 'import-local'].includes(choice)) {
+        await refreshChangedRegistryEntries(config.repoPath);
       }
-      if (choice !== 'installed') await refreshChangedRegistryEntries(config.repoPath);
+      if (choice === 'scan' || choice === 'sync') await runCommand([choice], config);
       if (choice === 'skills') await skillsScreen(config);
       if (choice === 'installed') await installedScreen(config);
       if (choice === 'matrix') await matrixScreen(config);

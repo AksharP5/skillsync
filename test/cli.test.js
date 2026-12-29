@@ -772,6 +772,37 @@ test('installed command shows concrete paths for managed symlink projections', a
   assert.match(stdout, new RegExp(`codex: ${target.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/bog-hyperframes -> ${path.join(vault, 'skills', 'bog-hyperframes').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
 });
 
+test('installed uses the same assignment for a skill label and its path during a concurrent change', async (t) => {
+  const { home, vault, deviceId, target } = await linkedSkillVault(t, 'notes', '# Notes\n');
+  await addTarget({ vaultPath: vault, deviceId, name: 'claude', targetPath: path.join(home, '.claude', 'skills') });
+  const manifest = path.join(vault, 'devices', `${deviceId}.json`);
+  const preload = path.join(home, 'switch-target.mjs');
+  await writeFile(preload, `
+import fs from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
+const read = fs.readFile;
+fs.readFile = async (file, ...args) => {
+  const contents = await read(file, ...args);
+  if (file === ${JSON.stringify(manifest)}) {
+    fs.readFile = read;
+    syncBuiltinESMExports();
+    const next = JSON.parse(contents);
+    next.generation++;
+    next.installed.notes = ['claude'];
+    await fs.writeFile(file, JSON.stringify(next));
+  }
+  return contents;
+};
+syncBuiltinESMExports();
+`);
+  const { stdout } = await runCli(home, ['installed'], { nodeArgs: ['--import', preload] });
+  assert.match(stdout, /notes  \[managed: codex/);
+  assert.ok(stdout.includes(`-> codex: ${path.join(target, 'notes')}`), stdout);
+  const next = await runCli(home, ['installed']);
+  assert.match(next.stdout, /notes  \[managed: claude/);
+  assert.match(next.stdout, /-> claude: .*notes \(missing/);
+});
+
 test('installed command marks missing managed projections', async (t) => {
   const { home, target } = await linkedSkillVault(t, 'paper-mcp', '# Paper\n');
   await rm(path.join(target, 'paper-mcp'));

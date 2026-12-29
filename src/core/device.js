@@ -270,9 +270,8 @@ export async function requireLocalPathState(vaultPath, deviceId) {
 }
 
 // The shared report keeps only names; this device's private report marks plugin and account-sync skills.
-export async function withoutLocalVendorSkills(vaultPath, device) {
-  const local = await readLocalPathState(vaultPath, device.device_id);
-  if (!local) return device;
+export async function localDeviceForReport(vaultPath, device) {
+  const local = await requireLocalPathState(vaultPath, device.device_id);
   // A standalone copy in the same target keeps its shared entry.
   const vendorOnly = new Map(Object.entries(local.detected).map(([targetName, skills]) => {
     const standalone = new Set(skills.filter((skill) => !skill.vendor).map((skill) => skill.name));
@@ -280,6 +279,7 @@ export async function withoutLocalVendorSkills(vaultPath, device) {
   }));
   return {
     ...device,
+    targets: local.targets,
     detected: Object.fromEntries(Object.entries(device.detected).map(([targetName, skills]) => [
       targetName, skills.filter((skill) => !vendorOnly.get(targetName)?.has(skill.name)),
     ])),
@@ -1396,8 +1396,8 @@ export async function managedProjections(options) {
   return withVaultContentCache(options.vaultPath, () => inspectManagedProjections(options));
 }
 
-async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId(), available }) {
-  const device = await loadLocalDevice(vaultPath, deviceId);
+async function inspectManagedProjections({ vaultPath, deviceId = defaultDeviceId(), device, available }) {
+  device ??= await loadLocalDevice(vaultPath, deviceId);
   available ??= new Set(await vaultSkillNames(vaultPath));
   const projections = [];
 
