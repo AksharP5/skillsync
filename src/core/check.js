@@ -210,15 +210,20 @@ function validationError(label, errors) {
 }
 
 export async function checkSkillFolder(sourcePath) {
+  const files = await inspectSkillFolder(sourcePath);
+  return { files: files.length };
+}
+
+export async function inspectSkillFolder(sourcePath) {
   const root = path.resolve(sourcePath);
-  const rootInfo = await pathInfo(root);
+  const rootInfo = lstatSync(root, { throwIfNoEntry: false });
   const errors = [];
   if (!rootInfo?.isDirectory() || rootInfo.isSymbolicLink()) {
     throw validationError('Skill check', [`Skill path must be a regular directory: ${root}`]);
   }
 
   const skillFile = path.join(root, 'SKILL.md');
-  const skillInfo = await pathInfo(skillFile);
+  const skillInfo = lstatSync(skillFile, { throwIfNoEntry: false });
   if (!skillInfo?.isFile() || skillInfo.isSymbolicLink()) {
     errors.push(`Skill folder must contain a regular SKILL.md file: ${root}`);
   }
@@ -229,7 +234,7 @@ export async function checkSkillFolder(sourcePath) {
   });
   errors.push(...inspected.errors, ...await inspectSmallSkillFiles(root, inspected.skills));
   if (errors.length) throw validationError('Skill check', errors);
-  return { files: inspected.paths.length };
+  return inspected.skills.get('') ?? [];
 }
 
 async function readRequiredJson(vaultPath, relative, errors) {
