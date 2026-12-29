@@ -1646,9 +1646,29 @@ export async function isManagedSkillPath({ vaultPath, device, targetName, skill 
   const installRoot = expandHome(target.path);
   if (parent !== installRoot && realpathOrResolve(parent) !== realpathOrResolve(installRoot)) return false;
   if (ownership?.has(detectedPath)) return ownership.get(detectedPath);
+  return isManagedProjection(detectedPath, vaultPath, skill.name);
+}
+
+async function isManagedProjection(detectedPath, vaultPath, name) {
   const info = await projectionInfo(detectedPath, vaultPath);
-  if (info.ownedSymlink) return path.basename(info.resolved) === skill.name;
-  return info.ownedCopy && path.basename(detectedPath) === skill.name;
+  if (info.ownedSymlink) return path.basename(info.resolved) === name;
+  return info.ownedCopy && path.basename(detectedPath) === name;
+}
+
+export async function unmanagedSkillFolders({ vaultPath, targets, skills }) {
+  if (!skills.length) return skills;
+  const roots = new Set(Object.values(targets).map((target) => realpathOrResolve(expandHome(target.path))));
+  if (!roots.size) return skills;
+  const inTarget = new Map();
+  const unmanaged = [];
+  for (const skill of skills) {
+    const parent = path.dirname(skill.path);
+    if (!inTarget.has(parent)) inTarget.set(parent, roots.has(realpathOrResolve(parent)));
+    // A renamed projection can still carry the original name in its frontmatter.
+    if (inTarget.get(parent) && await isManagedProjection(skill.path, vaultPath, path.basename(skill.path))) continue;
+    unmanaged.push(skill);
+  }
+  return unmanaged;
 }
 
 export async function inspectTargets({ vaultPath, deviceId = defaultDeviceId(), available }) {
