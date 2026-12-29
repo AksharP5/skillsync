@@ -413,7 +413,7 @@ async function sync({
   // A device may assign or report a swept skill before the deletion is pushed; the
   // rebase cannot see that, so bring the skill back from the remote.
   async function restoreReferencedSweptSkills() {
-    if (!sweptPath) return;
+    if (!sweptPath || !await pathInfo(sweptPath)) return;
     await withVaultReferences(vaultPath, async () => {
       const swept = await readSweptSkills(sweptPath);
       if (!swept.length) return;
@@ -464,10 +464,10 @@ async function sync({
   }
   if (pull && await isGitRepo(vaultPath)) {
     await pullChanges();
-  } else if (pushChanges && sweptPath && await pathInfo(sweptPath)) {
-    // A previous pull may have fetched new assignments but failed to restore their skills.
+  } else if (pushChanges && sweptPath) {
+    // A previous pull may have incorporated assignments but stopped before restoring their files.
     // A --no-pull retry can push immediately, without a rejected push to trigger recovery.
-    await restoreReferencedSweptSkills();
+    await restoreSweptItems();
   }
   let pluginsReconciled = false;
   async function reconcileLocalState() {

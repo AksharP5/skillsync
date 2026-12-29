@@ -67,7 +67,6 @@ export const removeGlobalInstructionsPath = instructionCommand(unlinkPath);
 export const applyGlobalInstructions = instructionMutation(applyInstructions);
 export const disableGlobalInstructions = instructionCommand(disableInstructions);
 export const enableGlobalInstructions = instructionCommand(enableInstructions);
-export const restoreReferencedSweptInstructionProfiles = instructionMutation(restoreSweptProfiles);
 
 export function sweepUnusedGlobalInstructionProfiles(vaultPath) {
   return withInstructionMutation(vaultPath, () => sweepUnusedProfiles(vaultPath));
@@ -543,10 +542,10 @@ async function sweepUnusedProfiles(vaultPath) {
   });
 }
 
-function restoreSweptProfiles({ vaultPath }) {
-  return withVaultReferences(vaultPath, async () => {
-    const journal = await gitPrivatePath(vaultPath, SWEPT_PROFILES_FILE);
-    if (!journal) return [];
+export async function restoreReferencedSweptInstructionProfiles({ vaultPath }) {
+  const journal = await gitPrivatePath(vaultPath, SWEPT_PROFILES_FILE);
+  if (!journal || !await pathInfo(journal)) return [];
+  return withInstructionMutation(vaultPath, () => withVaultReferences(vaultPath, async () => {
     const swept = await readSweptProfiles(journal);
     if (!swept.length) return [];
     const used = await referencedInstructionProfiles(vaultPath);
@@ -557,6 +556,7 @@ function restoreSweptProfiles({ vaultPath }) {
     const upstream = new Set(stdout.split('\0'));
     const pending = [];
     const restored = [];
+    const missing = [];
     for (const profile of swept) {
       const source = globalInstructionsVaultPath('', profile).split(path.sep).join('/');
       if (!upstream.has(source)) continue;
@@ -565,19 +565,29 @@ function restoreSweptProfiles({ vaultPath }) {
         continue;
       }
       const cursor = cursorRuleVaultPath('', profile).split(path.sep).join('/');
-      const missing = [];
+      const before = missing.length;
       for (const file of [source, cursor]) {
-        if (upstream.has(file) && !await pathInfo(path.join(vaultPath, file))) missing.push(file);
+        if (!upstream.has(file)) continue;
+        const info = await pathInfo(path.join(vaultPath, file));
+        if (info && !info.isFile()) throw new Error(`Cannot restore ${file}. Move the existing path aside and retry sync.`);
+        if (!info) missing.push(file);
       }
-      if (missing.length) {
-        await git(['--literal-pathspecs', 'checkout', '@{u}', '--', ...missing], vaultPath);
-        restored.push(profile);
-      }
+      if (missing.length > before) restored.push(profile);
+    }
+    // Checkout writes the index too. A missing file can still have a staged draft.
+    for (let i = 0; i < missing.length; i += 128) {
+      const files = missing.slice(i, i + 128);
+      const { stdout: staged } = await git([
+        '--literal-pathspecs', 'diff', '--cached', '--no-renames', '--diff-filter=d',
+        '--name-only', '-z', '@{u}', '--', ...files,
+      ], vaultPath);
+      if (staged) throw new Error(`Save the staged changes to ${staged.split('\0')[0]} before retrying sync.`);
+      await git(['--literal-pathspecs', 'checkout', '@{u}', '--', ...files], vaultPath);
     }
     if (pending.length) await writePrivateJson(journal, pending);
     else await rm(journal, { force: true });
     return restored;
-  });
+  }));
 }
 
 export async function inspectGlobalInstructions({
