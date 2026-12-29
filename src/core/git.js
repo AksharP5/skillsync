@@ -871,6 +871,25 @@ export async function finishInterruptedPull(repoPath, resolveConflicts) {
   });
 }
 
+// Checkout writes the index even when the files go to a temporary worktree.
+// Expected deletions are safe to undo. Any other staged difference could be the only copy of a draft.
+export async function restoreUpstreamPaths(repoPath, paths, workTree) {
+  if (!paths.length) return;
+  for (let i = 0; i < paths.length; i += 128) {
+    const { stdout } = await git([
+      '--literal-pathspecs', 'diff', '--cached', '--no-renames', '--diff-filter=d',
+      '--name-only', '-z', '@{u}', '--', ...paths.slice(i, i + 128),
+    ], repoPath);
+    if (stdout) throw new Error(`Save the staged changes to ${stdout.split('\0')[0]} before retrying sync.`);
+  }
+  await git([
+    '--literal-pathspecs', 'checkout', '@{u}', '--pathspec-from-file=-', '--pathspec-file-nul',
+  ], repoPath, {
+    env: workTree ? { GIT_WORK_TREE: workTree } : undefined,
+    input: `${paths.join('\0')}\0`,
+  });
+}
+
 export async function push(repoPath) {
   if (!await isGitRepo(repoPath)) return;
   await networkGit(['push'], repoPath);

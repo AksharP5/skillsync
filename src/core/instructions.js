@@ -37,7 +37,9 @@ import {
   writePrivateJson,
   xdgConfigHome,
 } from './fs.js';
-import { commandExists, git, gitPrivatePath, withGitPathCache, withVaultReferences } from './git.js';
+import {
+  commandExists, git, gitPrivatePath, restoreUpstreamPaths, withGitPathCache, withVaultReferences,
+} from './git.js';
 import { withDirectoryLease } from './lease.js';
 
 // Keep profile creation, assignment, projection and pruning serialized in this vault.
@@ -574,16 +576,7 @@ export async function restoreReferencedSweptInstructionProfiles({ vaultPath }) {
       }
       if (missing.length > before) restored.push(profile);
     }
-    // Checkout writes the index too. A missing file can still have a staged draft.
-    for (let i = 0; i < missing.length; i += 128) {
-      const files = missing.slice(i, i + 128);
-      const { stdout: staged } = await git([
-        '--literal-pathspecs', 'diff', '--cached', '--no-renames', '--diff-filter=d',
-        '--name-only', '-z', '@{u}', '--', ...files,
-      ], vaultPath);
-      if (staged) throw new Error(`Save the staged changes to ${staged.split('\0')[0]} before retrying sync.`);
-      await git(['--literal-pathspecs', 'checkout', '@{u}', '--', ...files], vaultPath);
-    }
+    await restoreUpstreamPaths(vaultPath, missing);
     if (pending.length) await writePrivateJson(journal, pending);
     else await rm(journal, { force: true });
     return restored;
