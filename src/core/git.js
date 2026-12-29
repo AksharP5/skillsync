@@ -129,6 +129,58 @@ export async function git(args, cwd, { env, ...options } = {}) {
   return run('git', args, { cwd, ...options, env: gitEnvironment(env) });
 }
 
+/** Read a history in one Git process, keeping only the current blob in memory. */
+export async function readGitBlobs(root, entries, inspect) {
+  let index = 0;
+  let header = '';
+  let remaining = null;
+  let parts = [];
+  let failure;
+  function read(chunk) {
+    // git cat-file --batch writes "<id> blob <byte count>\n<bytes>\n" per request.
+    while (chunk.length) {
+      if (remaining === null) {
+        const newline = chunk.indexOf(10);
+        if (newline < 0) {
+          header += chunk.toString('ascii');
+          return;
+        }
+        const [id, type, length] = (header + chunk.toString('ascii', 0, newline)).split(' ');
+        if (id !== entries[index]?.blob || type !== 'blob' || !/^\d+$/.test(length)) {
+          throw new Error('Unexpected response while reading Git blobs');
+        }
+        header = '';
+        remaining = Number(length);
+        chunk = chunk.subarray(newline + 1);
+      }
+      if (chunk.length <= remaining) {
+        parts.push(chunk);
+        remaining -= chunk.length;
+        return;
+      }
+      if (chunk[remaining] !== 10) throw new Error('Missing Git blob terminator');
+      parts.push(chunk.subarray(0, remaining));
+      inspect(entries[index++], parts.length === 1 ? parts[0] : Buffer.concat(parts));
+      parts = [];
+      chunk = chunk.subarray(remaining + 1);
+      remaining = null;
+    }
+  }
+  await git(['cat-file', '--batch'], root, {
+    input: entries.map(({ blob }) => `${blob}\n`).join(''),
+    onStdout(chunk) {
+      if (failure) return;
+      try {
+        read(chunk);
+      } catch (error) {
+        failure = error;
+      }
+    },
+  });
+  if (failure) throw failure;
+  if (index !== entries.length || header) throw new Error('Incomplete response while reading Git blobs');
+}
+
 const STALL_SECONDS = 60;
 
 // Git waits forever on a connection that died without closing, such as after a laptop sleeps, and the
@@ -851,10 +903,11 @@ export async function pushWithPullRebaseRetry(repoPath, { beforePush, pull = () 
 export async function hasLocalCommitsToPush(repoPath) {
   if (!await isGitRepo(repoPath)) return false;
   try {
-    const { stdout } = await git(['rev-list', '--count', '@{u}..HEAD'], repoPath);
-    return Number(stdout.trim()) > 0;
-  } catch {
-    return false;
+    const { stdout } = await git(['rev-list', '--max-count=1', '@{u}..HEAD'], repoPath);
+    return Boolean(stdout.trim());
+  } catch (error) {
+    // Only a successful comparison can authorize clearing pending cleanup.
+    throw new Error(`Cannot check for unpushed commits in ${repoPath}. Check the branch's upstream and retry sync.\n${error.message}`, { cause: error });
   }
 }
 
