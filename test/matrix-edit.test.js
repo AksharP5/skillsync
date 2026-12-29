@@ -11,7 +11,7 @@ import { cliEnv, runCli, writeCliConfig } from '../test-support/cli.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { addTarget, newDevice, saveDevice, setSkillTargets } from '../src/core/device.js';
-import { rebuildRegistry } from '../src/core/registry.js';
+import { rebuildRegistry, setVaultPolicy } from '../src/core/registry.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -171,6 +171,23 @@ test('matrix checks every staged cell before applying any assignment', async (t)
   assert.deepEqual(local.installed, { demo: ['claude'] });
   assert.deepEqual(local, upstream);
   assert.deepEqual(published, upstream);
+});
+
+test('matrix cleanup notice omits a skill assigned elsewhere during the edit', async (t) => {
+  const { edit, git, remote } = await fixture(t, {
+    initialTargets: ['codex'],
+    staged: { demo: [], another: [] },
+    async prepareState(vaultPath) {
+      await setVaultPolicy({ vaultPath, name: 'delete_unassigned_skills', enabled: true });
+      await setSkillTargets({ vaultPath, deviceId: 'controller', skillName: 'another', targets: ['global'] });
+    },
+    upstream: `await setSkillTargets({ vaultPath, deviceId: 'controller', skillName: 'demo', targets: ['global'] });`,
+  });
+
+  const { stdout } = await edit();
+  const controller = JSON.parse((await git(['show', 'main:devices/controller.json'], remote)).stdout);
+  assert.deepEqual(controller.global_installed, ['demo']);
+  assert.match(stdout, /will remove them from the vault: another\./);
 });
 
 test('matrix applies a staged cell while preserving an unrelated upstream assignment', async (t) => {

@@ -3089,6 +3089,24 @@ async function applyMatrixDraft({ config, changes }) {
   return publishLocalChanges(config, changes.map(({ skillName }) => skillName));
 }
 
+async function reportUnassignedSkills(vaultPath, changes, prunedSkills) {
+  const removed = new Set(changes.filter((change) => !change.after.length).map((change) => change.skillName));
+  for (const name of prunedSkills) removed.delete(name);
+  if (!removed.size) return;
+
+  // Sync may have picked up assignments that weren't in the editor's draft.
+  for (const device of await listDevices(vaultPath)) {
+    for (const name of assignedSkillNames(device)) removed.delete(name);
+  }
+  if (!removed.size) return;
+
+  const names = [...removed].join(', ');
+  const { policies } = await loadVaultConfig(vaultPath);
+  console.log(policies.delete_unassigned_skills
+    ? `Once every device reports these skills absent, SkillSync will remove them from the vault: ${names}.`
+    : `These skills now have no assignments but remain in the vault because automatic cleanup is off: ${names}.`);
+}
+
 async function matrixEditorScreen(config, { syncFirst = true } = {}) {
   if (!process.stdin.isTTY) {
     throw new Error('The matrix editor needs an interactive terminal. Run: skillsync matrix --edit');
@@ -3156,20 +3174,11 @@ async function matrixEditorScreen(config, { syncFirst = true } = {}) {
       });
       if (!confirmed) continue;
       const result = await applyMatrixDraft({ config, changes });
-      const removedEverywhere = [...new Set(changes
-        .filter((change) => !change.after.length)
-        .map((change) => change.skillName))]
-        .filter((skillName) => !draftDevices.some((device) => skillAssignmentTargets(device, skillName).length));
       console.log('\nMatrix changes saved.');
       if (changes.some((change) => change.deviceId !== config.deviceId)) {
         console.log('Remote device changes will apply automatically on their next sync.');
       }
-      if (removedEverywhere.length) {
-        const vaultConfig = await loadVaultConfig(config.repoPath);
-        console.log(vaultConfig.policies.delete_unassigned_skills
-          ? `Once every device reports these skills absent, SkillSync will remove them from the vault: ${removedEverywhere.join(', ')}.`
-          : `These skills now have no assignments but remain in the vault because automatic cleanup is off: ${removedEverywhere.join(', ')}.`);
-      }
+      await reportUnassignedSkills(config.repoPath, changes, result.prunedSkills);
       if (result.prunedSkills?.length) {
         console.log(`Removed unused vault skills: ${result.prunedSkills.join(', ')}.`);
       }
