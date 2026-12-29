@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.19.16](https://github.com/AksharP5/skillsync/compare/v0.19.15...v0.19.16) (2026-12-29)
+
+
+### Bug Fixes
+
+* keep cleanup recoverable when Git cannot confirm a push ([#506](https://github.com/AksharP5/skillsync/issues/506)) ([d14045f](https://github.com/AksharP5/skillsync/commit/d14045f02ee9f4fc6fdcb2231d72effb1aac01be))
+
+
+### Performance Improvements
+
+* check pending plugin reports and instruction assignments in one Git batch ([#507](https://github.com/AksharP5/skillsync/issues/507)) ([713524d](https://github.com/AksharP5/skillsync/commit/713524d6f23ef0b19d52df61cc6465a8b37ed62c))
+* check small skill files while hashing them ([#509](https://github.com/AksharP5/skillsync/issues/509)) ([4ea93d2](https://github.com/AksharP5/skillsync/commit/4ea93d2a7a5b81400710d45914233a7b44786642))
+* reuse shortcut and copy checks in scan reports ([#508](https://github.com/AksharP5/skillsync/issues/508)) ([38888e6](https://github.com/AksharP5/skillsync/commit/38888e68d1b96a396138cf7a454d58d33168d4c7))
+
 ## [0.19.15](https://github.com/AksharP5/skillsync/compare/v0.19.14...v0.19.15) (2026-12-27)
 
 
