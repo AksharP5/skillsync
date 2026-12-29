@@ -356,6 +356,8 @@ Append `#branch` or `#tag` to select a Git ref. For example, `skillsync add team
 
 Use `--list` to preview the skills in a Git source without adding anything to your vault. Use `--no-install` to skip choosing an install destination as part of `add`.
 
+When adding a skill, press Esc at the target picker to cancel the entire add. To save the skill in the vault without installing it, answer **No** to the install prompt or clear all targets and press Enter.
+
 Install a vaulted skill on this device:
 
 ```bash
