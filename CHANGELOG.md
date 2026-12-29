@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.19.18](https://github.com/AksharP5/skillsync/compare/v0.19.17...v0.19.18) (2026-12-29)
+
+
+### Bug Fixes
+
+* check saved assignments before announcing matrix cleanup ([#521](https://github.com/AksharP5/skillsync/issues/521)) ([36c0c87](https://github.com/AksharP5/skillsync/commit/36c0c878a5fb5a8a481517120ab0b455708b1eb7))
+* keep installed skill labels and paths on the same assignment ([#518](https://github.com/AksharP5/skillsync/issues/518)) ([c1ecc46](https://github.com/AksharP5/skillsync/commit/c1ecc46b1662847cebd857d836fce142c47bafc2))
+* let Skill matrix and Devices recover registry conflicts ([#517](https://github.com/AksharP5/skillsync/issues/517)) ([cffa53c](https://github.com/AksharP5/skillsync/commit/cffa53c4ea2e5398fbbfbd7c18b5b9da2ffb8803))
+
+
+### Performance Improvements
+
+* print the skill list together and skip sorting unused paths ([#519](https://github.com/AksharP5/skillsync/issues/519)) ([c20d688](https://github.com/AksharP5/skillsync/commit/c20d6883b1e4868eeff69c68778e031ee1185fb3))
+
 ## [0.19.17](https://github.com/AksharP5/skillsync/compare/v0.19.16...v0.19.17) (2026-12-29)
 
 
