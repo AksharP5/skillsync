@@ -1855,6 +1855,7 @@ async function addSkill({ args: [source], flags, config: menuConfig }) {
   const targets = await chooseInstallTargets(config, flags);
   if (targets === null) return;
   const plan = await planSkillAdd({ config, sourcePath, name: flags['--name'], flags, targets });
+  if (menuConfig && plan.action !== 'skip') await refreshChangedRegistryEntries(config.repoPath);
   const result = await applySkillAdd(config, plan);
   await publishSkillAdds(config, [result]);
   console.log(resultSummary(result));
@@ -1897,6 +1898,7 @@ async function addRemoteSkills(source, flags, menuConfig) {
     const config = await configured({ config: menuConfig });
     const targets = await chooseInstallTargets(config, flags);
     if (targets === null) return;
+    if (menuConfig) await refreshChangedRegistryEntries(config.repoPath);
     const results = await addSkills({
       config,
       flags,
@@ -1937,6 +1939,7 @@ async function importSkills({ args: [agent], flags, config: menuConfig }) {
       choices: found.map((skill) => ({ name: `${skill.name} (${skill.relative})`, value: skill })),
     }, []);
   }
+  if (menuConfig && selected.length) await refreshChangedRegistryEntries(config.repoPath);
   const skills = [];
   for (const { name, path: sourcePath } of selected) {
     const targets = await targetsMatchingSourcePath({
@@ -2084,6 +2087,7 @@ async function deviceCommand({ subcommand, args: [deviceId] }) {
 
 async function target({ subcommand, args: [name, value], flags, config: menuConfig }) {
   const config = await configured({ config: menuConfig });
+  if (menuConfig) await refreshChangedRegistryEntries(config.repoPath);
   const targetOptions = { vaultPath: config.repoPath, deviceId: config.deviceId, name };
   let message;
   if (subcommand === 'add') {
@@ -2551,10 +2555,6 @@ async function runUi() {
     });
     if (!choice || choice === 'quit') return;
     try {
-      // Sync now, Skill matrix and Devices all sync first, which can repair a conflicted registry.
-      if (['skills', 'targets', 'settings', 'add', 'import-local'].includes(choice)) {
-        await refreshChangedRegistryEntries(config.repoPath);
-      }
       if (choice === 'scan' || choice === 'sync') await runCommand([choice], config);
       if (choice === 'skills') await skillsScreen(config);
       if (choice === 'installed') await installedScreen(config);
@@ -2584,7 +2584,7 @@ async function runUi() {
 
 async function skillsScreen(config) {
   const { confirm } = await import('@inquirer/prompts');
-  const registry = await loadRegistry(config.repoPath);
+  const registry = await refreshChangedRegistryEntries(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const names = Object.keys(registry.skills).sort();
   if (!names.length) {
@@ -3304,8 +3304,8 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
 
 async function targetsScreen(config) {
   const { confirm } = await import('@inquirer/prompts');
-  const device = await loadLocalDevice(config.repoPath, config.deviceId);
-  const choices = Object.entries(device.targets).map(([name, targetConfig]) => ({
+  const { targets } = await requireLocalPathState(config.repoPath, config.deviceId);
+  const choices = Object.entries(targets).map(([name, targetConfig]) => ({
     name: `${name}: ${targetConfig.path} (${targetConfig.mode})${targetConfig.scan_path ? ` scan ${targetConfig.scan_path}` : ''} [auto-adopt ${targetConfig.auto_import ? 'on' : 'off'}]`,
     value: `target:${name}`,
   })).concat([
@@ -3341,7 +3341,7 @@ async function targetsScreen(config) {
     });
   } else if (choice.startsWith('target:')) {
     const name = choice.slice('target:'.length);
-    const targetConfig = device.targets[name];
+    const targetConfig = targets[name];
     const action = await promptMenu('select', {
       message: `Manage ${name}`,
       choices: [
@@ -3399,6 +3399,7 @@ async function settingsScreen(config) {
       default: true,
     });
     if (!confirmed) return;
+    await refreshChangedRegistryEntries(config.repoPath);
     await setDeviceAutoImport({
       vaultPath: config.repoPath,
       deviceId: config.deviceId,
@@ -3419,6 +3420,7 @@ async function settingsScreen(config) {
     default: false,
   });
   if (!confirmed) return;
+  await refreshChangedRegistryEntries(config.repoPath);
   await setVaultPolicy({
     vaultPath: config.repoPath,
     name: 'delete_unassigned_skills',

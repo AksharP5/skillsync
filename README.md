@@ -89,7 +89,7 @@ skillsync
 
 Use the UI to browse skills, toggle installs, view the skill matrix, manage devices and targets, or change settings. Arrow keys move, Space toggles selected items, Enter applies, and Esc goes back.
 
-Opening the main menu or quitting leaves the existing registry alone. Choose **Browse/install skills** to refresh the list, including folder changes made while the menu was open.
+Opening the menu or quitting leaves the existing registry alone. You can also open **Targets**, **Settings**, **Add skill from folder**, or **Import local agent skills** and back out without refreshing the registry. Choose **Browse/install skills** to refresh the list, including folder changes made while the menu was open.
 
 ## See every skill across every device
 
