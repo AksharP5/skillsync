@@ -2052,8 +2052,8 @@ async function chooseInstallTargets(config, flags) {
     return explicit;
   }
   if (flags['--no-install'] || flags['--yes'] || !process.stdin.isTTY || !available.length) return [];
-  const { confirm } = await import('@inquirer/prompts');
-  const shouldInstall = await confirm({ message: 'Install on this device now?', default: true });
+  const shouldInstall = await promptMenu('confirm', { message: 'Install on this device now?', default: true });
+  if (shouldInstall === null) return null;
   if (!shouldInstall) return [];
   return promptMenu('checkbox', {
     message: 'Choose local targets (Enter adds to the vault, Esc cancels)',
@@ -2521,12 +2521,11 @@ function promptOption(value, flag, usage) {
 
 async function runUi() {
   if (!process.stdin.isTTY) return listSkills();
-  const { confirm } = await import('@inquirer/prompts');
   let config = await loadConfig();
   try {
     config = await configured({ config });
   } catch {
-    const shouldSetup = await confirm({ message: 'SkillSync is not set up. Run setup now?', default: true });
+    const shouldSetup = await promptMenu('confirm', { message: 'SkillSync is not set up. Run setup now?', default: true });
     if (!shouldSetup) return;
     await runCommand(['setup']);
     config = await configured();
@@ -2583,7 +2582,6 @@ async function runUi() {
 }
 
 async function skillsScreen(config) {
-  const { confirm } = await import('@inquirer/prompts');
   const registry = await refreshChangedRegistryEntries(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const names = Object.keys(registry.skills).sort();
@@ -2633,7 +2631,7 @@ async function skillsScreen(config) {
   const localToRemove = toUninstall.map((name) => localByName.get(name));
   await inspectSelectedTargets(config.repoPath, device, localToRemove);
   if (localToRemove.some(hasUnmanagedDetectedTargets)) {
-    const confirmed = await confirm({
+    const confirmed = await promptMenu('confirm', {
       message: 'Remove selected local detected skill folders from this device?',
       default: false,
     });
@@ -2652,7 +2650,6 @@ async function skillsScreen(config) {
 }
 
 async function installedScreen(config) {
-  const { confirm } = await import('@inquirer/prompts');
   const registry = await refreshChangedRegistryEntries(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const localByName = localSkillsByName(device, new Set(Object.keys(registry.skills)));
@@ -2701,7 +2698,7 @@ async function installedScreen(config) {
   if (selectedSkills.some(hasUnmanagedDetectedTargets)) {
     console.log('\nLocal-only detected folders are not SkillSync-managed. Removing them deletes those local skill folders from this device only.\n');
   }
-  const confirmed = await confirm({
+  const confirmed = await promptMenu('confirm', {
     message: `Uninstall ${selected.join(', ')} from this device?`,
     default: false,
   });
@@ -2923,8 +2920,7 @@ async function updateLocalSkillsFromVault({ config, device, selectedSkills }) {
 
   const replacementCount = updates.reduce((count, update) => count + update.replacements.length, 0);
   if (replacementCount) {
-    const { confirm } = await import('@inquirer/prompts');
-    const confirmed = await confirm({
+    const confirmed = await promptMenu('confirm', {
       message: `Replace ${replacementCount} local detected skill folder${replacementCount === 1 ? '' : 's'} with vault-managed links/copies?`,
       default: false,
     });
@@ -3112,7 +3108,6 @@ async function matrixEditorScreen(config, { syncFirst = true } = {}) {
   if (!process.stdin.isTTY) {
     throw new Error('The matrix editor needs an interactive terminal. Run: skillsync matrix --edit');
   }
-  const { confirm } = await import('@inquirer/prompts');
   if (syncFirst) {
     await syncDevice(config);
   }
@@ -3158,7 +3153,7 @@ async function matrixEditorScreen(config, { syncFirst = true } = {}) {
       choices,
     });
     if (!action || action === 'back') {
-      if (!changes.length || await confirm({ message: 'Discard all staged matrix changes?', default: false })) return;
+      if (!changes.length || await promptMenu('confirm', { message: 'Discard all staged matrix changes?', default: false })) return;
       continue;
     }
     if (action.startsWith('skill:')) {
@@ -3169,7 +3164,7 @@ async function matrixEditorScreen(config, { syncFirst = true } = {}) {
       continue;
     }
     if (action === 'apply') {
-      const confirmed = await confirm({
+      const confirmed = await promptMenu('confirm', {
         message: `Write ${changes.length} staged matrix change${changes.length === 1 ? '' : 's'} and sync once?`,
         default: true,
       });
@@ -3243,7 +3238,6 @@ async function loadDeviceSkillChoices(vaultPath, deviceId, { toggle = false } = 
 }
 
 async function deviceSkillsScreen(config, deviceId) {
-  const { confirm } = await import('@inquirer/prompts');
   const { device, names, assigned, choices } = await loadDeviceSkillChoices(config.repoPath, deviceId, { toggle: true });
   if (!choices.length) {
     console.log('\nNo skills in vault yet. Use Add/import first.\n');
@@ -3263,7 +3257,7 @@ async function deviceSkillsScreen(config, deviceId) {
   }
   const targets = toInstall.length ? await chooseTargetsForDevice(device) : [];
   if (toInstall.length && !targets.length) return;
-  const confirmed = await confirm({
+  const confirmed = await promptMenu('confirm', {
     message: `Apply ${toInstall.length} install and ${toUninstall.length} removal change${toInstall.length + toUninstall.length === 1 ? '' : 's'}?`,
     default: true,
   });
@@ -3303,7 +3297,6 @@ async function deviceSkillDestinationsScreen(config, deviceId) {
 }
 
 async function targetsScreen(config) {
-  const { confirm } = await import('@inquirer/prompts');
   const { targets } = await requireLocalPathState(config.repoPath, config.deviceId);
   const choices = Object.entries(targets).map(([name, targetConfig]) => ({
     name: `${name}: ${targetConfig.path} (${targetConfig.mode})${targetConfig.scan_path ? ` scan ${targetConfig.scan_path}` : ''} [auto-adopt ${targetConfig.auto_import ? 'on' : 'off'}]`,
@@ -3325,10 +3318,11 @@ async function targetsScreen(config) {
     if (targetPath === null) return;
     const scanPath = await promptMenu('input', { message: 'Optional scan path for existing skills:', default: '' });
     if (scanPath === null) return;
-    const autoAdopt = await confirm({
+    const autoAdopt = await promptMenu('confirm', {
       message: 'Automatically adopt new local skills created in this target?',
       default: true,
     });
+    if (autoAdopt === null) return;
     const { usage } = commands.target.subcommands.add;
     await target({
       config,
@@ -3357,14 +3351,13 @@ async function targetsScreen(config) {
       await target({ config, subcommand: 'auto-adopt', args: [targetNameArg(name), targetConfig.auto_import ? 'off' : 'on'] });
     }
     if (action === 'remove'
-      && await confirm({ message: `Remove target ${name}?`, default: false })) {
+      && await promptMenu('confirm', { message: `Remove target ${name}?`, default: false })) {
       await target({ config, subcommand: 'remove', args: [targetNameArg(name)] });
     }
   }
 }
 
 async function settingsScreen(config) {
-  const { confirm } = await import('@inquirer/prompts');
   const vaultConfig = await loadVaultConfig(config.repoPath);
   const device = await loadLocalDevice(config.repoPath, config.deviceId);
   const enabled = vaultConfig.policies.delete_unassigned_skills;
@@ -3394,7 +3387,7 @@ async function settingsScreen(config) {
   });
   if (choice === 'toggle-auto-adopt') {
     const next = autoAdopt !== 'on';
-    const confirmed = await confirm({
+    const confirmed = await promptMenu('confirm', {
       message: `${next ? 'Enable' : 'Disable'} auto-adoption for every target on this device?`,
       default: true,
     });
@@ -3415,7 +3408,7 @@ async function settingsScreen(config) {
   }
   if (choice !== 'toggle-prune') return;
   const next = !enabled;
-  const confirmed = await confirm({
+  const confirmed = await promptMenu('confirm', {
     message: `${next ? 'Enable' : 'Disable'} presence-aware cleanup during full sync?`,
     default: false,
   });
@@ -3431,7 +3424,6 @@ async function settingsScreen(config) {
 }
 
 async function instructionProfileSettingsScreen(config, device) {
-  const { confirm } = await import('@inquirer/prompts');
   const profiles = await listGlobalInstructionProfiles(config.repoPath);
   const agents = device.instructions.agents;
   const unlinkablePaths = agents?.profile && (agents.paths || []).length > 1
@@ -3526,7 +3518,7 @@ async function instructionProfileSettingsScreen(config, device) {
     return;
   }
   if (choice === 'disable'
-    && await confirm({
+    && await promptMenu('confirm', {
       message: 'Disable global AGENTS.md sync and leave standalone local copies?',
       default: false,
     })) {
