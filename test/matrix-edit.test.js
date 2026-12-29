@@ -130,6 +130,50 @@ process.on('beforeExit', () => assert.equal(steps.length, 0));
   await run('ui');
 });
 
+for (const screen of ['destinations', 'skills']) {
+  test(`Devices rejects stale edits in the ${screen} picker without saving other changes`, async (t) => {
+    const { run, manifests } = await fixture(t, {
+      initialTargets: ['codex'],
+      prompts: `import { execFileSync } from 'node:child_process';
+const answers = ['devices', 'worker', '${screen}', 'demo'];
+export async function select() { return answers.shift() ?? 'quit'; }
+export async function checkbox({ message }) {
+  if (message.startsWith('Skills assigned to')) return ['another'];
+  execFileSync(process.execPath, [process.argv[1], 'install', 'demo', '--global', '--device', 'worker']);
+  return message.startsWith('Install where') ? ['claude'] : [];
+}
+export async function confirm() { return true; }
+`,
+    });
+
+    await assert.rejects(run('ui'), /demo on worker changed while the Devices menu was open/);
+    const { local, published } = await manifests();
+    assert.deepEqual(local.installed, { demo: ['codex'] });
+    assert.deepEqual(local.global_installed, ['demo']);
+    assert.deepEqual(published, local);
+  });
+}
+
+test('accepting unchanged destinations leaves a newer removal in place', async (t) => {
+  const { run, manifests } = await fixture(t, {
+    initialTargets: ['codex', 'global'],
+    prompts: `import { execFileSync } from 'node:child_process';
+const answers = ['devices', 'worker', 'destinations', 'demo', 'quit'];
+export async function select() { return answers.shift(); }
+export async function checkbox({ choices }) {
+  execFileSync(process.execPath, [process.argv[1], 'uninstall', 'demo', '--global', '--device', 'worker']);
+  return choices.filter((choice) => choice.checked).map((choice) => choice.value);
+}
+`,
+  });
+
+  assert.match((await run('ui')).stdout, /No assignment changes/);
+  const { local, published } = await manifests();
+  assert.deepEqual(local.installed, { demo: ['codex'] });
+  assert.deepEqual(local.global_installed, []);
+  assert.deepEqual(published, local);
+});
+
 for (const { name, initialTargets, staged, upstreamTargets } of [
   { name: 'install', initialTargets: [], staged: { demo: ['codex'] }, upstreamTargets: ['claude'] },
   { name: 'removal', initialTargets: ['codex'], staged: { demo: [] }, upstreamTargets: ['codex', 'global'] },
