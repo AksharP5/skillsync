@@ -8,7 +8,8 @@ import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { writePromptPreload } from '../test-support/prompt-preload.js';
 import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
-import { ensureVault, loadRegistry } from '../src/core/registry.js';
+import { git } from '../src/core/git.js';
+import { ensureVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 
 test('the menu picks up changes before browsing and leaves the registry alone on quit', async (t) => {
   const root = await tempDir(t, 'skillsync-menu-');
@@ -68,4 +69,40 @@ export async function confirm() { return false; }
   assert.equal(stdout.match(/No skills in vault yet/g).length, 2);
   assert.match(stdout, /validation: Skill check failed:\n- Skill path must be a regular directory: \/wrong-folder/);
   assert.match(stdout, /demo: added/i);
+});
+
+test('Sync now recovers a conflicted registry after applying a stash', async (t) => {
+  const home = await tempDir(t, 'skillsync-menu-sync-');
+  const vault = path.join(home, 'vault');
+  const remote = path.join(home, 'remote.git');
+  await initGitVault(vault, remote);
+  await ensureVault(vault);
+  await publishGitVault(vault, remote, 'seed');
+  await writeCliConfig(home, vault, 'local');
+
+  await makeSkill(path.join(vault, 'skills'), 'stashed', '# Stashed\n');
+  await rebuildRegistry(vault);
+  await git(['add', '-A'], vault);
+  await git(['stash', 'push'], vault);
+  const stash = await git(['rev-parse', 'refs/stash'], vault);
+  await makeSkill(path.join(vault, 'skills'), 'published', '# Published\n');
+  await rebuildRegistry(vault);
+  await git(['add', '-A'], vault);
+  await git(['commit', '-m', 'publish another skill'], vault);
+  await git(['push'], vault);
+  await assert.rejects(git(['stash', 'apply'], vault));
+  assert.equal((await git(['diff', '--name-only', '--diff-filter=U'], vault)).stdout, 'registry.json\n');
+
+  const preload = await writePromptPreload(home, `
+const answers = ['sync', 'quit'];
+export async function select() { return answers.shift(); }
+`);
+  const { stdout } = await runCli(home, [], { nodeArgs: ['--import', preload] });
+  assert.match(stdout, /Synced and pushed changes/);
+  assert.equal((await git(['status', '--porcelain'], vault)).stdout, '');
+  assert.deepEqual(await git(['rev-parse', 'refs/stash'], vault), stash);
+  const registry = JSON.parse((await git(['show', 'main:registry.json'], remote)).stdout);
+  assert.deepEqual(Object.keys(registry.skills).sort(), ['published', 'stashed']);
+  assert.equal((await git(['show', 'main:skills/stashed/SKILL.md'], remote)).stdout, '# Stashed\n');
+  assert.equal((await git(['show', 'main:skills/published/SKILL.md'], remote)).stdout, '# Published\n');
 });

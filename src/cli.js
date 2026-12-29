@@ -2548,8 +2548,12 @@ async function runUi() {
     });
     if (!choice || choice === 'quit') return;
     try {
-      // Installed refreshes its own inventory. Scan checks the vault without writing the registry.
-      if (choice !== 'installed' && choice !== 'scan') await refreshChangedRegistryEntries(config.repoPath);
+      // Sync resolves Git conflicts before reading the registry. Scan leaves it untouched.
+      if (choice === 'scan' || choice === 'sync') {
+        await runCommand([choice], config);
+        continue;
+      }
+      if (choice !== 'installed') await refreshChangedRegistryEntries(config.repoPath);
       if (choice === 'skills') await skillsScreen(config);
       if (choice === 'installed') await installedScreen(config);
       if (choice === 'matrix') await matrixScreen(config);
@@ -2568,8 +2572,6 @@ async function runUi() {
         const source = await chooseImportSource();
         if (source) await runCommand(['import', source], config);
       }
-      if (choice === 'scan') await runCommand(['scan'], config);
-      if (choice === 'sync') await runCommand(['sync'], config);
     } catch (error) {
       // A rejected answer changed nothing, so report it and keep the menu open.
       if (!(error instanceof InputError)) throw error;
