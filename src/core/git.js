@@ -361,6 +361,58 @@ export async function cloneRepo(repo, repoPath) {
   await git(['clone', '--', repo, repoPath], undefined, { inherit: true });
 }
 
+/** The lock files that block a sync. A live Git command removes its own, but a killed one leaves them behind. */
+export async function gitLocks(repoPath) {
+  if (!await isGitRepo(repoPath)) return [];
+  const branch = await git(['symbolic-ref', '--quiet', 'HEAD'], repoPath).then(({ stdout }) => stdout.trim(), () => 'HEAD');
+  const { stdout: upstream } = await git(['for-each-ref', '--count=1', '--format=%(upstream)', branch], repoPath);
+  const names = new Set(['index.lock', 'HEAD.lock', 'packed-refs.lock', `${branch}.lock`]);
+  if (upstream.trim()) names.add(`${upstream.trim()}.lock`);
+  const locks = [];
+  for (const name of names) {
+    const { stdout } = await git(['rev-parse', '--git-path', name], repoPath);
+    const lockPath = path.resolve(repoPath, stdout.replace(/\n$/, ''));
+    const info = await pathInfo(lockPath);
+    if (info) locks.push({ lockPath, info });
+  }
+  return locks;
+}
+
+// Tools with Git built in do not appear as Git processes, but they hold a lock only for a moment.
+const DEAD_LOCK_MS = 120_000;
+// ps rounds a process's age down to a whole second.
+const PROCESS_AGE_ERROR_MS = 2_000;
+
+async function oldestGitStart() {
+  const now = Date.now();
+  const { stdout } = await run('ps', ['-A', '-ww', '-o', 'pid=', '-o', 'etime=', '-o', 'comm=']);
+  const processes = [...stdout.matchAll(/^\s*(\d+)\s+(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)\s+(.+?)\s*$/gm)]
+    .map(([, pid, days = 0, hours = 0, minutes, seconds, command]) => ({
+      pid: Number(pid),
+      started: now - (((Number(days) * 24 + Number(hours)) * 60 + Number(minutes)) * 60 + Number(seconds)) * 1000,
+      command: path.basename(command),
+    }));
+  if (!processes.some(({ pid }) => pid === process.pid)) throw new Error('Could not read the process list');
+  return Math.min(...processes.filter(({ command }) => /^git(?:-|$)/.test(command)).map(({ started }) => started));
+}
+
+/** Removes locks older than every running Git command. A commit left open in an editor keeps its lock. */
+export async function removeDeadLocks(repoPath) {
+  const idle = (await gitLocks(repoPath))
+    .filter(({ info }) => info.isFile() && Date.now() - info.mtimeMs >= DEAD_LOCK_MS);
+  if (!idle.length) return [];
+  const oldestStart = await oldestGitStart();
+  const removed = [];
+  for (const { lockPath, info } of idle) {
+    if (oldestStart - PROCESS_AGE_ERROR_MS <= info.mtimeMs) continue;
+    const current = await pathInfo(lockPath);
+    if (current?.ino !== info.ino || current.mtimeMs !== info.mtimeMs) continue;
+    await rm(lockPath);
+    removed.push(lockPath);
+  }
+  return removed;
+}
+
 async function rebaseInProgress(repoPath) {
   const { gitDir } = await checkoutOf(repoPath);
   for (const name of ['rebase-merge', 'rebase-apply']) {

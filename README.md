@@ -678,7 +678,7 @@ If an incoming change would overwrite a nested Git repository or write inside it
 
 Finish or abort any merge, rebase, cherry-pick or revert in the vault before syncing. SkillSync leaves those operations alone even after you stage a resolution or run `sync --no-pull`. If a restart interrupts conflict resolution in SkillSync’s private worktree, the next sync retries in a fresh one.
 
-`skillsync doctor` reports Git locks on the vault index, `HEAD`, packed refs, the current branch and its upstream. Finish any active Git operation first. If Git crashed, confirm no process still owns the reported lock before removing it and retrying sync.
+`skillsync doctor` reports Git locks on the vault index, `HEAD`, packed refs, the current branch and its upstream. Finish any active Git operation first. If a crash or power loss left the lock behind, the next sync it blocks removes it and carries on. Sync does this only when the lock is at least two minutes old and no Git command that was already running then is still running. A commit left open in an editor keeps its lock, and so does any other long-running Git command on the device, even in another repository. To clear the lock sooner, confirm no process still owns it before removing it yourself.
 
 Preview local skill adoptions, sharing, conflicts, and projection changes without pulling or writing:
 

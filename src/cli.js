@@ -65,7 +65,7 @@ import {
   xdgConfigHome,
 } from './core/fs.js';
 import {
-  assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, ignoredSkillPaths, isGitRepo, push, run, savedConflicts,
+  assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, gitLocks, ignoredSkillPaths, isGitRepo, push, run, savedConflicts,
   withGitPathCache, withVaultContentCache,
 } from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
@@ -2211,8 +2211,13 @@ function keptWarning(unit) {
   return `${unit} was deleted here but changed on another device, so it is still in the vault. Delete it again if you no longer want it.`;
 }
 
-function printConflicts({ conflicts, undeleted }) {
-  for (const warning of [...undeleted.map(keptWarning), ...conflicts.map(conflictWarning)]) console.warn(warning);
+function removedLockWarning(lockPath) {
+  return `Removed a Git lock left by a crash: ${lockPath}`;
+}
+
+function printConflicts({ conflicts, undeleted, removedLocks }) {
+  const warnings = [...removedLocks.map(removedLockWarning), ...undeleted.map(keptWarning), ...conflicts.map(conflictWarning)];
+  for (const warning of warnings) console.warn(warning);
 }
 
 function printBlockedPaths(blockedPaths) {
@@ -2347,16 +2352,8 @@ async function doctor() {
     healthy &&= repoOk;
     console.log(`${repoOk ? '✓' : '✗'} vault git repo`);
     if (repoOk) {
-      const branch = await git(['symbolic-ref', '--quiet', 'HEAD'], config.repoPath)
-        .then(({ stdout }) => stdout.trim(), () => 'HEAD');
-      const { stdout: upstream } = await git(['for-each-ref', '--count=1', '--format=%(upstream)', branch], config.repoPath);
-      const locks = new Set(['index.lock', 'HEAD.lock', 'packed-refs.lock', branch + '.lock']);
-      if (upstream.trim()) locks.add(upstream.trim() + '.lock');
-      for (const name of locks) {
-        const { stdout } = await git(['rev-parse', '--git-path', name], config.repoPath);
-        const lock = path.resolve(config.repoPath, stdout.replace(/\n$/, ''));
-        if (!await pathInfo(lock)) continue;
-        console.log(`✗ Git lock at ${lock}. Finish any active Git operation. Remove this lock only if its process has stopped.`);
+      for (const { lockPath } of await gitLocks(config.repoPath)) {
+        console.log(`✗ Git lock at ${lockPath}. Finish any active Git operation. If Git crashed, sync clears the lock when it gets in the way. Remove it yourself only if its process has stopped.`);
         healthy = false;
       }
     }
@@ -2470,6 +2467,7 @@ async function daemon({ flags }) {
       });
       const warnings = new Set([
         ...result.brokenLinks.map(brokenLinkWarning),
+        ...result.removedLocks.map(removedLockWarning),
         ...result.undeleted.map(keptWarning),
         ...result.conflicts.map(conflictWarning),
         ...result.blockedPaths.map((reason) => `skipped: ${reason}`),
