@@ -8,7 +8,7 @@ import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { git, pullRebase, run, savedConflicts } from '../src/core/git.js';
-import { deleteSkillFromVault } from '../src/core/registry.js';
+import { addSkillToVault, deleteSkillFromVault } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
 const skillFile = (vault, name, file = 'SKILL.md') => path.join(vault, 'skills', name, file);
@@ -551,6 +551,23 @@ for (const stage of ['during checkout', 'before writing', 'after writing']) {
     }
   });
 }
+
+test('adding a skill after an interrupted pull does not stop later syncs', async (t) => {
+  const { vaultPath, remote, other, options } = await twoDevices(t);
+  await mkdir(path.join(other, 'skills', 'theirs'));
+  await writeFile(skillFile(other, 'theirs'), '# theirs\n');
+  await syncVault({ vaultPath: other });
+  await assert.rejects(interruptPull(vaultPath, 'before writing'), /interrupted checkout/);
+
+  const sourcePath = path.join(path.dirname(vaultPath), 'mine');
+  await mkdir(sourcePath);
+  await writeFile(path.join(sourcePath, 'SKILL.md'), '# mine\n');
+  await addSkillToVault({ vaultPath, sourcePath, name: 'mine' });
+
+  assert.equal((await syncVault({ ...options, pull: false })).pushed, true);
+  const { stdout } = await git(['ls-tree', '--name-only', 'main:skills'], remote);
+  assert.deepEqual(stdout.trim().split('\n'), ['alpha', 'beta', 'gamma', 'mine', 'theirs']);
+});
 
 test('a retried pull saves only the replaced folders with new or edited files', async (t) => {
   const { vaultPath, other } = await twoDevices(t);

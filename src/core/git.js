@@ -352,6 +352,8 @@ export async function withVaultReferences(vaultPath, operation) {
   await chmod(root, 0o700);
   return withDirectoryLease(root, { label: 'references update' }, async () => {
     await recoverMatrixAssignments(matrixAssignmentOptions(vaultPath, root));
+    // An edit to a half-updated vault can leave a third version that stops the pull from ever finishing.
+    await resumeCheckout(vaultPath, path.join(path.dirname(root), 'pulls', 'checkout.json'));
     return operation(root);
   });
 }
@@ -761,6 +763,7 @@ async function publishCheckout(repoPath, plan, env, { units = new Set(), beforeW
 async function resumeCheckout(repoPath, journal) {
   const plan = await readJson(journal, null);
   if (!plan) return;
+  await assertNoGitConflicts(repoPath);
   for (const field of ['head', 'staged', 'working', 'rebased', 'nextIndex', 'tree']) {
     if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(plan[field])) throw new Error(`Invalid interrupted checkout record: ${journal}`);
   }
@@ -867,7 +870,6 @@ export async function pullRebase(repoPath, { beforePull, resolvable = () => fals
   if (!await isGitRepo(repoPath)) return [];
   return withVaultReferences(repoPath, async () => {
     await assertNoGitOperation(repoPath);
-    await resumeCheckout(repoPath, await gitPrivatePath(repoPath, 'pulls', 'checkout.json'));
     await beginInventoryUpdate(repoPath);
     let failure;
     try {
@@ -909,10 +911,7 @@ export async function assertNoGitConflicts(repoPath) {
 // prove who started a rebase in the live checkout, even if both started at the same commit.
 export async function finishInterruptedPull(repoPath, resolveConflicts) {
   const journal = await gitPrivatePath(repoPath, 'pulls', 'checkout.json');
-  if (journal && await pathInfo(journal)) {
-    await assertNoGitConflicts(repoPath);
-    await withVaultReferences(repoPath, () => resumeCheckout(repoPath, journal));
-  }
+  if (journal && await pathInfo(journal)) await withVaultReferences(repoPath, () => {});
   await assertNoGitConflicts(repoPath).catch(async (error) => {
     await withVaultReferences(repoPath, async () => {
       if (await gitOperationInProgress(repoPath)) throw error;
