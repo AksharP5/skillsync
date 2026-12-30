@@ -31,6 +31,7 @@ import {
   restoreUpstreamPaths,
   savedConflicts,
   recoverPendingMatrixAssignments,
+  removeDeadLocks,
   pushWithPullRebaseRetry,
   withGitPathCache,
   withVaultContentCache,
@@ -314,7 +315,13 @@ export function syncVault({ updatePlugins: runPluginUpdates = false, waitForSync
     const complete = options.deviceId && options.pull !== false && options.pushChanges !== false;
     const syncOnce = async () => {
       try {
-        const result = await withVaultContentCache(options.vaultPath, () => sync(options));
+        const attempt = () => withVaultContentCache(options.vaultPath, () => sync(options));
+        const result = await attempt().catch(async (error) => {
+          // The sync's own failure says more than a failed lock check would.
+          const removedLocks = await removeDeadLocks(options.vaultPath).catch(() => []);
+          if (!removedLocks.length) throw error;
+          return { ...await attempt(), removedLocks };
+        });
         if (complete) await recordSyncHealth(options.vaultPath, result);
         return result;
       } catch (error) {
@@ -437,6 +444,7 @@ async function sync({
     autoImported: [],
     blockedPaths: [],
     brokenLinks: [],
+    removedLocks: [],
     restoredSkills: [],
     undeleted: [],
     autoImportConflicts: [],
