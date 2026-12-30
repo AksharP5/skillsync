@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.20](https://github.com/AksharP5/skillsync/compare/v0.19.19...v0.19.20) (2026-12-30)
+
+
+### Bug Fixes
+
+* finish an interrupted pull before changing the vault ([#531](https://github.com/AksharP5/skillsync/issues/531)) ([58a6bc7](https://github.com/AksharP5/skillsync/commit/58a6bc7562b7ade46185afe396c91921c26da9eb))
+* recover automatically when a crash leaves the vault locked ([#530](https://github.com/AksharP5/skillsync/issues/530)) ([fe2a32b](https://github.com/AksharP5/skillsync/commit/fe2a32be20612e37a23259524ad26744a0d5cad6))
+
 ## [0.19.19](https://github.com/AksharP5/skillsync/compare/v0.19.18...v0.19.19) (2026-12-29)
 
 
