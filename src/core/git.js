@@ -134,6 +134,35 @@ export async function git(args, cwd, { env, ...options } = {}) {
 // A strict line-ending check would refuse files that Git can store and check out again.
 const stageAll = (repoPath, options) => git(['-c', 'core.safecrlf=false', 'add', '-A'], repoPath, options);
 
+// GitHub rejects every push that contains a larger file, even one that a later commit deletes.
+export const MAX_PUSHED_BYTES = 100 * 1024 * 1024;
+
+/**
+ * Refuses new or changed files that GitHub would, except the ones Git ignores or stores through a filter such as LFS.
+ * `sourcePath` looks at a folder outside the vault as if it were the vault's checkout.
+ */
+export async function assertPushableFiles(repoPath, sourcePath) {
+  const root = sourcePath ?? repoPath;
+  const { gitDir, privateRoot } = await checkoutOf(repoPath);
+  const checkout = sourcePath ? [`--git-dir=${gitDir}`, `--work-tree=${sourcePath}`] : [];
+  const env = sourcePath && { GIT_INDEX_FILE: path.join(privateRoot, 'no-index') };
+  const { stdout } = await git([...checkout, 'ls-files', '--others', '--modified', '--exclude-standard', '-z'], root, { env });
+  const sizes = new Map(stdout.split('\0').filter(Boolean)
+    .map((file) => [file, lstatSync(path.join(root, file), { throwIfNoEntry: false })?.size ?? 0])
+    .filter(([, size]) => size > MAX_PUSHED_BYTES));
+  if (!sizes.size) return;
+  const { stdout: attributes } = await git([...checkout, 'check-attr', '-z', 'filter', '--', ...sizes.keys()], root, { env });
+  const filtered = new Set([...attributes.matchAll(/([^\0]+)\0filter\0([^\0]+)\0/g)]
+    .filter(([, , filter]) => filter !== 'unspecified' && filter !== 'unset').map(([, file]) => file));
+  const refused = [...sizes].filter(([file]) => !filtered.has(file))
+    .map(([file, size]) => `- ${file} (${(size / 1024 / 1024).toFixed(1)} MB)`);
+  if (!refused.length) return;
+  throw Object.assign(
+    new Error(`GitHub does not accept files over 100 MB. Shrink them, move them out of the skill folder or list them in its .gitignore file:\n${refused.join('\n')}`),
+    { code: 'SKILLSYNC_CHECK_FAILED' },
+  );
+}
+
 async function signsCommits(repoPath) {
   const { stdout } = await git(['config', '--type=bool', '--get', 'commit.gpgsign'], repoPath).catch(() => ({ stdout: '' }));
   return stdout.trim() === 'true';
@@ -1175,6 +1204,7 @@ export async function commitAllIfChanged(repoPath, message, { beforeStage } = {}
       }
       if (beforeStage) await beforeStage();
       await assertNoGitConflicts(repoPath);
+      await assertPushableFiles(repoPath);
       await stageAll(repoPath);
       return hasChanges(repoPath);
     });
