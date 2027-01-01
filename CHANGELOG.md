@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.19.24](https://github.com/AksharP5/skillsync/compare/v0.19.23...v0.19.24) (2027-01-01)
+
+
+### Bug Fixes
+
+* clean up a private checkout that Git never finished creating ([#552](https://github.com/AksharP5/skillsync/issues/552)) ([210eb51](https://github.com/AksharP5/skillsync/commit/210eb51dc26ac0541a20c86ba999412016176cdb))
+* finish an interrupted pull when a pulled file was edited since ([#553](https://github.com/AksharP5/skillsync/issues/553)) ([b0ffefc](https://github.com/AksharP5/skillsync/commit/b0ffefc6634407d754f9a563e92a1bf844f881df))
+* keep adopting a new skill when a sync is killed while linking it ([#551](https://github.com/AksharP5/skillsync/issues/551)) ([93859d9](https://github.com/AksharP5/skillsync/commit/93859d987c1516231bc8c23f9bfd8ca1bea3d939))
+* keep the vault readable after a power cut ([#548](https://github.com/AksharP5/skillsync/issues/548)) ([d410b31](https://github.com/AksharP5/skillsync/commit/d410b3123bfc605e77e1f92ecb9507d551009ff4))
+* recover when a sync is killed while preparing a pull ([#549](https://github.com/AksharP5/skillsync/issues/549)) ([ef5828d](https://github.com/AksharP5/skillsync/commit/ef5828d8415aaa7b6e0508f7f31e67ae7ef7da15))
+* say which branch or file stops a sync ([#547](https://github.com/AksharP5/skillsync/issues/547)) ([e393473](https://github.com/AksharP5/skillsync/commit/e393473333db02610ad2bd5d2f045f15cd109b66))
+
 ## [0.19.23](https://github.com/AksharP5/skillsync/compare/v0.19.22...v0.19.23) (2027-01-01)
 
 
