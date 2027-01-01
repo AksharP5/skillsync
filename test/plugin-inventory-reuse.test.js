@@ -1,7 +1,7 @@
 import '../test-support/git-environment.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedSharedPluginProfile } from '../test-support/plugin-profile.js';
@@ -96,4 +96,34 @@ test('the service lets a slow plugin list finish after the sync and then uses it
 
   assert.deepEqual((await sync({ retryFailedPlugins: true })).plugins.errors, []);
   assert.deepEqual(taken(), []);
+});
+
+test('the service refreshes a day-old plugin list after the sync instead of during it', async (t) => {
+  const { vaultPath, codex, taken } = await setup(t, ['one@market']);
+  const sync = (options) => syncVault({
+    vaultPath, deviceId: 'local', pull: false, pushChanges: false, updatePlugins: true, pluginCommands: codex, ...options,
+  });
+  const inventoryFile = path.join(vaultPath, '.git', 'skillsync', 'plugins', 'codex-inventory.json');
+  const inspectedAt = async () => Date.parse(JSON.parse(await readFile(inventoryFile, 'utf8')).inspected_at);
+  const ageByADay = async () => writeFile(inventoryFile, JSON.stringify({
+    ...JSON.parse(await readFile(inventoryFile, 'utf8')), inspected_at: new Date(Date.now() - 25 * HOUR).toISOString(),
+  }));
+  await sync();
+  await ageByADay();
+  taken();
+
+  codex.listMs = 150_000;
+  const { plugins } = await sync();
+  assert.deepEqual(plugins.errors, []);
+  assert.equal(plugins.applied_profile, 'shared');
+  assert.deepEqual(taken(), ['list']);
+  assert.ok(Date.now() - await inspectedAt() < HOUR);
+  await sync();
+  assert.deepEqual(taken(), []);
+
+  // Codex stopped answering, so the next sync has to say so.
+  await ageByADay();
+  codex.listMs = Infinity;
+  assert.deepEqual((await sync()).plugins.errors, []);
+  assert.deepEqual((await sync()).plugins.errors, ['Codex plugin inspection timed out']);
 });
