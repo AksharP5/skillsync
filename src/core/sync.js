@@ -299,7 +299,7 @@ function mergePluginResults(previous, next) {
     ...next,
     errors: [...new Set([...previous.errors || [], ...next.errors || []])],
     errorsChanged: Boolean(previous.errorsChanged || next.errorsChanged),
-    timedOut: Boolean(previous.timedOut || next.timedOut),
+    needsListing: Boolean(previous.needsListing || next.needsListing),
   };
 }
 
@@ -314,11 +314,13 @@ function mergePluginResults(previous, next) {
 export function syncVault({ updatePlugins: runPluginUpdates = false, waitForSyncMs, ...options } = {}) {
   return withGitPathCache(async () => {
     if (await isGitRepo(options.vaultPath)) await assertGitWorktreeRoot(options.vaultPath);
+    // Only the service refreshes a slow listing, once its sync is done.
+    const listPluginsAfter = runPluginUpdates && !options.retryFailedPlugins;
     // Partial syncs, such as a refresh inside another command, say nothing about the device's health.
     const complete = options.deviceId && options.pull !== false && options.pushChanges !== false;
     const syncOnce = async () => {
       try {
-        const attempt = () => withVaultContentCache(options.vaultPath, () => sync(options));
+        const attempt = () => withVaultContentCache(options.vaultPath, () => sync({ ...options, listPluginsAfter }));
         const result = await attempt().catch(async (error) => {
           // The sync's own failure says more than a failed lock check would.
           const removedLocks = await removeDeadLocks(options.vaultPath).catch(() => []);
@@ -339,8 +341,8 @@ export function syncVault({ updatePlugins: runPluginUpdates = false, waitForSync
     // Agent updates can take minutes. The Git and projection work is already complete.
     if (runPluginUpdates && options.deviceId) {
       for (const [key, agent] of PLUGIN_RESULTS) {
-        if (result[key]?.timedOut && !options.retryFailedPlugins) {
-          // The sync itself is done, and the next one reports a listing that still fails.
+        if (result[key]?.needsListing && listPluginsAfter) {
+          // The next sync reports a listing that still fails.
           await inspectSlowPlugins({ vaultPath: options.vaultPath, agent, ...options.pluginCommands }).catch(() => {});
         }
         const update = await updatePlugins({
@@ -365,6 +367,7 @@ async function sync({
   requiredSkills = [],
   retryFailedPlugins = false,
   relistPlugins = false,
+  listPluginsAfter = false,
   pluginCommands = {},
 } = {}) {
   const resolvable = (file) => file === REGISTRY_FILE || ASSIGNMENTS_FILE.test(file) || REPORT_FILE.test(file);
@@ -514,7 +517,7 @@ async function sync({
         pluginsReconciled = true;
         for (const [key, agent] of PLUGIN_RESULTS) {
           result[key] = mergePluginResults(result[key], await syncPlugins({
-            vaultPath, deviceId, agent, retryFailed, reuseInventory, ...pluginCommands,
+            vaultPath, deviceId, agent, retryFailed, reuseInventory, allowExpired: listPluginsAfter, ...pluginCommands,
           }));
         }
         const inventoryRevision = await readInventoryRevision(vaultPath);
