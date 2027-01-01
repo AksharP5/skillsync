@@ -55,7 +55,7 @@ for (const [difference, before, after] of [
 }
 
 test('sync holds back new files that a Mac would merge into one', async (t) => {
-  const { laptop, skill, head } = await twoDevices(t, 'demo');
+  const { desktop, laptop, skill, head } = await twoDevices(t, 'demo');
   await writeFile(path.join(skill, 'Notes.md'), 'upper\n');
   if (await exists(path.join(skill, 'notes.md'))) return t.skip('This disk ignores capitals');
   await writeFile(path.join(skill, 'debug.log'), 'ignored\n');
@@ -72,6 +72,21 @@ test('sync holds back new files that a Mac would merge into one', async (t) => {
   await writeFile(path.join(laptop.vaultPath, 'skills', 'Demo', 'SKILL.md'), '---\nname: Demo\ndescription: Other\n---\n');
   await assert.rejects(syncVault(laptop), /skills\/Demo and skills\/demo have the same name on a Mac/);
   await rename(path.join(laptop.vaultPath, 'skills', 'Demo'), path.join(laptop.vaultPath, 'skills', 'other'));
+  assert.equal((await syncVault(laptop)).pushed, true);
+
+  await syncVault(desktop);
+  await writeFile(path.join(skill, 'README.md'), 'from the laptop\n');
+  await syncVault(laptop);
+  await writeFile(path.join(desktop.vaultPath, 'skills', 'demo', 'readme.md'), 'from the desktop\n');
+  await assert.rejects(syncVault(desktop), /skills\/demo\/README\.md and skills\/demo\/readme\.md have the same name on a Mac/);
+  await rename(path.join(desktop.vaultPath, 'skills', 'demo', 'readme.md'), path.join(desktop.vaultPath, 'skills', 'demo', 'desktop.md'));
+  await syncVault(desktop);
+  await syncVault(laptop);
+  assert.equal(await readFile(path.join(skill, 'README.md'), 'utf8'), 'from the laptop\n');
+  assert.equal(await readFile(path.join(skill, 'desktop.md'), 'utf8'), 'from the desktop\n');
+
+  // Only the spelling that replaces a deleted one counts.
+  await rename(path.join(skill, 'Notes.md'), path.join(skill, 'notes.md'));
   assert.equal((await syncVault(laptop)).pushed, true);
 });
 

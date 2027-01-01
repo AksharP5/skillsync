@@ -619,13 +619,14 @@ async function listedPaths(repoPath, ...args) {
   return (await git([...args, '-z'], repoPath)).stdout.split('\0').filter(Boolean);
 }
 
-/** Stops new files that a Mac could not check out. `files` lists everything in the checkout. */
-export async function assertPortablePaths(repoPath, files) {
-  if (!clashingPaths(files) || !await isGitRepo(repoPath)) return;
-  const clash = clashingPaths(await listedPaths(repoPath, 'ls-files', '--cached', '--others', '--exclude-standard'));
-  // A vault that already has such files works on Linux, so leave it alone.
-  if (!clash || clashingPaths(await listedPaths(repoPath, 'ls-files', '--cached'))) return;
-  throw new Error(`${clash[0]} and ${clash[1]} have the same name on a Mac, which can keep only one of them. Rename or remove one in ${repoPath}, then sync again.`);
+function treePaths(repoPath, tree) {
+  return listedPaths(repoPath, 'ls-tree', '-r', '--name-only', tree);
+}
+
+/** Finds two paths in `head` that a Mac would merge. A vault that already published such a pair works on Linux, so leave it alone. */
+export async function newPathClash(repoPath, head, published) {
+  const clash = clashingPaths(await treePaths(repoPath, head));
+  return clash && !(published && clashingPaths(await treePaths(repoPath, published))) ? clash : null;
 }
 
 function ignoresSpelling(repoPath) {
@@ -643,7 +644,7 @@ export async function assertNoMergedPaths(repoPath) {
 
 async function assertDiskHoldsTree(repoPath, tree) {
   if (!await ignoresSpelling(repoPath)) return;
-  const clash = clashingPaths(await listedPaths(repoPath, 'ls-tree', '-r', '--name-only', tree));
+  const clash = clashingPaths(await treePaths(repoPath, tree));
   if (!clash) return;
   throw new Error(`${clash[0]} and ${clash[1]} have the same name on this disk, which can keep only one of them. Rename or remove one on the device that added it and sync that device. Then sync here again.`);
 }
