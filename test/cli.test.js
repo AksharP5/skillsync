@@ -312,6 +312,22 @@ export async function checkbox() { return []; }
   });
 }
 
+test('connecting the first device to an empty repository lets every device sync', async (t) => {
+  const root = await tempDir(t);
+  const remote = path.join(root, 'remote.git');
+  await git(['init', '--bare', '-b', 'main', remote]);
+  for (const name of ['first', 'second']) {
+    const home = path.join(root, name);
+    await mkdir(home);
+    const env = await setupEnv(home, `file://${remote}`);
+    await runCli(home, ['connect', 'test/skills', '--path', path.join(home, 'vault')], { env });
+    const { stdout } = await runCli(home, ['sync'], { env });
+    assert.match(stdout, /^Synced/);
+  }
+  const { stdout: roots } = await git(['rev-list', '--max-parents=0', 'main'], remote);
+  assert.equal(roots.trim().split('\n').length, 1);
+});
+
 test('connect checks privacy for every supported spelling of the same GitHub repo', async (t) => {
   const home = await tempDir(t);
   const remote = path.join(home, 'remote.git');

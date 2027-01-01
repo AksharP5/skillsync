@@ -748,6 +748,7 @@ async function connect({ args: [repoArg], flags }) {
   await initializeLocalPathState({ vaultPath: repoPath, deviceId });
   await saveConfig({ version: 1, repo, repoPath, deviceId });
   await rebuildRegistry(repoPath);
+  if (!await hasRemoteBranch(repoPath)) await commitInitialVault(repoPath);
   console.log(`Connected ${repoPath} to ${repo}`);
 }
 
@@ -798,6 +799,14 @@ async function maybeAddDetectedTargets(repoPath, deviceId, yes) {
       scanPath: targetConfig.scanPath,
     });
   }
+}
+
+// Sync pulls before it pushes, which fails until someone publishes a first branch.
+async function hasRemoteBranch(repoPath) {
+  const { stdout: head } = await git(['rev-parse', '--revs-only', 'HEAD'], repoPath);
+  if (head) return true;
+  const { stdout } = await git(['ls-remote', '--heads', 'origin'], repoPath);
+  return Boolean(stdout);
 }
 
 async function commitInitialVault(repoPath) {
