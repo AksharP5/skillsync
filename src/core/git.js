@@ -1005,7 +1005,8 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
     if (await isGitRepo(scratch)) {
       const { stdout } = await git(['worktree', 'list', '--porcelain', '-z'], repoPath);
       if (stdout.split('\0').includes('worktree ' + await realpath(scratch))) {
-        await git(['worktree', 'remove', '--force', scratch], repoPath);
+        // Git keeps a new checkout locked until it is complete. Only the second --force removes one that a kill left locked.
+        await git(['worktree', 'remove', '--force', '--force', scratch], repoPath);
       }
     }
     await rm(previous, { recursive: true, force: true });

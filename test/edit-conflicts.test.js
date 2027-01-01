@@ -404,6 +404,23 @@ test('pruned private worktree metadata cannot block later pulls', async (t) => {
   assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# updated\n');
 });
 
+test('a sync killed while Git prepares its private checkout does not block later syncs', async (t) => {
+  const { vaultPath, other, options } = await twoDevices(t);
+  const pulls = path.join(vaultPath, '.git', 'skillsync', 'pulls');
+  const previous = path.join(pulls, 'pull-abc123');
+  await mkdir(previous, { recursive: true });
+  // Git holds this lock until the checkout is complete.
+  await git(['worktree', 'add', '--quiet', '--detach', '--no-checkout', path.join(previous, 'vault')], vaultPath);
+  await git(['worktree', 'lock', '--reason', 'initializing', path.join(previous, 'vault')], vaultPath);
+  await utimes(previous, 1, 1);
+  await writeFile(skillFile(other, 'beta'), '# updated\n');
+  await syncVault({ vaultPath: other });
+  await syncVault(options);
+  assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# updated\n');
+  assert.deepEqual(await readdir(pulls), []);
+  assert.equal((await git(['worktree', 'list', '--porcelain'], vaultPath)).stdout.match(/^worktree /gm).length, 1);
+});
+
 for (const committed of [false, true]) {
   test(`an edited child and a replacement file share one conflict backup (${committed ? 'committed' : 'uncommitted'})`, async (t) => {
     const { vaultPath, other, options } = await twoDevices(t);
