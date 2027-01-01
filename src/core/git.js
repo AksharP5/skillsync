@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
 import { chmod, cp, mkdir, mkdtemp, readdir, readlink, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -264,6 +264,42 @@ export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, 
     legacy,
     inspected,
   });
+}
+
+/**
+ * Hashes skills from the bytes and file names Git stores. A line-ending rule, a filter or macOS Unicode
+ * handling can give two devices different files for the same commit, and only the stored version is shared.
+ */
+export async function hashStoredSkills(repoPath, names) {
+  const hashes = new Map();
+  if (!names.length || !await isGitRepo(repoPath)) return hashes;
+  const { gitDir, privateRoot } = await checkoutOf(repoPath);
+  await mkdir(privateRoot, { recursive: true, mode: 0o700 });
+  const folder = await mkdtemp(path.join(privateRoot, 'stored-'));
+  const env = { GIT_INDEX_FILE: path.join(folder, 'index') };
+  try {
+    // Git compares file times with the index's own time to spot edits it could otherwise miss.
+    await cp(path.join(gitDir, 'index'), env.GIT_INDEX_FILE, { preserveTimestamps: true }).catch((error) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    await git(['-c', 'core.safecrlf=false', 'add', '-A'], repoPath, { env });
+    const { stdout } = await git(['ls-files', '--stage', '-z', '--', 'skills'], repoPath, { env });
+    const wanted = new Set(names);
+    const files = [];
+    for (const entry of stdout.split('\0')) {
+      const [, blob, name, relativePath] = /^\S+ (\S+) 0\tskills\/([^/]+)\/(.+)$/s.exec(entry) ?? [];
+      if (wanted.has(name) && path.posix.basename(relativePath) !== '.DS_Store') files.push({ blob, name, relativePath });
+    }
+    files.sort((left, right) => (left.relativePath < right.relativePath ? -1 : 1));
+    const digests = new Map(names.map((name) => [name, createHash('sha256')]));
+    await readGitBlobs(repoPath, files, ({ name, relativePath }, content) => {
+      digests.get(name).update(`${relativePath}\0${content.length}\0`).update(content).update('\0');
+    });
+    for (const [name, digest] of digests) hashes.set(name, `sha256-v2:${digest.digest('hex')}`);
+    return hashes;
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 }
 
 export async function gitPrivatePath(repoPath, ...segments) {
