@@ -397,7 +397,8 @@ export async function withVaultReferences(vaultPath, operation) {
 
 export async function cloneRepo(repo, repoPath) {
   if (await isGitRepo(repoPath)) return;
-  await git(['clone', '--', repo, repoPath], undefined, { inherit: true });
+  // Later checks look for this name, which clone.defaultRemoteName can change.
+  await git(['clone', '--origin', 'origin', '--', repo, repoPath], undefined, { inherit: true });
 }
 
 /** The lock files that block a sync. A live Git command removes its own, but a killed one leaves them behind. */
@@ -911,7 +912,11 @@ async function resumeCheckout(repoPath, journal) {
 }
 
 async function incorporateRemote(repoPath, { head, remote, resolvable, resolveConflicts }) {
-  const base = (await git(['merge-base', head, remote], repoPath)).stdout.trim();
+  const base = (await git(['merge-base', head, remote], repoPath).catch((error) => {
+    if (!error.message.includes('failed (1)')) throw error;
+    throw new Error(`The vault at ${repoPath} shares no history with its GitHub repository, so SkillSync cannot combine them. `
+      + 'Move that folder somewhere safe, run skillsync connect again, then add back any skills that only it has.', { cause: error });
+  })).stdout.trim();
   if (base === remote) return [];
   const root = await gitPrivatePath(repoPath, 'pulls');
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -1069,9 +1074,30 @@ export async function restoreUpstreamPaths(repoPath, paths, workTree) {
   });
 }
 
-export async function push(repoPath) {
+/**
+ * Pushes the current branch to the branch it pulls from. A plain `git push` follows settings such as
+ * remote.pushDefault, which can send private skills to another repository. `commit` is the checked commit to publish,
+ * in case the checkout moved on since. `initial` publishes a new vault's main branch.
+ */
+export async function push(repoPath, { commit, initial = false } = {}) {
   if (!await isGitRepo(repoPath)) return;
-  await networkGit(['push'], repoPath);
+  const branch = (await git(['symbolic-ref', 'HEAD'], repoPath)).stdout.trim();
+  const { stdout: upstream } = await git([
+    'for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', branch,
+  ], repoPath);
+  const [remote, ref] = upstream.trim().split(' ');
+  const canPublishMain = async () => branch === 'refs/heads/main'
+    || !(await git(['for-each-ref', 'refs/remotes/origin/main'], repoPath)).stdout;
+  if (!remote && initial && await canPublishMain()) {
+    await networkGit(['push', '--set-upstream', 'origin', `${branch}:refs/heads/main`], repoPath);
+    return;
+  }
+  // `connect` verified origin. A branch can also follow another repository, or a branch on this device.
+  const remotes = (await git(['remote'], repoPath)).stdout.trim().split('\n');
+  if (!remote || remote === '.' || (remote !== 'origin' && remotes.length > 1)) {
+    throw new Error(`Branch ${branch.replace('refs/heads/', '')} in ${repoPath} does not follow a branch of the vault's origin repository, so SkillSync did not push it. Switch to the vault's branch, or choose one with git branch --set-upstream-to, then sync again.`);
+  }
+  await networkGit(['push', remote, `${commit ?? branch}:${ref}`], repoPath);
 }
 
 export function isPushRejectedBecauseRemoteHasWork(error) {
@@ -1086,14 +1112,12 @@ export function isPushRejectedBecauseRemoteHasWork(error) {
 export async function pushWithPullRebaseRetry(repoPath, { beforePush, pull = () => pullRebase(repoPath) } = {}) {
   if (!await isGitRepo(repoPath)) return { pushed: false, rebased: false };
   try {
-    if (beforePush) await beforePush();
-    await push(repoPath);
+    await push(repoPath, { commit: (await beforePush?.())?.head });
     return { pushed: true, rebased: false };
   } catch (error) {
     if (!isPushRejectedBecauseRemoteHasWork(error)) throw error;
     await pull();
-    if (beforePush) await beforePush();
-    await push(repoPath);
+    await push(repoPath, { commit: (await beforePush?.())?.head });
     return { pushed: true, rebased: true };
   }
 }
