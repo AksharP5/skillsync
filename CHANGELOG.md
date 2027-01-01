@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.19.23](https://github.com/AksharP5/skillsync/compare/v0.19.22...v0.19.23) (2027-01-01)
+
+
+### Bug Fixes
+
+* keep syncing when a new skill contains a file SkillSync cannot read ([#545](https://github.com/AksharP5/skillsync/issues/545)) ([29fd340](https://github.com/AksharP5/skillsync/commit/29fd340b737e1a47d6c011dc89acfb08ba922952))
+* keep syncing when Git cannot sign a commit or checks line endings strictly ([#542](https://github.com/AksharP5/skillsync/issues/542)) ([db48c90](https://github.com/AksharP5/skillsync/commit/db48c90ba51062302f04ecc3733462d2650a827f))
+* stop a slow Codex from freezing one sync every day ([#541](https://github.com/AksharP5/skillsync/issues/541)) ([f012093](https://github.com/AksharP5/skillsync/commit/f0120939c13944c05dde8a1a22d874cb295c138d))
+* stop one large file from blocking every later sync ([#544](https://github.com/AksharP5/skillsync/issues/544)) ([c9096c0](https://github.com/AksharP5/skillsync/commit/c9096c0dbac897f78a7b0e4a8023ab0ceb3e24b2))
+* sync when a folder inside a skill becomes a file ([#546](https://github.com/AksharP5/skillsync/issues/546)) ([51eb3c9](https://github.com/AksharP5/skillsync/commit/51eb3c9ef4866cc90b3b0ffa5d0c0d6f9169df0a))
+
 ## [0.19.22](https://github.com/AksharP5/skillsync/compare/v0.19.21...v0.19.22) (2027-01-01)
 
 
