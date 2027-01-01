@@ -1193,6 +1193,33 @@ export async function restoreUpstreamPaths(repoPath, paths, workTree) {
   });
 }
 
+async function followedBranch(repoPath) {
+  const branch = (await git(['symbolic-ref', 'HEAD'], repoPath)).stdout.trim();
+  const { stdout } = await git([
+    'for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', branch,
+  ], repoPath);
+  const [remote, ref] = stdout.trim().split(' ');
+  return { branch, remote, ref };
+}
+
+/** Whether GitHub has a commit that the last fetch did not. Much cheaper than a sync. */
+export async function hasRemoteNews(repoPath) {
+  const [{ remote, ref }, known] = await Promise.all([followedBranch(repoPath), upstreamCommit(repoPath)]);
+  const { stdout } = await networkGit(['ls-remote', '--exit-code', remote, ref], repoPath);
+  return stdout.split('\t')[0] !== known;
+}
+
+/**
+ * Describes the uncommitted files and the commit they are based on, or returns null when there are none.
+ * It leaves the index alone, so it never holds up another Git command.
+ */
+export async function uncommittedEdits(repoPath) {
+  const { stdout } = await git([
+    '--no-optional-locks', 'status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all',
+  ], repoPath);
+  return stdout.split('\0').some((entry) => entry && !entry.startsWith('# ')) ? stdout : null;
+}
+
 /**
  * Pushes the current branch to the branch it pulls from. A plain `git push` follows settings such as
  * remote.pushDefault, which can send private skills to another repository. `commit` is the checked commit to publish,
@@ -1200,11 +1227,7 @@ export async function restoreUpstreamPaths(repoPath, paths, workTree) {
  */
 export async function push(repoPath, { commit, initial = false } = {}) {
   if (!await isGitRepo(repoPath)) return;
-  const branch = (await git(['symbolic-ref', 'HEAD'], repoPath)).stdout.trim();
-  const { stdout: upstream } = await git([
-    'for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', branch,
-  ], repoPath);
-  const [remote, ref] = upstream.trim().split(' ');
+  const { branch, remote, ref } = await followedBranch(repoPath);
   const canPublishMain = async () => branch === 'refs/heads/main'
     || !(await git(['for-each-ref', 'refs/remotes/origin/main'], repoPath)).stdout;
   if (!remote && initial && await canPublishMain()) {

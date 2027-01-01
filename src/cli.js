@@ -65,8 +65,8 @@ import {
   xdgConfigHome,
 } from './core/fs.js';
 import {
-  assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, gitLocks, ignoredSkillPaths, isGitRepo, push, run, savedConflicts,
-  withGitPathCache, withVaultContentCache,
+  assertGitWorktreeRoot, cloneRepo, commandExists, commitAllIfChanged, gh, git, gitLocks, hasRemoteNews, ignoredSkillPaths, isGitRepo,
+  push, run, savedConflicts, uncommittedEdits, withGitPathCache, withVaultContentCache,
 } from './core/git.js';
 import { checkExistingPackOutputs, generateGroups, loadGroupsConfig } from './core/groups.js';
 import {
@@ -2447,6 +2447,30 @@ function killWhenStuck() {
   }, 60_000);
 }
 
+const CHECKS_PER_INTERVAL = 8;
+const MIN_CHECK_MS = 5000;
+
+/**
+ * Ends when the vault has edits to send or GitHub has commits to fetch, and after the interval at the latest.
+ * Returns the edits it saw. Passing them to the next wait keeps files that sync leaves alone from causing syncs forever.
+ */
+async function waitForNextSync(vaultPath, interval, seen) {
+  const pause = Math.max(interval / CHECKS_PER_INTERVAL, MIN_CHECK_MS);
+  let remaining = interval;
+  try {
+    while (remaining > pause) {
+      await setTimeout(pause);
+      remaining -= pause;
+      const edits = await uncommittedEdits(vaultPath);
+      if ((edits && edits !== seen) || await hasRemoteNews(vaultPath)) return edits;
+    }
+  } catch {
+    // Offline, or a vault that needs attention. The next sync says which.
+  }
+  await setTimeout(remaining);
+  return seen;
+}
+
 async function daemon({ flags }) {
   const intervalSeconds = Number(flags['--interval'] ?? '120');
   if (!Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
@@ -2459,11 +2483,14 @@ async function daemon({ flags }) {
   const initialConfig = await configured();
   console.log(`SkillSync daemon started for ${initialConfig.repoPath}; interval ${interval / 1000}s`);
   let warned = new Set();
+  let seenEdits = null;
   while (true) {
     const watchdog = killWhenStuck();
+    let syncedVault = null;
     try {
       const result = await withGitPathCache(async () => {
         const config = await configured();
+        syncedVault = config.repoPath;
         return syncVault({
           vaultPath: config.repoPath, deviceId: config.deviceId, skipBlockedPaths: true, updatePlugins: true,
           waitForSyncMs: LEASE_WAIT_MS,
@@ -2499,9 +2526,11 @@ async function daemon({ flags }) {
       console.log(`[${new Date().toISOString()}] synced`);
     } catch (error) {
       console.error(`[${new Date().toISOString()}] sync failed: ${error.message}`);
+      syncedVault = null;
     }
     clearInterval(watchdog);
-    await setTimeout(interval);
+    if (syncedVault) seenEdits = await waitForNextSync(syncedVault, interval, seenEdits);
+    else await setTimeout(interval);
   }
 }
 

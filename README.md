@@ -763,13 +763,13 @@ In `skillsync list` and **Browse/install skills**, `managed: codex | local: clau
 
 On the current device, `skillsync installed` shows when sync will switch a managed skill between copy and symlink mode. If a managed copy contains local edits, it reports them before suggesting a mode change.
 
-The background service syncs when it starts and then checks every 120 seconds. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. A warning that lasts, such as a broken link or a skipped folder, is logged when it first appears. It uses a macOS LaunchAgent or a Linux systemd user service.
+The background service syncs when it starts and then every 120 seconds. In between, it looks every 15 seconds for edits to the vault's files and for new commits on GitHub, and syncs right away when it finds any. A new skill in an agent's folder, or an edit to a managed copy, waits for the next full sync. It rereads local configuration before each sync, so changing the selected vault or device takes effect on the next cycle. If the updated configuration is invalid, that cycle reports an error and retries after repair. A warning that lasts, such as a broken link or a skipped folder, is logged when it first appears. It uses a macOS LaunchAgent or a Linux systemd user service.
 
 `skillsync status` shows when this device last synced, any paths that sync skipped, and how long and why later syncs have been failing. `skillsync doctor` and the interactive menu also warn when syncs are failing.
 
 If a sync has not finished after an hour, the service logs that, stops and is started again by macOS or systemd. A macOS bug can otherwise leave a Node.js process that has run for weeks waiting on its files forever.
 
-For a custom interval, run `skillsync daemon --interval <seconds>`. The value must be positive and no greater than 2147483.647 seconds, Node's maximum timer delay. Larger values are rejected instead of overflowing into a rapid sync loop.
+For a custom interval, run `skillsync daemon --interval <seconds>`. The service looks for changes eight times per interval, but at most once every 5 seconds. The value must be positive and no greater than 2147483.647 seconds, Node's maximum timer delay. Larger values are rejected instead of overflowing into a rapid sync loop.
 
 Registry hashes exclude untracked files ignored by Git, including filenames with Unicode characters, so local generated files do not cause repeated sync commits across devices. Tracked files still count even when an ignore rule matches them. When Git stores a skill differently from the files on disk, such as with `* text=auto`, `core.autocrlf` or accented file names on macOS, the hash describes the stored version, which is the same on every device. Copy-mode overwrite protection continues to check every deployed file, including ignored files. The first sync after upgrading may correct an existing hash once; upgrade every device to prevent older versions from restoring it.
 
