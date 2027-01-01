@@ -126,11 +126,13 @@ function gitEnvironment(env) {
 }
 
 export async function git(args, cwd, { env, ...options } = {}) {
-  return run('git', args, { cwd, ...options, env: gitEnvironment(env) });
+  // A split private index would share files with the live one, and Git could expire those the live index needs.
+  const settings = env?.GIT_INDEX_FILE ? ['-c', 'core.splitIndex=false'] : [];
+  return run('git', [...settings, ...args], { cwd, ...options, env: gitEnvironment(env) });
 }
 
 /** Read a history in one Git process, keeping only the current blob in memory. */
-export async function readGitBlobs(root, entries, inspect) {
+export async function readGitBlobs(root, entries, inspect, env) {
   let index = 0;
   let header = '';
   let remaining = null;
@@ -167,6 +169,7 @@ export async function readGitBlobs(root, entries, inspect) {
     }
   }
   await git(['cat-file', '--batch'], root, {
+    env,
     input: entries.map(({ blob }) => `${blob}\n`).join(''),
     onStdout(chunk) {
       if (failure) return;
@@ -213,10 +216,10 @@ const NEXT_PATH = '--skillsync-next-path';
 async function resolveCheckout(repoPath) {
   // Git echoes options it does not know, which marks where each path ends even if one contains a newline.
   const { stdout } = await git(['rev-parse', '--show-toplevel', NEXT_PATH, '--absolute-git-dir', NEXT_PATH,
-    '--git-path', 'skillsync'], repoPath);
-  const [root, gitDir, privateRoot] = stdout.replace(/\n$/, '').split(`\n${NEXT_PATH}\n`);
+    '--git-path', 'skillsync', NEXT_PATH, '--git-path', 'objects'], repoPath);
+  const [root, gitDir, privateRoot, objects] = stdout.replace(/\n$/, '').split(`\n${NEXT_PATH}\n`);
   // skillsync/ is not one of Git's shared paths, so linked worktrees each get their own.
-  return { root, gitDir, privateRoot: path.resolve(repoPath, privateRoot) };
+  return { root, gitDir, privateRoot: path.resolve(repoPath, privateRoot), objects: path.resolve(repoPath, objects) };
 }
 
 async function checkoutOf(repoPath) {
@@ -273,11 +276,17 @@ export async function hashSyncedDirectory(repoPath, relativePath, ignoredPaths, 
 export async function hashStoredSkills(repoPath, names) {
   const hashes = new Map();
   if (!names.length || !await isGitRepo(repoPath)) return hashes;
-  const { gitDir, privateRoot } = await checkoutOf(repoPath);
+  const { gitDir, privateRoot, objects } = await checkoutOf(repoPath);
   await mkdir(privateRoot, { recursive: true, mode: 0o700 });
   const folder = await mkdtemp(path.join(privateRoot, 'stored-'));
-  const env = { GIT_INDEX_FILE: path.join(folder, 'index') };
+  const env = {
+    GIT_INDEX_FILE: path.join(folder, 'index'),
+    // These files may hold a secret that the vault check is about to reject, so keep them out of the repository.
+    GIT_OBJECT_DIRECTORY: path.join(folder, 'objects'),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(objects),
+  };
   try {
+    await mkdir(env.GIT_OBJECT_DIRECTORY);
     // Git compares file times with the index's own time to spot edits it could otherwise miss.
     await cp(path.join(gitDir, 'index'), env.GIT_INDEX_FILE, { preserveTimestamps: true }).catch((error) => {
       if (error.code !== 'ENOENT') throw error;
@@ -294,7 +303,7 @@ export async function hashStoredSkills(repoPath, names) {
     const digests = new Map(names.map((name) => [name, createHash('sha256')]));
     await readGitBlobs(repoPath, files, ({ name, relativePath }, content) => {
       digests.get(name).update(`${relativePath}\0${content.length}\0`).update(content).update('\0');
-    });
+    }, env);
     for (const [name, digest] of digests) hashes.set(name, `sha256-v2:${digest.digest('hex')}`);
     return hashes;
   } finally {

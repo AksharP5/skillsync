@@ -231,7 +231,9 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false, kee
       const excluded = newlyTracked.length ? undefined : ignored;
       if (comparison.status === 'identical') return await updateSkillEntry(vaultPath, comparison.name, excluded);
       const registry = await loadRegistry(vaultPath);
-      registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name, excluded);
+      registry.skills[comparison.name] = await registryEntryForSkill(
+        vaultPath, comparison.name, excluded, registry.skills[comparison.name],
+      );
       await saveRegistry(vaultPath, registry);
     } catch (error) {
       if (newlyTracked.length) {
@@ -391,6 +393,25 @@ async function useStoredHashes(vaultPath, entries, previousSkills) {
     entries[name].hash = hash;
     if (previous?.hash === hash && previous.updated_at) entries[name].updated_at = previous.updated_at;
   }
+}
+
+/**
+ * Registering a skill hashes this device's files, because asking Git for each one would slow a bulk import.
+ * Before the first commit of new skills, record what Git stores so that no other device has to correct it.
+ */
+export async function recordStoredHashesOfNewSkills(vaultPath) {
+  const registry = await loadRegistry(vaultPath);
+  const committed = await git(['show', `HEAD:${REGISTRY_FILE}`], vaultPath)
+    .then(({ stdout }) => JSON.parse(stdout).skills ?? {})
+    .catch(() => ({}));
+  const added = Object.keys(registry.skills).filter((name) => !Object.hasOwn(committed, name));
+  let changed = false;
+  for (const [name, hash] of await hashStoredSkills(vaultPath, added)) {
+    if (registry.skills[name].hash === hash) continue;
+    registry.skills[name].hash = hash;
+    changed = true;
+  }
+  if (changed) await saveRegistry(vaultPath, registry);
 }
 
 async function entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous, files) {
