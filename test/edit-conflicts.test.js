@@ -351,7 +351,7 @@ test('an interrupted checkout finishes the entire winning skill before a no-pull
   const actualGit = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
   // Model the point between two file writes in Git's checkout.
   await writeFile(path.join(bin, 'git'), `#!/bin/sh
-if [ "$1 $2 $3" = 'read-tree -m -u' ]; then
+if echo "$*" | grep -q 'read-tree -m -u'; then
   printf '# winner\\n' >skills/alpha/SKILL.md
   kill -KILL "$PPID"
   exit 1
@@ -499,12 +499,12 @@ async function interruptPull(vaultPath, stage) {
   await mkdir(bin);
   const actualGit = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
   await writeFile(path.join(bin, 'git'), `#!/bin/sh
-if [ "$1 $2 $3" = 'read-tree -m -u' ] && [ "$STAGE" != "during checkout" ]; then
+if echo "$*" | grep -q 'read-tree -m -u' && [ "$STAGE" != "during checkout" ]; then
   if [ "$STAGE" = "after writing" ]; then "$REAL_GIT" "$@" || exit $?; fi
   echo "interrupted checkout" >&2
   exit 1
 fi
-if [ "$1 $2 $3 $4" = 'read-tree -n -m -u' ] && [ "$STAGE" = "during checkout" ]; then
+if echo "$*" | grep -q 'read-tree -n -m -u' && [ "$STAGE" = "during checkout" ]; then
   echo 'local edit' > draft.md
 fi
 exec "$REAL_GIT" "$@"
