@@ -574,6 +574,19 @@ async function revision(repoPath, name) {
   return stdout.trim();
 }
 
+/** The commit that the vault's branch follows on GitHub. */
+export async function upstreamCommit(repoPath) {
+  return revision(repoPath, '@{upstream}').catch(async (error) => {
+    const branch = await git(['symbolic-ref', '--short', 'HEAD'], repoPath).then(({ stdout }) => stdout.trim(), () => null);
+    if (!branch) {
+      throw new Error(`The vault at ${repoPath} is not on a branch, so SkillSync cannot sync it. Switch back to the vault's branch, for example with git switch main, then sync again.`, { cause: error });
+    }
+    const { stdout: followed } = await git(['for-each-ref', '--format=%(upstream)', `refs/heads/${branch}`], repoPath);
+    if (followed.trim()) throw error;
+    throw new Error(`Branch ${branch} in ${repoPath} does not follow a branch on GitHub, so SkillSync cannot sync it. Switch to the vault's branch, or choose one with git branch --set-upstream-to, then sync again.`, { cause: error });
+  });
+}
+
 // An interrupted checkout may already have written the incoming file. Compare
 // raw bytes so Git clean filters cannot hide edits to an ignored file.
 async function matchesCheckout(repoPath, file, entry) {
@@ -1077,7 +1090,7 @@ export async function pullRebase(repoPath, { beforePull, resolvable = () => fals
         return [];
       }
       await networkGit(['fetch', '--quiet'], repoPath);
-      const remote = await revision(repoPath, '@{upstream}');
+      const remote = await upstreamCommit(repoPath);
       if (remote === head) return [];
       return await incorporateRemote(repoPath, { head, remote, resolvable, resolveConflicts });
     } catch (error) {
