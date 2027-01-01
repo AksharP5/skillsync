@@ -30,6 +30,7 @@ import {
   pullRebase,
   readInventoryRevision,
   restoreUpstreamPaths,
+  upstreamCommit,
   savedConflicts,
   recoverPendingMatrixAssignments,
   removeDeadLocks,
@@ -207,7 +208,7 @@ async function deletedSkillMarkers(vaultPath, base, revision) {
 
 async function pendingRemoteDeletionRemnants(vaultPath, recovery, { resuming = false } = {}) {
   const previous = recovery.previous_head;
-  const upstream = previous ? (await git(['rev-parse', '@{u}'], vaultPath)).stdout.trim() : '@{u}';
+  const upstream = previous ? await upstreamCommit(vaultPath) : '@{u}';
   const pending = new Map();
   const trackedUpstream = skillLookup(vaultPath, upstream);
   for (const entry of recovery.pending) {
