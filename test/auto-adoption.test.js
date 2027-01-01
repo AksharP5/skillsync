@@ -1,12 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedSharedPluginProfile } from '../test-support/plugin-profile.js';
 import { writeNamedSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
-import { addTarget, autoImportNewLocalSkills, loadLocalDevice, migrateLegacyLocalPathState, scanTargets } from '../src/core/device.js';
+import { addTarget, autoImportNewLocalSkills, loadLocalDevice, migrateLegacyLocalPathState, previewSkillSync, scanTargets } from '../src/core/device.js';
 import { loadRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -238,6 +238,44 @@ test('a new skill that fails the content check is skipped without blocking the s
     assert.equal((await lstat(path.join(target, name))).isDirectory(), true);
   }
   assert.deepEqual((await syncVault(syncOptions)).autoImportConflicts, []);
+});
+
+test('a new skill with unreadable contents is skipped without blocking the sync', {
+  skip: process.platform === 'win32' || process.getuid?.() === 0,
+}, async (t) => {
+  const root = await tempDir(t, 'skillsync-adoption-unreadable-');
+  const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local' };
+  const target = path.join(root, 'skills');
+  await addTarget({ ...options, name: 'codex', targetPath: target });
+  await scanTargets(options);
+  const blocked = {
+    file: path.join(target, 'file', 'notes.txt'),
+    folder: path.join(target, 'folder', 'private'),
+  };
+  for (const name of [...Object.keys(blocked), 'clean']) await writeNamedSkill(path.join(target, name), name);
+  await writeFile(blocked.file, 'private\n');
+  await mkdir(blocked.folder);
+  const modes = new Map();
+  try {
+    for (const file of Object.values(blocked)) {
+      modes.set(file, (await lstat(file)).mode);
+      await chmod(file, 0);
+    }
+    const preview = await previewSkillSync(options);
+    const syncOptions = { ...options, pull: false, pushChanges: false };
+    const result = await syncVault(syncOptions);
+
+    for (const { autoImported, autoImportConflicts } of [preview, result]) {
+      assert.deepEqual(autoImported.map((entry) => entry.name), ['clean']);
+      assert.deepEqual(autoImportConflicts.map((entry) => entry.name).sort(), Object.keys(blocked));
+      for (const { name, reason } of autoImportConflicts) {
+        assert.ok(reason.includes(`not allowed to read ${blocked[name]}`), reason);
+      }
+    }
+    assert.deepEqual((await syncVault(syncOptions)).autoImportConflicts, []);
+  } finally {
+    for (const [file, mode] of modes) await chmod(file, mode);
+  }
 });
 
 test('a skill created while a sync is running is adopted by the next one', async (t) => {
