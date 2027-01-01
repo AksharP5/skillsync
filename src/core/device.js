@@ -55,6 +55,7 @@ import {
 } from './registry.js';
 import {
   applyFilesystemPlan,
+  recoverFilesystemPlan,
   rollbackLatestFilesystemBackup,
 } from './transaction.js';
 import { VENDORS, vendorOfFolder } from './vendor.js';
@@ -1467,6 +1468,9 @@ function pathInside(childPath, parentPath) {
 
 export async function autoImportNewLocalSkills({ vaultPath, deviceId = defaultDeviceId() }) {
   const device = await loadLocalDevice(vaultPath, deviceId);
+  // An interrupted sync can leave its link in place of a new skill. Put the folder back first, or this scan misses it
+  // and the next one takes it for a folder the user never wanted to share.
+  await recoverFilesystemPlan({ vaultPath, roots: approvedProjectionRoots(device) });
   return runAutoImport({ vaultPath, deviceId, device });
 }
 

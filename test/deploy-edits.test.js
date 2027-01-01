@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { cp, mkdir, open, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
+import { cp, lstat, mkdir, open, readFile, readdir, readlink, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
@@ -10,6 +10,7 @@ import { scopedMock } from '../test-support/scoped-fs-mock.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { addTarget, applyLinks, installSkill } from '../src/core/device.js';
 import { rebuildRegistry } from '../src/core/registry.js';
+import { syncVault } from '../src/core/sync.js';
 import { applyFilesystemPlan } from '../src/core/transaction.js';
 
 async function fixture(t) {
@@ -131,6 +132,38 @@ test('an edit made after a sync was killed survives its recovery', async (t) => 
   assert.equal(await read('alpha'), '# alpha edited\n');
   assert.equal(await read('bravo'), '# bravo second\n');
   assert.deepEqual((await readdir(targetPath)).sort(), ['alpha', 'bravo']);
+});
+
+test('a new skill is adopted after a sync was killed while linking it', async (t) => {
+  const root = await tempDir(t, 'skillsync-adopt-kill-');
+  const targetPath = path.join(root, 'target');
+  const options = { vaultPath: path.join(root, 'vault'), deviceId: 'local', pull: false, pushChanges: false };
+  await mkdir(targetPath);
+  await addTarget({ ...options, name: 'codex', targetPath, mode: 'symlink' });
+  await syncVault(options);
+  const skill = path.join(targetPath, 'alpha');
+  await mkdir(skill);
+  await writeFile(path.join(skill, 'SKILL.md'), '# alpha\n');
+
+  const child = spawn(process.execPath, ['--input-type=module', '--eval', `
+    import fs from 'node:fs/promises';
+    import { syncBuiltinESMExports } from 'node:module';
+    import { syncVault } from ${JSON.stringify(new URL('../src/core/sync.js', import.meta.url).href)};
+    const { link, rename, symlink } = fs;
+    const killAfter = (operation) => async (from, to, ...args) => {
+      await operation(from, to, ...args);
+      if (to === ${JSON.stringify(skill)}) process.kill(process.pid, 'SIGKILL');
+    };
+    Object.assign(fs, { link: killAfter(link), rename: killAfter(rename), symlink: killAfter(symlink) });
+    syncBuiltinESMExports();
+    await syncVault(${JSON.stringify(options)});
+  `], { stdio: 'inherit' });
+  assert.deepEqual(await once(child, 'exit'), [null, 'SIGKILL']);
+  assert.ok((await lstat(skill)).isSymbolicLink());
+
+  await syncVault(options);
+  assert.ok((await lstat(skill)).isSymbolicLink());
+  assert.equal(await readFile(path.join(skill, 'SKILL.md'), 'utf8'), '# alpha\n');
 });
 
 test('a kill after moving a copy aside keeps the edit made since backup', async (t) => {
