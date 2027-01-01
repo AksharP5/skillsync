@@ -801,10 +801,13 @@ async function maybeAddDetectedTargets(repoPath, deviceId, yes) {
   }
 }
 
+function tracksRemoteBranch(repoPath) {
+  return git(['rev-parse', '--verify', '--quiet', '@{u}'], repoPath).then(() => true, () => false);
+}
+
 // Sync pulls before it pushes, which fails until someone publishes a first branch.
 async function hasRemoteBranch(repoPath) {
-  const { stdout: head } = await git(['rev-parse', '--revs-only', 'HEAD'], repoPath);
-  if (head) return true;
+  if (await tracksRemoteBranch(repoPath)) return true;
   const { stdout } = await git(['ls-remote', '--heads', 'origin'], repoPath);
   return Boolean(stdout);
 }
@@ -813,18 +816,10 @@ async function commitInitialVault(repoPath) {
   if (!await isGitRepo(repoPath)) return;
   await checkVault(repoPath);
   await commitAllIfChanged(repoPath, 'chore: initialize skills vault');
-  const hasUpstream = await git(['rev-parse', '--verify', '--quiet', '@{u}'], repoPath)
-    .then(() => true)
-    .catch(() => false);
   // Let syncVault reconcile remote changes before pushing an established vault.
-  if (hasUpstream) return;
+  if (await tracksRemoteBranch(repoPath)) return;
   await checkVaultForPush(repoPath);
-  try {
-    await git(['push', '--set-upstream'], repoPath);
-  } catch {
-    await checkVaultForPush(repoPath);
-    await git(['push', '-u', 'origin', 'HEAD:main'], repoPath);
-  }
+  await push(repoPath);
 }
 
 async function status() {

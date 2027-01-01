@@ -821,7 +821,11 @@ async function resumeCheckout(repoPath, journal) {
 }
 
 async function incorporateRemote(repoPath, { head, remote, resolvable, resolveConflicts }) {
-  const base = (await git(['merge-base', head, remote], repoPath)).stdout.trim();
+  const base = (await git(['merge-base', head, remote], repoPath).catch((error) => {
+    if (!error.message.includes('failed (1)')) throw error;
+    throw new Error(`The vault at ${repoPath} shares no history with its GitHub repository, so SkillSync cannot combine them. `
+      + 'Move that folder somewhere safe, run skillsync connect again, then add back any skills that only it has.', { cause: error });
+  })).stdout.trim();
   if (base === remote) return [];
   const root = await gitPrivatePath(repoPath, 'pulls');
   await mkdir(root, { recursive: true, mode: 0o700 });
@@ -977,9 +981,18 @@ export async function restoreUpstreamPaths(repoPath, paths, workTree) {
   });
 }
 
+/**
+ * Pushes to the branch this checkout pulls from, or to origin's main branch before it has one. A plain
+ * `git push` follows settings such as remote.pushDefault, which can send private skills to another repository.
+ */
 export async function push(repoPath) {
   if (!await isGitRepo(repoPath)) return;
-  await networkGit(['push'], repoPath);
+  const { stdout: branch } = await git(['symbolic-ref', 'HEAD'], repoPath);
+  const { stdout: upstream } = await git([
+    'for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', branch.trim(),
+  ], repoPath);
+  const [remote, ref] = upstream.trim().split(' ');
+  await networkGit(['push', ...(remote ? [remote, `HEAD:${ref}`] : ['--set-upstream', 'origin', 'HEAD:refs/heads/main'])], repoPath);
 }
 
 export function isPushRejectedBecauseRemoteHasWork(error) {

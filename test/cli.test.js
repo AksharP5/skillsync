@@ -257,7 +257,7 @@ async function seedConfiguredVault(home, vault, deviceId = 'test-device') {
 
 async function setupEnv(home, repoUrl) {
   const bin = path.join(home, 'bin');
-  await mkdir(bin);
+  await mkdir(bin, { recursive: true });
   const gh = path.join(bin, 'gh');
   await writeFile(gh, `#!/bin/sh
 if [ "$1" = "auth" ] && [ "$2" = "status" ]; then exit 0; fi
@@ -326,6 +326,53 @@ test('connecting the first device to an empty repository lets every device sync'
   }
   const { stdout: roots } = await git(['rev-list', '--max-parents=0', 'main'], remote);
   assert.equal(roots.trim().split('\n').length, 1);
+});
+
+async function rejectedFirstPush(t) {
+  const root = await tempDir(t);
+  const [remote, unrelated] = ['remote.git', 'unrelated.git'].map((name) => path.join(root, name));
+  for (const repo of [remote, unrelated]) await git(['init', '--bare', '-b', 'main', repo]);
+  async function connect(name) {
+    const home = path.join(root, name);
+    const vault = path.join(home, 'vault');
+    await mkdir(home, { recursive: true });
+    const env = {
+      ...await setupEnv(home, 'https://github.com/test/skills'),
+      GIT_CONFIG_COUNT: '4',
+      GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`,
+      GIT_CONFIG_VALUE_0: 'https://github.com/test/skills',
+      GIT_CONFIG_KEY_1: 'remote.pushDefault',
+      GIT_CONFIG_VALUE_1: 'unrelated',
+      GIT_CONFIG_KEY_2: 'remote.unrelated.url',
+      GIT_CONFIG_VALUE_2: `file://${unrelated}`,
+      GIT_CONFIG_KEY_3: 'push.default',
+      GIT_CONFIG_VALUE_3: 'nothing',
+    };
+    await runCli(home, ['connect', 'test/skills', '--path', vault], { env });
+    return { vault, sync: () => runCli(home, ['sync'], { env }) };
+  }
+  const hook = path.join(remote, 'hooks', 'pre-receive');
+  await mkdir(path.dirname(hook), { recursive: true });
+  await writeFile(hook, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  await assert.rejects(connect('late'), /pre-receive hook declined/);
+  await rm(hook);
+  return { connect, remote, unrelated };
+}
+
+test('connect retries a failed first push, and every push goes to the vault repository', async (t) => {
+  const { connect, remote, unrelated } = await rejectedFirstPush(t);
+  const { vault, sync } = await connect('late');
+  await writeFile(path.join(vault, 'notes.txt'), 'from this device\n');
+  await sync();
+  assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, 'from this device\n');
+  assert.equal((await git(['for-each-ref'], unrelated)).stdout, '');
+});
+
+test('a vault that missed its first push explains why it cannot join another history', async (t) => {
+  const { connect } = await rejectedFirstPush(t);
+  await connect('first');
+  const { sync } = await connect('late');
+  await assert.rejects(sync(), /shares no history with its GitHub repository/);
 });
 
 test('connect checks privacy for every supported spelling of the same GitHub repo', async (t) => {
