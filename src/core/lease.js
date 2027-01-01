@@ -112,7 +112,7 @@ async function tryDirectoryLease(root, { label, lockName = 'lock', recover }) {
           ...(bootId ? { boot_id: bootId } : {}),
           ...(startTicks ? { start_ticks: startTicks } : {}),
           started_at: new Date().toISOString(),
-        });
+        }, { flush: false });
       }
       if (entries) await releaseLock(lockPath, previousOwner);
       try {

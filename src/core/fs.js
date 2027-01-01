@@ -59,13 +59,14 @@ export async function pathInfo(filePath, options) {
   });
 }
 
-export async function writeAtomic(filePath, content, { private: privateFile = false, exclusive = false, mode } = {}) {
+/** `flush: false` is for notes that the next sync replaces. A power cut can leave them empty. */
+export async function writeAtomic(filePath, content, { private: privateFile = false, exclusive = false, mode, flush = true } = {}) {
   const directory = path.dirname(filePath);
   await mkdir(directory, { recursive: true, mode: privateFile ? 0o700 : 0o777 });
   if (privateFile) await chmod(directory, 0o700);
   const temporary = path.join(directory, `.skillsync-${process.pid}-${randomUUID()}.tmp`);
   try {
-    await writeFile(temporary, content, { flag: 'wx', mode: privateFile ? 0o600 : mode ?? 0o666 });
+    await writeFile(temporary, content, { flag: 'wx', mode: privateFile ? 0o600 : mode ?? 0o666, flush });
     // Creation honors the process umask. Set the original permissions before publication.
     if (!privateFile && mode !== undefined) await chmod(temporary, mode);
     if (exclusive) {
@@ -88,8 +89,8 @@ export async function writeJson(filePath, value, options) {
   await writeAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, options);
 }
 
-export async function writePrivateJson(filePath, value) {
-  await writeAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, { private: true });
+export async function writePrivateJson(filePath, value, { flush } = {}) {
+  await writeAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`, { private: true, flush });
 }
 
 export async function copyDir(source, destination) {
