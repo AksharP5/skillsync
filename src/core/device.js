@@ -1539,15 +1539,17 @@ async function runAutoImport({ vaultPath, deviceId, device, preview }) {
       const projection = await projectionInfo(sourcePath, vaultPath);
       if (projection.ownedSymlink || projection.ownedCopy) continue;
 
-      // A skill the vault refuses is reported like a conflict so the rest of the sync still runs.
+      // A skill with unreadable contents or that the vault refuses is reported like a conflict so the rest of the sync still runs.
       const comparison = await compareSkillToVault({
         vaultPath,
         sourcePath,
         name: skill.name,
         ensure: !preview,
       }).catch((error) => {
-        if (error.code !== 'SKILLSYNC_CHECK_FAILED' && error.code !== 'SKILLSYNC_DECOMPOSED_NAME') throw error;
-        return { status: 'rejected', name: skill.name, reason: error.message };
+        const unreadable = ['EACCES', 'EPERM'].includes(error.code) && pathInside(error.path ?? '', sourcePath);
+        if (!unreadable && error.code !== 'SKILLSYNC_CHECK_FAILED' && error.code !== 'SKILLSYNC_DECOMPOSED_NAME') throw error;
+        const reason = unreadable ? `SkillSync is not allowed to read ${error.path}. Check its permissions.` : error.message;
+        return { status: 'rejected', name: skill.name, reason };
       });
       if (comparison.status === 'rejected') {
         conflicts.push({ name: comparison.name, target: targetName, path: sourcePath, reason: comparison.reason });
