@@ -393,6 +393,25 @@ async function useStoredHashes(vaultPath, entries, previousSkills) {
   }
 }
 
+/**
+ * Registering a skill hashes this device's files, because asking Git for each one would slow a bulk import.
+ * Before the first commit of new skills, record what Git stores so that no other device has to correct it.
+ */
+export async function recordStoredHashesOfNewSkills(vaultPath) {
+  const registry = await loadRegistry(vaultPath);
+  const committed = await git(['show', `HEAD:${REGISTRY_FILE}`], vaultPath)
+    .then(({ stdout }) => JSON.parse(stdout).skills ?? {})
+    .catch(() => ({}));
+  const added = Object.keys(registry.skills).filter((name) => !Object.hasOwn(committed, name));
+  let changed = false;
+  for (const [name, hash] of await hashStoredSkills(vaultPath, added)) {
+    if (registry.skills[name].hash === hash) continue;
+    registry.skills[name].hash = hash;
+    changed = true;
+  }
+  if (changed) await saveRegistry(vaultPath, registry);
+}
+
 async function entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous, files) {
   const relativePath = path.posix.join('skills', skillName);
   const inspected = { files, expected: previous?.hash };
