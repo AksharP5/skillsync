@@ -47,6 +47,7 @@ export async function readJson(filePath, fallback = undefined) {
     return JSON.parse(await readFile(filePath, 'utf8'));
   } catch (error) {
     if (error.code === 'ENOENT' && fallback !== undefined) return fallback;
+    if (error instanceof SyntaxError) error.message = `${filePath} is damaged: ${error.message}`;
     throw error;
   }
 }
