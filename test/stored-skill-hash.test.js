@@ -58,6 +58,11 @@ for (const [difference, fileName, content] of [
     await syncVault(desktop);
     assert.notEqual(await registeredHash(), before);
     assert.equal((await syncVault(laptop)).committed, false);
+
+    await writeFile(path.join(source, fileName), `${content}replaced\n`);
+    await addSkillToVault({ vaultPath, sourcePath: source, overwrite: true });
+    await syncVault(laptop);
+    assert.equal((await syncVault(desktop)).committed, false, 'The second device had to correct a replaced skill');
   });
 }
 

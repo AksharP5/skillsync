@@ -231,7 +231,9 @@ async function importSkill({ vaultPath, sourcePath, name, overwrite = false, kee
       const excluded = newlyTracked.length ? undefined : ignored;
       if (comparison.status === 'identical') return await updateSkillEntry(vaultPath, comparison.name, excluded);
       const registry = await loadRegistry(vaultPath);
-      registry.skills[comparison.name] = await registryEntryForSkill(vaultPath, comparison.name, excluded);
+      registry.skills[comparison.name] = await registryEntryForSkill(
+        vaultPath, comparison.name, excluded, registry.skills[comparison.name],
+      );
       await saveRegistry(vaultPath, registry);
     } catch (error) {
       if (newlyTracked.length) {
