@@ -14,12 +14,14 @@ import {
   sweepUnusedSkills,
   withoutLateSkills,
 } from './device.js';
-import { checkVault, checkVaultForPush } from './check.js';
+import { checkVault, checkVaultForPush, inspectVault } from './check.js';
 import { forgetContent } from './content-cache.js';
 import { assertDeviceState, mergeDesiredStates } from './device-assignments.js';
 import { assertSafePathSegment, pathInfo, readJson, writeJson, writePrivateJson } from './fs.js';
 import {
   assertGitWorktreeRoot,
+  assertNoMergedPaths,
+  assertPortablePaths,
   commitAllIfChanged,
   finishInterruptedPull,
   git,
@@ -383,6 +385,7 @@ async function sync({
     return true;
   }
   await finishInterruptedPull(vaultPath, resolveConflicts);
+  if (await isGitRepo(vaultPath)) await assertNoMergedPaths(vaultPath);
   await recoverPendingMatrixAssignments(vaultPath);
   if (deviceId) {
     await migrateLegacyLocalPathState({ vaultPath, deviceId });
@@ -543,7 +546,8 @@ async function sync({
       // Recheck changes under the same lease as staging, including the latest device report.
       beforeStage: async () => {
         forgetContent();
-        await checkVault(vaultPath);
+        const { paths } = await inspectVault(vaultPath);
+        await assertPortablePaths(vaultPath, paths);
       },
     });
     committed = await commitChanges();

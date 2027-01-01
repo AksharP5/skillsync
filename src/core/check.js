@@ -396,7 +396,7 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
   const skillErrors = await inspectSmallSkillFiles(root, inspected.skills, checked);
   const allErrors = new Set([...inspected.errors, ...skillErrors, ...errors]);
   if (allErrors.size) throw validationError('Vault check', [...allErrors]);
-  return { files: inspected.paths.length, skillNames, skillFiles, registry };
+  return { files: inspected.paths.length, paths: inspected.paths, skillNames, skillFiles, registry };
 }
 
 const RAW_CHANGES = ['--raw', '--no-abbrev', '--no-renames', '--diff-filter=d', '-z'];
