@@ -660,6 +660,8 @@ If another device pushes first, sync pulls its changes, validates and applies th
 
 If the connection to the remote goes quiet for about a minute, for example after a laptop sleeps, the sync fails and the next one retries. To use other limits, set `core.sshCommand` or `http.lowSpeedLimit` and `http.lowSpeedTime` in Git, or the matching `GIT_` environment variables. SkillSync then leaves them alone.
 
+If Git signs your commits but the signing key is unavailable, for example to the background service, SkillSync commits without a signature so that sync continues. Commits stay signed whenever signing works. A vault repository that requires signed commits still rejects the unsigned ones.
+
 When another device deletes a skill whose folder here still holds other files, such as caches or files you added, sync moves those remnants into Git's private `skillsync/deleted-skills/` directory before validating the vault and removing stale projections. These backups stay on this device and are never synced.
 
 If preserving those files fails, repair the reported storage or permission error and run sync again. Sync records each pull's starting Git revision privately and saves the identities of pending remnant folders before moving them. Retries retain unfinished backups across later pulls without moving a new folder created at a completed backup's old name.
