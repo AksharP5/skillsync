@@ -460,7 +460,7 @@ export async function withVaultReferences(vaultPath, operation) {
   return withDirectoryLease(root, { label: 'references update' }, async () => {
     await recoverMatrixAssignments(matrixAssignmentOptions(vaultPath, root));
     // An edit to a half-updated vault can leave a third version that stops the pull from ever finishing.
-    await resumeCheckout(vaultPath, await checkoutJournal(vaultPath));
+    await resumeCheckout(vaultPath, path.join(path.dirname(root), 'pulls', 'checkout.json'));
     return operation(root);
   });
 }
