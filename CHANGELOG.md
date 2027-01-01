@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.19.25](https://github.com/AksharP5/skillsync/compare/v0.19.24...v0.19.25) (2027-01-01)
+
+
+### Bug Fixes
+
+* finish a sync when a skill is edited while it runs ([#555](https://github.com/AksharP5/skillsync/issues/555)) ([2cd0727](https://github.com/AksharP5/skillsync/commit/2cd0727ee3ebe04c1efdee3f831317668c831fa5))
+
+
+### Performance Improvements
+
+* share edits between devices in seconds instead of minutes ([#556](https://github.com/AksharP5/skillsync/issues/556)) ([9162bb7](https://github.com/AksharP5/skillsync/commit/9162bb7510ddeb702965e4533438e8cf3c25f80a))
+
 ## [0.19.24](https://github.com/AksharP5/skillsync/compare/v0.19.23...v0.19.24) (2027-01-01)
 
 
