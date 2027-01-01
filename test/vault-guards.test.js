@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { seedAssignedTarget } from '../test-support/assigned-target.js';
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { makeSkill } from '../test-support/skill.js';
 import { git } from '../src/core/git.js';
 import { addSkillToVault, deleteSkillFromVault, rebuildRegistry } from '../src/core/registry.js';
+import { syncVault } from '../src/core/sync.js';
 
 async function fixture(t) {
   const root = await tempDir(t, 'skillsync-vault-guards-');
@@ -59,4 +62,31 @@ test('a failed import leaves nothing staged for the next commit', async (t) => {
 
   await assert.rejects(addSkillToVault({ vaultPath, sourcePath }));
   assert.equal((await git(['ls-files'], vaultPath)).stdout, '');
+});
+
+test('sync says which branch or file stops it and works again once that is fixed', async (t) => {
+  const root = await tempDir(t, 'skillsync-vault-guards-');
+  const [vaultPath, remote] = ['vault', 'remote.git'].map((name) => path.join(root, name));
+  await initGitVault(vaultPath, remote);
+  const { options } = await seedAssignedTarget(root, { skills: { alpha: '# alpha\n' } });
+  await syncVault({ ...options, pull: false, pushChanges: false });
+  await publishGitVault(vaultPath, remote, 'seed');
+
+  for (const [change, message] of [
+    [['switch', '--quiet', '--detach'], /is not on a branch.*git switch main/],
+    [['switch', '--quiet', '--create', 'work'], /Branch work in .* does not follow a branch on GitHub/],
+  ]) {
+    await git(change, vaultPath);
+    // The second sync stops at a different step, because the first one left work to finish.
+    for (let attempt = 0; attempt < 2; attempt += 1) await assert.rejects(syncVault(options), message);
+    await git(['switch', '--quiet', 'main'], vaultPath);
+    await syncVault(options);
+  }
+
+  const localState = path.join(vaultPath, '.git/skillsync/local/devices/local.json');
+  const saved = await readFile(localState);
+  await writeFile(localState, '');
+  await assert.rejects(syncVault(options), (error) => error.message.startsWith(`${localState} is damaged`));
+  await writeFile(localState, saved);
+  await syncVault(options);
 });
