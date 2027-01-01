@@ -338,6 +338,8 @@ async function rejectedFirstPush(t) {
     await mkdir(home, { recursive: true });
     const env = {
       ...await setupEnv(home, 'https://github.com/test/skills'),
+      // Otherwise two first commits made in the same second are the same commit.
+      GIT_AUTHOR_NAME: name,
       GIT_CONFIG_COUNT: '4',
       GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`,
       GIT_CONFIG_VALUE_0: 'https://github.com/test/skills',
