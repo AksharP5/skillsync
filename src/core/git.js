@@ -1001,13 +1001,13 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
     if (!entry.isDirectory() || !/^pull-[a-zA-Z0-9]{6}$/.test(entry.name)) continue;
     const previous = path.join(root, entry.name);
     if (Date.now() - (await pathInfo(previous)).mtimeMs < ORPHANED_PULL_MS) continue;
-    const scratch = path.join(previous, 'vault');
-    if (await isGitRepo(scratch)) {
-      const { stdout } = await git(['worktree', 'list', '--porcelain', '-z'], repoPath);
-      if (stdout.split('\0').includes('worktree ' + await realpath(scratch))) {
-        // Git keeps a new checkout locked until it is complete. Only the second --force removes one that a kill left locked.
-        await git(['worktree', 'remove', '--force', '--force', scratch], repoPath);
-      }
+    const scratch = path.join(await realpath(previous), 'vault');
+    const { stdout } = await git(['worktree', 'list', '--porcelain', '-z'], repoPath);
+    // Git refuses to remove a checkout that a kill left half-made, unless its folder is already gone.
+    await rm(scratch, { recursive: true, force: true });
+    if (stdout.split('\0').includes('worktree ' + scratch)) {
+      // Git keeps a new checkout locked until it is complete. Only the second --force lifts that lock.
+      await git(['worktree', 'remove', '--force', '--force', scratch], repoPath);
     }
     await rm(previous, { recursive: true, force: true });
   }

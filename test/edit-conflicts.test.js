@@ -404,7 +404,7 @@ test('pruned private worktree metadata cannot block later pulls', async (t) => {
   assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# updated\n');
 });
 
-test('a sync killed while Git prepares its private checkout does not block later syncs', async (t) => {
+for (const gitFile of ['complete', 'empty', 'missing']) test(`a sync killed while Git prepares its private checkout does not block later syncs (${gitFile} .git file)`, async (t) => {
   const { vaultPath, other, options } = await twoDevices(t);
   const pulls = path.join(vaultPath, '.git', 'skillsync', 'pulls');
   const previous = path.join(pulls, 'pull-abc123');
@@ -412,6 +412,8 @@ test('a sync killed while Git prepares its private checkout does not block later
   // Git holds this lock until the checkout is complete.
   await git(['worktree', 'add', '--quiet', '--detach', '--no-checkout', path.join(previous, 'vault')], vaultPath);
   await git(['worktree', 'lock', '--reason', 'initializing', path.join(previous, 'vault')], vaultPath);
+  if (gitFile !== 'complete') await rm(path.join(previous, 'vault', '.git'));
+  if (gitFile === 'empty') await writeFile(path.join(previous, 'vault', '.git'), '');
   await utimes(previous, 1, 1);
   await writeFile(skillFile(other, 'beta'), '# updated\n');
   await syncVault({ vaultPath: other });
