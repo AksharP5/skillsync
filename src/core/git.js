@@ -110,9 +110,12 @@ function gitEnvironment(env) {
   return {
     // Git leaves new objects and the index for the system to save later. A power cut before that empties them,
     // and then no sync can read the vault.
-    GIT_CONFIG_COUNT: String(settings + 1),
+    GIT_CONFIG_COUNT: String(settings + 2),
     [`GIT_CONFIG_KEY_${settings}`]: 'core.fsync',
     [`GIT_CONFIG_VALUE_${settings}`]: 'added',
+    // By default Git on a Mac flushes only as far as the drive's own cache. Git calls batch as safe as fsync there.
+    [`GIT_CONFIG_KEY_${settings + 1}`]: 'core.fsyncMethod',
+    [`GIT_CONFIG_VALUE_${settings + 1}`]: process.platform === 'darwin' ? 'batch' : 'fsync',
     GIT_DIR: undefined,
     GIT_COMMON_DIR: undefined,
     GIT_WORK_TREE: undefined,
