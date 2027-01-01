@@ -323,6 +323,8 @@ export function syncVault({ updatePlugins: runPluginUpdates = false, waitForSync
       try {
         const attempt = () => withVaultContentCache(options.vaultPath, () => sync({ ...options, listPluginsAfter }));
         const result = await attempt().catch(async (error) => {
+          // Sync rebuilds the registry first, so a skill changed while it ran. Start over to include that change.
+          if (error.registryStale) return attempt();
           // The sync's own failure says more than a failed lock check would.
           const removedLocks = await removeDeadLocks(options.vaultPath).catch(() => []);
           if (!removedLocks.length) throw error;
