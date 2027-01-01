@@ -17,15 +17,15 @@ test('pending history starts at the first commit on each branch, including an or
   await git(['init', '-b', 'main'], vault);
   for (const branch of ['main', 'orphan']) {
     if (branch === 'orphan') await git(['switch', '--orphan', branch], vault);
-    assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
+    assert.equal((await checkPendingGitHistory(vault)).commits, 0);
     const filename = `${branch}.txt`;
     await writeFile(path.join(vault, filename), `${branch} notes\n`);
-    assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
+    assert.equal((await checkPendingGitHistory(vault)).commits, 0);
     await git(['add', '--', filename], vault);
-    assert.deepEqual(await checkPendingGitHistory(vault), { commits: 0 });
+    assert.equal((await checkPendingGitHistory(vault)).commits, 0);
     await git(['commit', '-m', branch], vault);
     assert.equal((await git(['show', `HEAD:${filename}`], vault)).stdout, `${branch} notes\n`);
-    assert.deepEqual(await checkPendingGitHistory(vault), { commits: 1 });
+    assert.equal((await checkPendingGitHistory(vault)).commits, 1);
   }
 });
 

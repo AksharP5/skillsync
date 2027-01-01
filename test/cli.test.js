@@ -340,7 +340,7 @@ async function rejectedFirstPush(t) {
       ...await setupEnv(home, 'https://github.com/test/skills'),
       // Otherwise two first commits made in the same second are the same commit.
       GIT_AUTHOR_NAME: name,
-      GIT_CONFIG_COUNT: '4',
+      GIT_CONFIG_COUNT: '5',
       GIT_CONFIG_KEY_0: `url.file://${remote}.insteadOf`,
       GIT_CONFIG_VALUE_0: 'https://github.com/test/skills',
       GIT_CONFIG_KEY_1: 'remote.pushDefault',
@@ -349,6 +349,8 @@ async function rejectedFirstPush(t) {
       GIT_CONFIG_VALUE_2: `file://${unrelated}`,
       GIT_CONFIG_KEY_3: 'push.default',
       GIT_CONFIG_VALUE_3: 'nothing',
+      GIT_CONFIG_KEY_4: 'clone.defaultRemoteName',
+      GIT_CONFIG_VALUE_4: 'vault',
     };
     await runCli(home, ['connect', 'test/skills', '--path', vault], { env });
     return { vault, sync: () => runCli(home, ['sync'], { env }) };

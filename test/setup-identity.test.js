@@ -193,6 +193,15 @@ test('setup republishes a clean checkout after the initial push fails', async (t
   }
 });
 
+test('repeating setup on a side branch does not publish it to main', async (t) => {
+  const { cli, git, vaultPath, remote } = await fixture(t);
+  const before = (await git(['rev-parse', 'main'], remote)).stdout;
+  await git(['switch', '--quiet', '-c', 'experiment'], vaultPath);
+  await writeFile(path.join(vaultPath, 'notes.txt'), 'draft\n');
+  await assert.rejects(cli(['setup', '--repo', 'test/skills', '--path', vaultPath, '--yes']), /does not follow a branch/);
+  assert.equal((await git(['rev-parse', 'main'], remote)).stdout, before);
+});
+
 test('initial setup checks intermediate commits before publishing to an empty or seeded remote', async (t) => {
   for (const emptyRemote of [true, false]) for (const rejectedDraft of [false, true]) {
     const { cli, git, vaultPath, remote } = await fixture(t, { emptyRemote });

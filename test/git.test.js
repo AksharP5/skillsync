@@ -25,7 +25,7 @@ import {
 import { exists } from '../src/core/fs.js';
 import {
   commandExists, commitAllIfChanged, git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths,
-  pullRebase, pushWithPullRebaseRetry, run,
+  pullRebase, push, pushWithPullRebaseRetry, run,
 } from '../src/core/git.js';
 import { addSkillToVault, ensureVault, loadRegistry, rebuildRegistry } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
@@ -633,9 +633,28 @@ test('sync publishes a branch only to the vault repository branch it follows', a
     assert.deepEqual(await published(), before);
   }
 
+  await git(['remote', 'rename', 'origin', 'vault'], vaultPath);
+  await assert.rejects(push(vaultPath), /does not follow a branch/);
+  await git(['remote', 'rename', 'vault', 'origin'], vaultPath);
+  assert.deepEqual(await published(), before);
+
   await git(['switch', '--quiet', '-c', 'renamed', '--track', 'origin/main'], vaultPath);
   await writeFile(path.join(vaultPath, 'notes.txt'), 'published\n');
   await syncVault({ vaultPath });
+  assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, 'published\n');
+
+  // Someone can switch branches between the check and the push.
+  await git(['switch', '--quiet', '-c', 'draft', '--track', 'origin/main'], vaultPath);
+  await writeFile(path.join(vaultPath, 'notes.txt'), 'unchecked\n');
+  await git(['commit', '--quiet', '-am', 'draft'], vaultPath);
+  await git(['switch', '--quiet', 'renamed'], vaultPath);
+  await pushWithPullRebaseRetry(vaultPath, {
+    beforePush: async () => {
+      const checked = await checkVaultForPush(vaultPath);
+      await git(['switch', '--quiet', 'draft'], vaultPath);
+      return checked;
+    },
+  });
   assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, 'published\n');
 });
 

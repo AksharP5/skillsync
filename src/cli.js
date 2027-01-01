@@ -956,8 +956,8 @@ async function groupsCommand({ flags }) {
   const result = await generateGroups({ vaultPath: config.repoPath, write: true });
   await checkVault(config.repoPath);
   await commitAllIfChanged(config.repoPath, 'docs: update skill groups');
-  await checkVaultForPush(config.repoPath);
-  await push(config.repoPath);
+  const { head } = await checkVaultForPush(config.repoPath);
+  await push(config.repoPath, { commit: head });
   console.log(`Generated skill groups for ${result.skillCount} skills across ${result.packCount} packs.`);
   console.log(`Files: ${result.files.join(', ')}`);
   if (flags['--summary']) {
