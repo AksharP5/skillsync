@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.21](https://github.com/AksharP5/skillsync/compare/v0.19.20...v0.19.21) (2027-01-01)
+
+
+### Bug Fixes
+
+* let the first device connect to an empty repository ([#534](https://github.com/AksharP5/skillsync/issues/534)) ([59c0a45](https://github.com/AksharP5/skillsync/commit/59c0a45e1950ea0bbfcd9d2deb74769df16f0d19))
+* stop devices from re-syncing the same skill when Git stores it differently ([#533](https://github.com/AksharP5/skillsync/issues/533)) ([c16e250](https://github.com/AksharP5/skillsync/commit/c16e250f1e2fb51884c60fc9c6c2c2777c8dca71))
+
 ## [0.19.20](https://github.com/AksharP5/skillsync/compare/v0.19.19...v0.19.20) (2026-12-30)
 
 
