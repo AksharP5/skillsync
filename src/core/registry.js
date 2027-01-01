@@ -10,7 +10,7 @@ import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
 import {
-  git, gitPrivatePath, hashSyncedDirectory, ignoredGitPaths, ignoredSkillPaths, withVaultContentCache, withVaultReferences,
+  git, gitPrivatePath, hashStoredSkills, hashSyncedDirectory, ignoredGitPaths, ignoredSkillPaths, withVaultContentCache, withVaultReferences,
 } from './git.js';
 import { forgetContent } from './content-cache.js';
 import {
@@ -377,7 +377,20 @@ async function updateSkillEntry(vaultPath, skillName, ignoredPaths) {
 export async function registryEntryForSkill(vaultPath, skillName, ignoredPaths, previous) {
   assertSafePathSegment(skillName, 'Skill name');
   const files = await inspectSkillFolder(path.join(vaultPath, 'skills', skillName));
-  return entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous, files);
+  const entry = await entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous, files);
+  // A bulk import registers each new skill on its own, and asking Git every time would read them all again.
+  if (previous) await useStoredHashes(vaultPath, { [skillName]: entry }, { [skillName]: previous });
+  return entry;
+}
+
+// Devices can hold different files for the same commit, so a changed entry records what Git stores.
+async function useStoredHashes(vaultPath, entries, previousSkills) {
+  const changed = Object.keys(entries).filter((name) => entries[name].hash !== previousSkills[name]?.hash);
+  for (const [name, hash] of await hashStoredSkills(vaultPath, changed)) {
+    const previous = previousSkills[name];
+    entries[name].hash = hash;
+    if (previous?.hash === hash && previous.updated_at) entries[name].updated_at = previous.updated_at;
+  }
 }
 
 async function entryForCheckedSkill(vaultPath, skillName, ignoredPaths, previous, files) {
@@ -434,6 +447,7 @@ export async function buildRegistry(vaultPath, previousSkills = {}, checkedSkill
       vaultPath, skillName, ignoredPaths.get(skillName) ?? [], previousSkills[skillName], files,
     );
   }
+  await useStoredHashes(vaultPath, registry.skills, previousSkills);
   return registry;
 }
 

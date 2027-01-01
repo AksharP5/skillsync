@@ -6,7 +6,7 @@ import { forgetContent, readUnlessUnchanged } from './content-cache.js';
 import { OWNERSHIP_MARKER, assertSafePathSegment, pathInfo, readFileForScan } from './fs.js';
 import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
 import { isMarketplaceSource, isPluginReportPath } from './plugins.js';
-import { git, hashSyncedDirectory, ignoredSkillPaths, isGitRepo, readGitBlobs } from './git.js';
+import { git, hashStoredSkills, hashSyncedDirectory, ignoredSkillPaths, isGitRepo, readGitBlobs } from './git.js';
 
 const GIT_ENTRY = '.git';
 const LOCAL_STATE_ENTRY = '.skillsync-local';
@@ -356,6 +356,7 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
       const actualNames = skillNames.sort();
       const remainingRegisteredNames = new Set(Object.keys(registry.skills));
       const ignoredPaths = actualNames.length && !unsafeTree ? await ignoredSkillPaths(root) : new Map();
+      const differing = [];
       for (const name of actualNames) {
         remainingRegisteredNames.delete(name);
         const entry = registry.skills[name];
@@ -372,8 +373,12 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
           const hash = await hashSyncedDirectory(root, path.posix.join('skills', name), ignoredPaths.get(name) ?? [], {
             legacy, inspected: { files: skillFiles.get(name) ?? [], expected: entry.hash, inspectContent },
           });
-          if (entry.hash !== hash) errors.push(`Registry hash is stale: ${name}`);
+          if (entry.hash !== hash) differing.push(name);
         }
+      }
+      const storedHashes = await hashStoredSkills(root, differing);
+      for (const name of differing) {
+        if (registry.skills[name].hash !== storedHashes.get(name)) errors.push(`Registry hash is stale: ${name}`);
       }
       for (const name of [...remainingRegisteredNames].sort()) {
         errors.push(`Registry entry has no skill folder: ${name}`);
