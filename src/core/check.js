@@ -6,7 +6,7 @@ import { forgetContent, readUnlessUnchanged } from './content-cache.js';
 import { OWNERSHIP_MARKER, assertSafePathSegment, pathInfo, readFileForScan } from './fs.js';
 import { globalInstructionsVaultPath, instructionProfilePathError } from './instructions.js';
 import { isMarketplaceSource, isPluginReportPath } from './plugins.js';
-import { git, hashStoredSkills, hashSyncedDirectory, ignoredSkillPaths, isGitRepo, readGitBlobs } from './git.js';
+import { git, hashStoredSkills, hashSyncedDirectory, ignoredSkillPaths, isGitRepo, newPathClash, readGitBlobs } from './git.js';
 
 const GIT_ENTRY = '.git';
 const LOCAL_STATE_ENTRY = '.skillsync-local';
@@ -505,6 +505,10 @@ export async function checkPendingGitHistory(vaultPath) {
   ], root, { onStdout: inspector.write });
   const errors = inspector.end();
   await checkPendingDocuments(root, head, upstream, revision, errors);
+  const clash = await newPathClash(root, head, upstream);
+  if (clash) {
+    errors.push(`${clash[0]} and ${clash[1]} have the same name on a Mac, which can keep only one of them. Rename or remove one, then try again.`);
+  }
   if (errors.length) throw validationError('Pending Git history check', errors);
   return { commits, head };
 }

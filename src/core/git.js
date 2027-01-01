@@ -304,7 +304,8 @@ export async function hashStoredSkills(repoPath, names) {
     await readGitBlobs(repoPath, files, ({ name, relativePath }, content) => {
       digests.get(name).update(`${relativePath}\0${content.length}\0`).update(content).update('\0');
     }, env);
-    for (const [name, digest] of digests) hashes.set(name, `sha256-v2:${digest.digest('hex')}`);
+    const stored = new Set(files.map(({ name }) => name));
+    for (const [name, digest] of digests) if (stored.has(name)) hashes.set(name, `sha256-v2:${digest.digest('hex')}`);
     return hashes;
   } finally {
     await rm(folder, { recursive: true, force: true });
@@ -604,10 +605,64 @@ async function checkCheckoutPaths(repoPath, { working, tree }, env, units) {
   }
 }
 
+/** Spells a path the same way for every name that a case-insensitive disk treats as one file. */
+export function foldedPath(file) {
+  return file.normalize('NFC').toLowerCase();
+}
+
+// Returns the first two paths, files or folders, that a case-insensitive disk would merge.
+function clashingPaths(files) {
+  const spellings = new Map();
+  for (const file of files) {
+    for (let current = file; current !== '.'; current = path.posix.dirname(current)) {
+      const folded = foldedPath(current);
+      const known = spellings.get(folded);
+      if (known === current) break;
+      if (known) return [known, current].sort();
+      spellings.set(folded, current);
+    }
+  }
+  return null;
+}
+
+async function listedPaths(repoPath, ...args) {
+  return (await git([...args, '-z'], repoPath)).stdout.split('\0').filter(Boolean);
+}
+
+function treePaths(repoPath, tree) {
+  return listedPaths(repoPath, 'ls-tree', '-r', '--name-only', tree);
+}
+
+/** Finds two paths in `head` that a Mac would merge. A vault that already published such a pair works on Linux, so leave it alone. */
+export async function newPathClash(repoPath, head, published) {
+  const clash = clashingPaths(await treePaths(repoPath, head));
+  return clash && !(published && clashingPaths(await treePaths(repoPath, published))) ? clash : null;
+}
+
+function ignoresSpelling(repoPath) {
+  return exists(path.join(repoPath, '.GIT'));
+}
+
+// A disk that merged two names shows one file for both. Deleting either name there, even to follow a fix
+// made elsewhere, would delete the other, so nothing may pull into that checkout or commit from it.
+export async function assertNoMergedPaths(repoPath) {
+  if (!await ignoresSpelling(repoPath)) return;
+  const clash = clashingPaths(await listedPaths(repoPath, 'ls-files'));
+  if (!clash) return;
+  throw new Error(`${clash[0]} and ${clash[1]} have the same name on this disk, which kept only one of them. Rename or remove one on a Linux device and sync it. Then move ${repoPath} somewhere safe and run skillsync connect again.`);
+}
+
+async function assertDiskHoldsTree(repoPath, tree) {
+  if (!await ignoresSpelling(repoPath)) return;
+  const clash = clashingPaths(await treePaths(repoPath, tree));
+  if (!clash) return;
+  throw new Error(`${clash[0]} and ${clash[1]} have the same name on this disk, which can keep only one of them. Rename or remove one on the device that added it and sync that device. Then sync here again.`);
+}
+
 async function checkoutSpelling(repoPath) {
   const ignoreCase = await git(['config', '--bool', 'core.ignorecase'], repoPath)
     .then(({ stdout }) => stdout.trim() === 'true', () => false);
-  return ignoreCase ? (file) => file.normalize('NFC').toLowerCase() : (file) => file;
+  return ignoreCase ? foldedPath : (file) => file;
 }
 
 // Git silently replaces ignored files, even when a directory on one side is a file on the other.
@@ -898,6 +953,7 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
     await git(['add', '-A'], repoPath, { env });
     const working = (await git(['write-tree'], repoPath, { env })).stdout.trim();
     const original = await revision(repoPath, head + '^{tree}');
+    await assertDiskHoldsTree(repoPath, remote);
     const fastForward = base === head && original === working;
     const units = new Set();
     const { rebased, tree } = fastForward
@@ -905,6 +961,7 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
       : await replay(repoPath, path.join(folder, 'vault'), {
         head, remote, base, original, working, units, resolvable, resolveConflicts, env,
       });
+    if (!fastForward) await assertDiskHoldsTree(repoPath, tree);
     const paths = async (from, to) => (await git(['diff', '--no-renames', '--name-only', '-z', from, to], repoPath))
       .stdout.split('\0').filter(Boolean);
     const changed = new Set(staged === original ? [] : await paths(original, staged));

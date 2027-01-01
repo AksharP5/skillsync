@@ -10,7 +10,8 @@ import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
 import {
-  git, gitPrivatePath, hashStoredSkills, hashSyncedDirectory, ignoredGitPaths, ignoredSkillPaths, withVaultContentCache, withVaultReferences,
+  foldedPath, git, gitPrivatePath, hashStoredSkills, hashSyncedDirectory, ignoredGitPaths, ignoredSkillPaths, withVaultContentCache,
+  withVaultReferences,
 } from './git.js';
 import { forgetContent } from './content-cache.js';
 import {
@@ -476,6 +477,26 @@ export async function rebuildRegistry(vaultPath) {
   return withVaultReferences(vaultPath, () => updateRegistry(vaultPath, { repair: true }));
 }
 
+/**
+ * Some disks find a folder under other capitals or accents than the ones it has, and Git then keeps the name it
+ * stored first. Rename such a folder back to its registered name. Otherwise devices register one skill under
+ * two names and correct each other on every sync.
+ */
+async function restoreRegisteredSpellings(vaultPath, registered) {
+  const skillsDir = path.join(vaultPath, 'skills');
+  const listed = new Set(await readdir(skillsDir));
+  const unregistered = [...listed].filter((name) => !Object.hasOwn(registered, name));
+  if (!unregistered.length) return;
+  for (const name of Object.keys(registered)) {
+    if (listed.has(name)) continue;
+    const candidates = unregistered.filter((folder) => foldedPath(folder) === foldedPath(name));
+    const entry = candidates.length && await pathInfo(path.join(skillsDir, name), { bigint: true });
+    if (!entry) continue;
+    const [folder] = await aliasesOfSkillEntry(skillsDir, entry, candidates);
+    if (folder) await rename(path.join(skillsDir, folder), path.join(skillsDir, name));
+  }
+}
+
 async function updateRegistry(vaultPath, { repair = false } = {}) {
   await ensureVault(vaultPath);
   const before = await readJson(path.join(vaultPath, REGISTRY_FILE), null).catch((error) => {
@@ -483,6 +504,7 @@ async function updateRegistry(vaultPath, { repair = false } = {}) {
     if (repair && error instanceof SyntaxError) return null;
     throw error;
   });
+  await restoreRegisteredSpellings(vaultPath, before?.skills ?? {});
   const registry = await buildRegistry(vaultPath, before?.skills ?? {});
   if (repair || !isDeepStrictEqual(before, registry)) await saveRegistry(vaultPath, registry);
   return registry;

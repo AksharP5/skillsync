@@ -20,6 +20,7 @@ import { assertDeviceState, mergeDesiredStates } from './device-assignments.js';
 import { assertSafePathSegment, pathInfo, readJson, writeJson, writePrivateJson } from './fs.js';
 import {
   assertGitWorktreeRoot,
+  assertNoMergedPaths,
   commitAllIfChanged,
   finishInterruptedPull,
   git,
@@ -385,6 +386,7 @@ async function sync({
     return true;
   }
   await finishInterruptedPull(vaultPath, resolveConflicts);
+  if (await isGitRepo(vaultPath)) await assertNoMergedPaths(vaultPath);
   await recoverPendingMatrixAssignments(vaultPath);
   if (deviceId) {
     await migrateLegacyLocalPathState({ vaultPath, deviceId });
