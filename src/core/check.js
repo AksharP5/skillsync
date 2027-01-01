@@ -507,7 +507,7 @@ export async function checkPendingGitHistory(vaultPath) {
   await checkPendingDocuments(root, head, upstream, revision, errors);
   const clash = await newPathClash(root, head, upstream);
   if (clash) {
-    errors.push(`${clash[0]} and ${clash[1]} have the same name on a Mac, which can keep only one of them. Rename or remove one, then sync again.`);
+    errors.push(`${clash[0]} and ${clash[1]} have the same name on a Mac, which can keep only one of them. Rename or remove one, then try again.`);
   }
   if (errors.length) throw validationError('Pending Git history check', errors);
   return { commits };
