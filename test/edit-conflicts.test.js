@@ -6,6 +6,7 @@ import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
+import { seedSharedPluginProfile } from '../test-support/plugin-profile.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { git, pullRebase, run, savedConflicts } from '../src/core/git.js';
 import { addSkillToVault, deleteSkillFromVault } from '../src/core/registry.js';
@@ -794,3 +795,31 @@ test('an unrelated pull leaves ignored and untracked nested Git repositories alo
   }
   assert.deepEqual(await savedConflicts(vaultPath), []);
 });
+
+for (const [change, apply, shared] of [
+  ['edited', (vault) => writeFile(skillFile(vault, 'alpha'), '# edited\n'), ['alpha', 'beta', 'gamma']],
+  ['created', async (vault) => {
+    await mkdir(path.dirname(skillFile(vault, 'delta')));
+    await writeFile(skillFile(vault, 'delta'), '# delta\n');
+  }, ['alpha', 'beta', 'delta', 'gamma']],
+  ['removed', (vault) => rm(path.join(vault, 'skills', 'gamma'), { recursive: true }), ['alpha', 'beta']],
+]) {
+  test(`a skill ${change} while sync runs is shared by that sync`, async (t) => {
+    const { vaultPath, other, options } = await twoDevices(t);
+    await seedSharedPluginProfile(vaultPath, [options.deviceId], { agent: 'codex', plugins: ['tool@market'] });
+    let pending = true;
+    // Sync looks for the agents' commands after it has recorded the skills and before it checks them.
+    const commandAvailable = async () => {
+      if (pending) await apply(vaultPath);
+      pending = false;
+      return false;
+    };
+
+    await syncVault({ ...options, pluginCommands: { commandAvailable } });
+
+    assert.equal(pending, false);
+    await pullRebase(other);
+    assert.deepEqual(await readdir(path.join(other, 'skills')), shared);
+    assert.equal(await readFile(skillFile(other, 'alpha'), 'utf8'), await readFile(skillFile(vaultPath, 'alpha'), 'utf8'));
+  });
+}

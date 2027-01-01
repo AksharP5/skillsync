@@ -346,6 +346,11 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
   function inspectContent(file, content) {
     checked.set(file, bufferProblems(content, path.extname(file) === '.json'));
   }
+  let registryStale = false;
+  function staleRegistry(message) {
+    registryStale = true;
+    errors.push(message);
+  }
   if (verifyRegistry) {
     if (registry?.version !== 1
       || !registry.skills
@@ -361,7 +366,7 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
         remainingRegisteredNames.delete(name);
         const entry = registry.skills[name];
         if (!entry || entry.path !== path.posix.join('skills', name)) {
-          errors.push(`Registry entry is missing or invalid: ${name}`);
+          staleRegistry(`Registry entry is missing or invalid: ${name}`);
           continue;
         }
         if (ignoredPaths.get(name)?.includes(`skills/${name}/SKILL.md`)) {
@@ -378,10 +383,10 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
       }
       const storedHashes = await hashStoredSkills(root, differing);
       for (const name of differing) {
-        if (registry.skills[name].hash !== storedHashes.get(name)) errors.push(`Registry hash is stale: ${name}`);
+        if (registry.skills[name].hash !== storedHashes.get(name)) staleRegistry(`Registry hash is stale: ${name}`);
       }
       for (const name of [...remainingRegisteredNames].sort()) {
-        errors.push(`Registry entry has no skill folder: ${name}`);
+        staleRegistry(`Registry entry has no skill folder: ${name}`);
       }
     }
   }
@@ -395,7 +400,7 @@ export async function inspectVault(vaultPath, { verifyRegistry = true } = {}) {
   // Hashing skips ignored files and can reuse a digest. Check the other files separately.
   const skillErrors = await inspectSmallSkillFiles(root, inspected.skills, checked);
   const allErrors = new Set([...inspected.errors, ...skillErrors, ...errors]);
-  if (allErrors.size) throw validationError('Vault check', [...allErrors]);
+  if (allErrors.size) throw Object.assign(validationError('Vault check', [...allErrors]), { registryStale });
   return { files: inspected.paths.length, skillNames, skillFiles, registry };
 }
 
