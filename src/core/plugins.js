@@ -644,12 +644,12 @@ async function inventoryPath(vaultPath, agent) {
   return path.join(path.dirname(localPath), `${path.basename(localPath, '.json')}-inventory.json`);
 }
 
-async function readInventory({ vaultPath, agent, commandAvailable, claudeConfigDir, now }) {
+async function readInventory({ vaultPath, agent, commandAvailable, claudeConfigDir, now, allowExpired = false }) {
   if (!await commandAvailable(pluginProvider(agent).command)) return null;
   const stored = await readJson(await inventoryPath(vaultPath, agent), null).catch(() => null);
   const age = now - Date.parse(stored?.inspected_at);
   if (stored?.version !== pluginProvider(agent).cacheVersion || !Array.isArray(stored.installed)
-    || !(age >= 0 && age < INVENTORY_REUSE_MS)) return null;
+    || !(age >= 0 && (allowExpired || age < INVENTORY_REUSE_MS))) return null;
   if (agent === 'claude' && (!isPlainObject(stored.marketplaces)
     || Object.values(stored.marketplaces).some((source) => source !== null && !isMarketplaceSource(source)))) return null;
   if (stored.fingerprint !== await inventoryFingerprint(agent, { claudeConfigDir })) return null;
@@ -675,10 +675,12 @@ async function inspectAndRemember({ vaultPath, agent, claudeConfigDir, now, forS
 
 /**
  * Lists plugins with a limit long enough for Codex to refresh its catalog, for the next sync to use.
- * Call it without the sync lock, after `syncPlugins` returned `timedOut`.
+ * Call it without the sync lock, after `syncPlugins` returned `needsListing`.
  */
 export async function inspectSlowPlugins(options) {
-  await inspectAndRemember({ now: Date.now(), ...options, timeoutMs: SLOW_INSPECTION_TIMEOUT_MS });
+  const { available } = await inspectAndRemember({ now: Date.now(), ...options, timeoutMs: SLOW_INSPECTION_TIMEOUT_MS });
+  // Without a listing to trust, the next sync asks the agent itself and reports what is wrong.
+  if (!available) await rm(await inventoryPath(options.vaultPath, options.agent), { force: true });
 }
 
 /** Uses the listing an idle sync would trust, and runs the agent CLI only when there is none. */
@@ -1039,6 +1041,7 @@ export async function syncPlugins({
   agent = 'codex',
   retryFailed = false,
   reuseInventory = false,
+  allowExpired = false,
   commandAvailable = commandExists,
   runCommand = run,
   claudeConfigDir,
@@ -1071,7 +1074,7 @@ export async function syncPlugins({
   const local = await readLocalPluginState(localPath, agent);
   const sinceTimeout = now - Date.parse(local.timed_out_at);
   const remembered = reuseInventory
-    ? await readInventory({ vaultPath, agent, commandAvailable, claudeConfigDir, now })
+    ? await readInventory({ vaultPath, agent, commandAvailable, claudeConfigDir, now, allowExpired })
     : null;
   const skipInspection = !retryFailed && sinceTimeout >= 0 && sinceTimeout < TIMEOUT_RETRY_MS;
   const inspect = () => (skipInspection
@@ -1151,7 +1154,9 @@ export async function syncPlugins({
     available,
     errors: [...new Set([...inspectionErrors, ...installErrors, ...warnings])],
     failed: nextLocal.failed,
-    timedOut: Boolean(inspection.timedOut) && !skipInspection,
+    needsListing: inspection === remembered?.inspection
+      ? remembered.age >= INVENTORY_REUSE_MS
+      : Boolean(inspection.timedOut) && !skipInspection,
     errorsChanged,
     ...(available && provider.update && profile && {
       updateTargets: claudePluginUpdateTargets(profile, inspection),
