@@ -803,8 +803,8 @@ async function maybeAddDetectedTargets(repoPath, deviceId, yes) {
 
 // Sync pulls before it pushes, which fails until someone publishes a first branch.
 async function hasRemoteBranch(repoPath) {
-  const { stdout: head } = await git(['rev-parse', '--revs-only', 'HEAD'], repoPath);
-  if (head) return true;
+  const { stdout: fetched } = await git(['for-each-ref', '--count=1', 'refs/remotes/origin'], repoPath);
+  if (fetched) return true;
   const { stdout } = await git(['ls-remote', '--heads', 'origin'], repoPath);
   return Boolean(stdout);
 }
@@ -819,12 +819,7 @@ async function commitInitialVault(repoPath) {
   // Let syncVault reconcile remote changes before pushing an established vault.
   if (hasUpstream) return;
   await checkVaultForPush(repoPath);
-  try {
-    await git(['push', '--set-upstream'], repoPath);
-  } catch {
-    await checkVaultForPush(repoPath);
-    await git(['push', '-u', 'origin', 'HEAD:main'], repoPath);
-  }
+  await push(repoPath, { initial: true });
 }
 
 async function status() {
@@ -961,8 +956,8 @@ async function groupsCommand({ flags }) {
   const result = await generateGroups({ vaultPath: config.repoPath, write: true });
   await checkVault(config.repoPath);
   await commitAllIfChanged(config.repoPath, 'docs: update skill groups');
-  await checkVaultForPush(config.repoPath);
-  await push(config.repoPath);
+  const { head } = await checkVaultForPush(config.repoPath);
+  await push(config.repoPath, { commit: head });
   console.log(`Generated skill groups for ${result.skillCount} skills across ${result.packCount} packs.`);
   console.log(`Files: ${result.files.join(', ')}`);
   if (flags['--summary']) {

@@ -487,7 +487,7 @@ export async function checkPendingGitHistory(vaultPath) {
   const revision = upstream ? `${upstream}..${head}` : head;
   const { stdout: countOutput } = await git(['rev-list', '--count', revision], root);
   const commits = Number(countOutput.trim());
-  if (!commits) return { commits: 0 };
+  if (!commits) return { commits: 0, head };
   const inspector = addedLineInspector();
   await git([
     'log',
@@ -506,12 +506,12 @@ export async function checkPendingGitHistory(vaultPath) {
   const errors = inspector.end();
   await checkPendingDocuments(root, head, upstream, revision, errors);
   if (errors.length) throw validationError('Pending Git history check', errors);
-  return { commits };
+  return { commits, head };
 }
 
 export async function checkVaultForPush(vaultPath) {
   forgetContent();
   const vault = await checkVault(vaultPath);
   const history = await checkPendingGitHistory(vaultPath);
-  return { ...vault, pendingCommits: history.commits };
+  return { ...vault, pendingCommits: history.commits, head: history.head };
 }
