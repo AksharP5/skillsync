@@ -710,6 +710,8 @@ Copy-mode updates, removal, and rollback support read-only skill directories, in
 
 Vault and copy hashes use bounded memory for large files. If a large file grows or shrinks while it is being hashed, sync stops. Retry after the file stops changing.
 
+GitHub rejects files over 100 MB, so SkillSync stops before it commits one. A new skill with such a file is skipped and the other skills still sync. If the file is in a skill the vault already has, syncing on that device waits until you shrink the file, move it out or add it to that skill's `.gitignore`. Ignored files and files stored with Git LFS are not limited.
+
 `status`, `list`, `installed`, and `scan` use the current skill folders with a regular `SKILL.md` to tell which skills are in the vault. Renames show up even before the next sync. These commands leave existing registry hashes alone.
 
 `status` and `list` skip attachments. `installed` checks the contents of managed copies and their source folders for changes. `scan` still validates the vault. Run `skillsync check` to check registry hashes or `skillsync sync` to refresh them.

@@ -10,8 +10,8 @@ import {
   legacyReportedStateFromManifest, nextDesiredGeneration, normalizeDesiredState, readDeviceState, writeDeviceState,
 } from './device-assignments.js';
 import {
-  foldedPath, git, gitPrivatePath, hashStoredSkills, hashSyncedDirectory, ignoredGitPaths, ignoredSkillPaths, withVaultContentCache,
-  withVaultReferences,
+  MAX_PUSHED_BYTES, assertPushableFiles, foldedPath, git, gitPrivatePath, hashStoredSkills, hashSyncedDirectory, ignoredGitPaths,
+  ignoredSkillPaths, isGitRepo, withVaultContentCache, withVaultReferences,
 } from './git.js';
 import { forgetContent } from './content-cache.js';
 import {
@@ -142,7 +142,10 @@ export async function setVaultPolicy({ vaultPath, name, enabled }) {
 
 export async function compareSkillToVault({ vaultPath, sourcePath, name, ensure = true }) {
   if (ensure) await ensureVault(vaultPath);
-  await checkSkillFolder(sourcePath);
+  const files = await inspectSkillFolder(sourcePath);
+  if (files.some(([, { size }]) => size > MAX_PUSHED_BYTES) && await isGitRepo(vaultPath)) {
+    await assertPushableFiles(vaultPath, path.resolve(sourcePath));
+  }
   const skillName = assertSafePathSegment(
     name || await readSkillName(sourcePath),
     'Skill name',
