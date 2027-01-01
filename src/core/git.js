@@ -131,6 +131,14 @@ export async function git(args, cwd, { env, ...options } = {}) {
   return run('git', [...settings, ...args], { cwd, ...options, env: gitEnvironment(env) });
 }
 
+// A strict line-ending check would refuse files that Git can store and check out again.
+const stageAll = (repoPath, options) => git(['-c', 'core.safecrlf=false', 'add', '-A'], repoPath, options);
+
+async function signsCommits(repoPath) {
+  const { stdout } = await git(['config', '--type=bool', '--get', 'commit.gpgsign'], repoPath).catch(() => ({ stdout: '' }));
+  return stdout.trim() === 'true';
+}
+
 /** Read a history in one Git process, keeping only the current blob in memory. */
 export async function readGitBlobs(root, entries, inspect, env) {
   let index = 0;
@@ -291,7 +299,7 @@ export async function hashStoredSkills(repoPath, names) {
     await cp(path.join(gitDir, 'index'), env.GIT_INDEX_FILE, { preserveTimestamps: true }).catch((error) => {
       if (error.code !== 'ENOENT') throw error;
     });
-    await git(['-c', 'core.safecrlf=false', 'add', '-A'], repoPath, { env });
+    await stageAll(repoPath, { env });
     const { stdout } = await git(['ls-files', '--stage', '-z', '--', 'skills'], repoPath, { env });
     const wanted = new Set(names);
     const files = [];
@@ -777,11 +785,19 @@ async function replay(repoPath, scratch, { head, remote, base, original, working
   }
   try {
     if (base !== head) {
-      let args = ['--quiet', ...KEEP_NAMES, remote];
+      const rebase = ['--quiet', ...KEEP_NAMES, remote];
+      let args = rebase;
+      let signing = true;
       while (true) {
         const failure = await rebaseGit(args, scratch).then(() => null, (error) => error);
         if (!failure) break;
         if (!await rebaseInProgress(scratch)) throw failure;
+        if (signing && !(await conflictedPaths(scratch)).length && await signsCommits(scratch)) {
+          signing = false;
+          await rebaseGit(['--abort'], scratch);
+          args = ['--no-gpg-sign', ...rebase];
+          continue;
+        }
         await settle(failure);
         args = ['--continue'];
       }
@@ -909,7 +925,7 @@ async function resumeCheckout(repoPath, journal) {
       // Rebuild the private index from the interrupted checkout. Files already at their
       // destination need no work. Git refuses a new edit at a path still to be replaced.
       await git(['read-tree', plan.working], repoPath, { env });
-      await git(['add', '-A'], repoPath, { env });
+      await stageAll(repoPath, { env });
       await discardCutFiles(repoPath, plan, env);
       await publishCheckout(repoPath, plan, env);
     } finally {
@@ -950,7 +966,7 @@ async function incorporateRemote(repoPath, { head, remote, resolvable, resolveCo
     const staged = (await git(['write-tree'], repoPath)).stdout.trim();
     // Copying the index would give it a newer timestamp and could hide same-size edits from Git.
     await git(['read-tree', staged], repoPath, { env });
-    await git(['add', '-A'], repoPath, { env });
+    await stageAll(repoPath, { env });
     const working = (await git(['write-tree'], repoPath, { env })).stdout.trim();
     const original = await revision(repoPath, head + '^{tree}');
     await assertDiskHoldsTree(repoPath, remote);
@@ -1159,11 +1175,16 @@ export async function commitAllIfChanged(repoPath, message, { beforeStage } = {}
       }
       if (beforeStage) await beforeStage();
       await assertNoGitConflicts(repoPath);
-      await git(['add', '-A'], repoPath);
+      await stageAll(repoPath);
       return hasChanges(repoPath);
     });
     if (!staged) return false;
-    await git(['commit', '-m', message], repoPath);
+    const commit = (...options) => git(['commit', ...options, '-m', message], repoPath);
+    await commit().catch(async (error) => {
+      // A background sync often cannot reach the signing key, and must not stop for it.
+      if (!await signsCommits(repoPath)) throw error;
+      await commit('--no-gpg-sign').catch(() => { throw error; });
+    });
     return true;
   });
 }
