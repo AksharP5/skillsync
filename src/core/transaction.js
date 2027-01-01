@@ -445,12 +445,20 @@ async function pruneBackups(root, deviceId, activeBackupId) {
   }
 }
 
+async function transactionRoot(vaultPath) {
+  return await gitPrivatePath(vaultPath, 'transactions') || path.join(vaultPath, '.skillsync-local', 'transactions');
+}
+
 async function withLock(vaultPath, roots, callback) {
   const allowedRoots = normalizeRoots(roots);
-  const root = await gitPrivatePath(vaultPath, 'transactions')
-    || path.join(vaultPath, '.skillsync-local', 'transactions');
+  const root = await transactionRoot(vaultPath);
   return withDirectoryLease(root, { recover: () => recoverInterrupted(root, allowedRoots) },
     () => callback(root, allowedRoots));
+}
+
+export async function recoverFilesystemPlan({ vaultPath, roots }) {
+  const marker = path.join(await transactionRoot(vaultPath), 'in-progress.json');
+  if (await pathInfo(marker)) await withLock(vaultPath, roots, () => {});
 }
 
 export async function applyFilesystemPlan({
