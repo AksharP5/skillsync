@@ -45,7 +45,9 @@ import {
 } from './instructions.js';
 import { withDirectoryLease } from './lease.js';
 import { inspectSlowPlugins, syncPlugins, updatePlugins } from './plugins.js';
-import { REGISTRY_FILE, ensureVault, mergeRegistryConflict, readSweptSkills, registryForSync } from './registry.js';
+import {
+  REGISTRY_FILE, ensureVault, mergeRegistryConflict, readSweptSkills, recordStoredHashesOfNewSkills, registryForSync,
+} from './registry.js';
 import { recordSyncHealth } from './sync-health.js';
 
 function parseRemnantRecovery(value) {
@@ -545,6 +547,7 @@ async function sync({
       // Recheck changes under the same lease as staging, including the latest device report.
       beforeStage: async () => {
         forgetContent();
+        await recordStoredHashesOfNewSkills(vaultPath);
         await checkVault(vaultPath);
       },
     });

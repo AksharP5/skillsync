@@ -9,7 +9,7 @@ import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import { checkVault } from '../src/core/check.js';
 import { git } from '../src/core/git.js';
-import { ensureVault } from '../src/core/registry.js';
+import { addSkillToVault, ensureVault } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
 const windowsText = 'one\r\ntwo\r\n';
@@ -24,23 +24,26 @@ for (const [difference, fileName, content] of [
     const [remote, vaultPath, other] = ['remote.git', 'vault', 'other'].map((name) => path.join(root, name));
     const laptop = { vaultPath, deviceId: 'laptop' };
     const desktop = { vaultPath: other, deviceId: 'desktop' };
+    const registeredHash = async () => (
+      JSON.parse(await readFile(path.join(other, 'registry.json'), 'utf8')).skills.demo.hash
+    );
     await initGitVault(vaultPath, remote);
     await ensureVault(vaultPath);
     await writeFile(path.join(vaultPath, '.gitattributes'), '* text=auto\n');
     await writeFile(path.join(vaultPath, '.gitignore'), '*.log\n');
     await publishGitVault(vaultPath, remote, 'seed');
-    const skill = await makeSkill(path.join(vaultPath, 'skills'), 'demo');
-    await writeFile(path.join(skill, fileName), content);
+    const source = await makeSkill(path.join(root, 'source'), 'demo');
+    await writeFile(path.join(source, fileName), content);
+    const { path: skill } = await addSkillToVault({ vaultPath, sourcePath: source });
     await writeFile(path.join(skill, 'debug.log'), 'only here\n');
     await syncVault(laptop);
     await git(['clone', '--quiet', remote, other]);
+    const registered = await registeredHash();
     await syncVault(desktop);
+    assert.equal(await registeredHash(), registered, 'The second device had to correct a new skill');
     await syncVault(laptop);
 
     const head = () => git(['rev-parse', 'main'], remote).then(({ stdout }) => stdout);
-    const registeredHash = async () => (
-      JSON.parse(await readFile(path.join(other, 'registry.json'), 'utf8')).skills.demo.hash
-    );
     const settled = await head();
     for (const device of [desktop, laptop, desktop]) {
       assert.equal((await syncVault(device)).committed, false);
@@ -55,5 +58,32 @@ for (const [difference, fileName, content] of [
     await syncVault(desktop);
     assert.notEqual(await registeredHash(), before);
     assert.equal((await syncVault(laptop)).committed, false);
+
+    await writeFile(path.join(source, fileName), `${content}replaced\n`);
+    await addSkillToVault({ vaultPath, sourcePath: source, overwrite: true });
+    await syncVault(laptop);
+    assert.equal((await syncVault(desktop)).committed, false, 'The second device had to correct a replaced skill');
   });
 }
+
+test('checking and syncing edits leaves the vault index readable and stores no rejected files', async (t) => {
+  const root = await tempDir(t, 'skillsync-private-index-');
+  const [remote, vaultPath] = ['remote.git', 'vault'].map((name) => path.join(root, name));
+  await initGitVault(vaultPath, remote);
+  await git(['config', 'core.splitIndex', 'true'], vaultPath);
+  await git(['config', 'splitIndex.sharedIndexExpire', 'now'], vaultPath);
+  await ensureVault(vaultPath);
+  const skill = await makeSkill(path.join(vaultPath, 'skills'), 'demo');
+  await publishGitVault(vaultPath, remote, 'seed');
+  for (const text of ['first\n', 'second\n']) {
+    await writeFile(path.join(skill, 'notes.md'), text);
+    await syncVault({ vaultPath, deviceId: 'laptop' });
+    assert.equal((await git(['status', '--porcelain'], vaultPath)).stdout, '');
+  }
+
+  const objects = () => git(['cat-file', '--batch-all-objects', '--batch-check'], vaultPath).then(({ stdout }) => stdout);
+  const before = await objects();
+  await writeFile(path.join(skill, 'notes.md'), 'not published\n');
+  await assert.rejects(checkVault(vaultPath), /Registry hash is stale: demo/);
+  assert.equal(await objects(), before);
+});
