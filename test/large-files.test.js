@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { open, rm, writeFile } from 'node:fs/promises';
+import { mkdir, open, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 import { seedAssignedTarget } from '../test-support/assigned-target.js';
 import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { makeSkill } from '../test-support/skill.js';
 import { tempDir } from '../test-support/temp-dir.js';
-import { git } from '../src/core/git.js';
+import { assertPushableFiles, git } from '../src/core/git.js';
 import { addSkillToVault } from '../src/core/registry.js';
 import { syncVault } from '../src/core/sync.js';
 
@@ -70,4 +70,24 @@ test('large files that Git ignores or stores elsewhere do not stop a skill', asy
   assert.equal((await syncVault(options)).pushed, true);
   assert.match(await files(), /skills\/heavy\/model\.bin/);
   assert.doesNotMatch(await files(), /cache\.bin/);
+});
+
+test('a skill folder replaced by a file or a link still syncs', async (t) => {
+  const { vaultPath, options, files } = await setup(t);
+  const skill = path.join(vaultPath, 'skills', 'alpha');
+  for (const name of ['notes', 'refs']) {
+    await mkdir(path.join(skill, name));
+    await writeFile(path.join(skill, name, 'page.md'), 'page\n');
+  }
+  await syncVault(options);
+  assert.match(await files(), /alpha\/notes\/page\.md/);
+
+  for (const name of ['notes', 'refs']) await rm(path.join(skill, name), { recursive: true });
+  await writeFile(path.join(skill, 'notes'), 'one file now\n');
+  await symlink('refs', path.join(skill, 'refs'));
+  await assertPushableFiles(vaultPath);
+  await rm(path.join(skill, 'refs'));
+
+  assert.equal((await syncVault(options)).pushed, true);
+  assert.match(await files(), /alpha\/notes$/m);
 });

@@ -147,8 +147,17 @@ export async function assertPushableFiles(repoPath, sourcePath) {
   const checkout = sourcePath ? [`--git-dir=${gitDir}`, `--work-tree=${sourcePath}`] : [];
   const env = sourcePath && { GIT_INDEX_FILE: path.join(privateRoot, 'no-index') };
   const { stdout } = await git([...checkout, 'ls-files', '--others', '--modified', '--exclude-standard', '-z'], root, { env });
+  const sizeOf = (file) => {
+    try {
+      return lstatSync(path.join(root, file)).size;
+    } catch (error) {
+      // Git also lists deleted files, and their folder may be a file or a link now.
+      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return 0;
+      throw error;
+    }
+  };
   const sizes = new Map(stdout.split('\0').filter(Boolean)
-    .map((file) => [file, lstatSync(path.join(root, file), { throwIfNoEntry: false })?.size ?? 0])
+    .map((file) => [file, sizeOf(file)])
     .filter(([, size]) => size > MAX_PUSHED_BYTES));
   if (!sizes.size) return;
   const { stdout: attributes } = await git([...checkout, 'check-attr', '-z', 'filter', '--', ...sizes.keys()], root, { env });
