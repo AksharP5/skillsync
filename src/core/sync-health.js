@@ -19,7 +19,7 @@ export async function recordSyncHealth(vaultPath, { error, blockedPaths = [] }) 
     if (!file) return;
     const now = new Date().toISOString();
     if (!error) {
-      await writePrivateJson(file, { version: 1, synced_at: now, blocked_paths: blockedPaths });
+      await writePrivateJson(file, { version: 1, synced_at: now, blocked_paths: blockedPaths }, { flush: false });
       return;
     }
     const previous = await readSyncHealth(vaultPath);
@@ -29,7 +29,7 @@ export async function recordSyncHealth(vaultPath, { error, blockedPaths = [] }) 
       failing_since: previous?.failing_since ?? now,
       error: error.message,
       blocked_paths: previous?.blocked_paths ?? [],
-    });
+    }, { flush: false });
   } catch {
     // The next sync writes it again.
   }

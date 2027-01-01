@@ -368,13 +368,10 @@ exec "$REAL_GIT" "$@"
   const tool = skillFile(vaultPath, 'alpha', 'tool.md');
   assert.equal(await readFile(tool, 'utf8'), 'local tool\n');
   await writeFile(tool, 'saved after interruption\n');
-  await assert.rejects(syncVault({ ...options, pull: false }), /overwritten|not uptodate|interrupted/i);
-  assert.equal(await readFile(tool, 'utf8'), 'saved after interruption\n');
-  await writeFile(tool, 'local tool\n');
   const { conflicts } = await syncVault({ ...options, pull: false });
   assert.equal(await readFile(tool, 'utf8'), 'tool\n');
-  assert.equal(conflicts.length, 1);
-  assert.equal(await readFile(path.join(conflicts[0].savedPath, 'tool.md'), 'utf8'), 'local tool\n');
+  const saved = await Promise.all(conflicts.map(({ savedPath }) => readFile(path.join(savedPath, 'tool.md'), 'utf8')));
+  assert.deepEqual(saved.sort(), ['local tool\n', 'saved after interruption\n']);
   assert.equal((await git(['show', 'main:skills/alpha/tool.md'], remote)).stdout, 'tool\n');
 });
 
@@ -518,7 +515,11 @@ async function interruptPull(vaultPath, stage) {
   await mkdir(bin);
   const actualGit = (await run('sh', ['-c', 'command -v git'])).stdout.trim();
   await writeFile(path.join(bin, 'git'), `#!/bin/sh
-if echo "$*" | grep -q 'read-tree -m -u' && [ "$STAGE" != "during checkout" ]; then
+if echo "$*" | grep -q 'read-tree --reset' && [ "$STAGE" = "before finishing" ]; then
+  echo "interrupted checkout" >&2
+  exit 1
+fi
+if echo "$*" | grep -q 'read-tree -m -u' && [ "$STAGE" != "during checkout" ] && [ "$STAGE" != "before finishing" ]; then
   if [ "$STAGE" = "after writing" ]; then "$REAL_GIT" "$@" || exit $?; fi
   echo "interrupted checkout" >&2
   exit 1
@@ -571,7 +572,7 @@ for (const stage of ['during checkout', 'before writing', 'after writing']) {
   });
 }
 
-test('a retried pull replaces files that a full disk cut short, but not edits', async (t) => {
+test('a retried pull replaces files that a full disk cut short and saves edits', async (t) => {
   const { vaultPath, other, options } = await twoDevices(t);
   await writeFile(path.join(other, '.gitattributes'), 'crlf.md text eol=crlf\n');
   for (const file of ['crlf.md', 'new.md', 'tool.md', 'missing.md']) {
@@ -588,16 +589,43 @@ test('a retried pull replaces files that a full disk cut short, but not edits', 
   await rm(skillFile(vaultPath, 'beta'));
   const edit = skillFile(vaultPath, 'alpha', 'missing.md');
   await writeFile(edit, 'first line, edited here\n');
-  await assert.rejects(syncVault({ ...options, pull: false }), /missing\.md' would be overwritten/);
-  assert.equal(await readFile(edit, 'utf8'), 'first line, edited here\n');
-  await rm(edit);
 
-  assert.equal((await syncVault({ ...options, pull: false })).committed, false);
+  const { committed, conflicts } = await syncVault({ ...options, pull: false });
+  assert.equal(committed, false);
+  assert.deepEqual(conflicts.map(({ unit }) => unit), ['skills/alpha']);
+  assert.equal(await readFile(path.join(conflicts[0].savedPath, 'missing.md'), 'utf8'), 'first line, edited here\n');
   for (const file of ['new.md', 'tool.md', 'missing.md']) {
     assert.equal(await readFile(skillFile(vaultPath, 'alpha', file), 'utf8'), 'first line\nsecond line\n');
   }
   assert.equal(await readFile(skillFile(vaultPath, 'alpha', 'crlf.md'), 'utf8'), 'first line\r\nsecond line\r\n');
   assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# beta from the other device\n');
+});
+
+test('a retried pull saves an edit to a file that another device deleted', async (t) => {
+  const { vaultPath, other, options } = await twoDevices(t);
+  await rm(skillFile(other, 'alpha', 'tool.md'));
+  await syncVault({ vaultPath: other });
+  await assert.rejects(interruptPull(vaultPath, 'before writing'), /interrupted checkout/);
+
+  const tool = skillFile(vaultPath, 'alpha', 'tool.md');
+  await writeFile(tool, 'edited here\n');
+  const { conflicts } = await syncVault({ ...options, pull: false });
+  await assert.rejects(stat(tool), { code: 'ENOENT' });
+  assert.equal(await readFile(path.join(conflicts[0].savedPath, 'tool.md'), 'utf8'), 'edited here\n');
+});
+
+test('an edit made after an interrupted pull wrote its files is kept and shared', async (t) => {
+  const { vaultPath, remote, other, options } = await twoDevices(t);
+  await writeFile(skillFile(other, 'alpha'), '# alpha from the other device\n');
+  await writeFile(skillFile(other, 'beta'), '# beta from the other device\n');
+  await syncVault({ vaultPath: other });
+  await assert.rejects(interruptPull(vaultPath, 'before finishing'), /interrupted checkout/);
+
+  assert.equal(await readFile(skillFile(vaultPath, 'alpha'), 'utf8'), '# alpha from the other device\n');
+  await writeFile(skillFile(vaultPath, 'alpha'), '# alpha from the other device\nedited here\n');
+  assert.deepEqual((await syncVault(options)).conflicts, []);
+  assert.equal((await git(['show', 'main:skills/alpha/SKILL.md'], remote)).stdout, '# alpha from the other device\nedited here\n');
+  assert.equal((await git(['show', 'main:skills/beta/SKILL.md'], remote)).stdout, '# beta from the other device\n');
 });
 
 test('adding a skill after an interrupted pull does not stop later syncs', async (t) => {
