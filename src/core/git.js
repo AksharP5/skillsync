@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { withContentCache } from './content-cache.js';
@@ -106,7 +106,13 @@ export async function commandExists(command) {
 
 // Git hooks inherit their repository's checkout, object store, and history selectors.
 function gitEnvironment(env) {
+  const settings = Number(process.env.GIT_CONFIG_COUNT) || 0;
   return {
+    // Git leaves new objects and the index for the system to save later. A power cut before that empties them,
+    // and then no sync can read the vault.
+    GIT_CONFIG_COUNT: String(settings + 1),
+    [`GIT_CONFIG_KEY_${settings}`]: 'core.fsync',
+    [`GIT_CONFIG_VALUE_${settings}`]: 'added',
     GIT_DIR: undefined,
     GIT_COMMON_DIR: undefined,
     GIT_WORK_TREE: undefined,
@@ -137,9 +143,19 @@ const stageAll = (repoPath, options) => git(['-c', 'core.safecrlf=false', 'add',
 // GitHub rejects every push that contains a larger file, even one that a later commit deletes.
 export const MAX_PUSHED_BYTES = 100 * 1024 * 1024;
 
+// Git also lists deleted files, and their folder may be a file or a link now.
+function statOf(file) {
+  try {
+    return lstatSync(file);
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return null;
+    throw error;
+  }
+}
+
 /**
  * Refuses new or changed files that GitHub would, except the ones Git ignores or stores through a filter such as LFS.
- * `sourcePath` looks at a folder outside the vault as if it were the vault's checkout.
+ * `sourcePath` looks at a folder outside the vault as if it were the vault's checkout. Returns the new and changed files.
  */
 export async function assertPushableFiles(repoPath, sourcePath) {
   const root = sourcePath ?? repoPath;
@@ -147,25 +163,17 @@ export async function assertPushableFiles(repoPath, sourcePath) {
   const checkout = sourcePath ? [`--git-dir=${gitDir}`, `--work-tree=${sourcePath}`] : [];
   const env = sourcePath && { GIT_INDEX_FILE: path.join(privateRoot, 'no-index') };
   const { stdout } = await git([...checkout, 'ls-files', '--others', '--modified', '--exclude-standard', '-z'], root, { env });
-  const sizeOf = (file) => {
-    try {
-      return lstatSync(path.join(root, file)).size;
-    } catch (error) {
-      // Git also lists deleted files, and their folder may be a file or a link now.
-      if (['ENOENT', 'ENOTDIR', 'ELOOP'].includes(error.code)) return 0;
-      throw error;
-    }
-  };
-  const sizes = new Map(stdout.split('\0').filter(Boolean)
-    .map((file) => [file, sizeOf(file)])
+  const files = stdout.split('\0').filter(Boolean);
+  const sizes = new Map(files
+    .map((file) => [file, statOf(path.join(root, file))?.size ?? 0])
     .filter(([, size]) => size > MAX_PUSHED_BYTES));
-  if (!sizes.size) return;
+  if (!sizes.size) return files;
   const { stdout: attributes } = await git([...checkout, 'check-attr', '-z', 'filter', '--', ...sizes.keys()], root, { env });
   const filtered = new Set([...attributes.matchAll(/([^\0]+)\0filter\0([^\0]+)\0/g)]
     .filter(([, , filter]) => filter !== 'unspecified' && filter !== 'unset').map(([, file]) => file));
   const refused = [...sizes].filter(([file]) => !filtered.has(file))
     .map(([file, size]) => `- ${file} (${(size / 1024 / 1024).toFixed(1)} MB)`);
-  if (!refused.length) return;
+  if (!refused.length) return files;
   throw Object.assign(
     new Error(`GitHub does not accept files over 100 MB. Shrink them, move them out of the skill folder or list them in its .gitignore file:\n${refused.join('\n')}`),
     { code: 'SKILLSYNC_CHECK_FAILED' },
@@ -381,7 +389,11 @@ export async function inventoryRevisionPath(vaultPath) {
 }
 
 export async function readInventoryRevision(vaultPath) {
-  const revision = await readJson(await inventoryRevisionPath(vaultPath), null);
+  const revision = await readJson(await inventoryRevisionPath(vaultPath), null).catch((error) => {
+    // A power cut during an update can leave this note empty.
+    if (error instanceof SyntaxError) return { updating: true };
+    throw error;
+  });
   if (revision?.updating === true) {
     throw new Error('Inventory update is incomplete; retry sync with pull enabled after repairing the failed write');
   }
@@ -393,12 +405,12 @@ export async function readInventoryRevision(vaultPath) {
 
 // Callers own references. Persist this barrier before nontransactional report updates.
 export async function beginInventoryUpdate(vaultPath) {
-  await writePrivateJson(await inventoryRevisionPath(vaultPath), { updating: true });
+  await writePrivateJson(await inventoryRevisionPath(vaultPath), { updating: true }, { flush: false });
 }
 
 // Callers own references. Even byte-identical reports represent a new observation.
 export async function recordInventoryPublication(vaultPath) {
-  await writePrivateJson(await inventoryRevisionPath(vaultPath), randomUUID());
+  await writePrivateJson(await inventoryRevisionPath(vaultPath), randomUUID(), { flush: false });
 }
 
 // Matrix saves hold this gate before references. Git hooks run outside references.
@@ -671,6 +683,18 @@ function clashingPaths(files) {
   return null;
 }
 
+// The system writes files to disk up to half a minute late. If Git records them first, a power cut in between
+// leaves empty files that look like local edits, and the next sync sends them to every device.
+async function flushFiles(repoPath, files) {
+  const pending = files.map((file) => path.join(repoPath, file)).filter((file) => statOf(file)?.isFile());
+  await Promise.all(Array.from({ length: 16 }, async () => {
+    while (pending.length) {
+      const handle = await open(pending.pop());
+      await handle.sync().finally(() => handle.close());
+    }
+  }));
+}
+
 async function listedPaths(repoPath, ...args) {
   return (await git([...args, '-z'], repoPath)).stdout.split('\0').filter(Boolean);
 }
@@ -910,6 +934,7 @@ async function publishCheckout(repoPath, plan, env, { units = new Set(), beforeW
     undeleted = await saveConflicts(repoPath, units);
     await beforeWrite?.();
     await git(['read-tree', '-m', '-u', working, tree], repoPath, { env });
+    await flushFiles(repoPath, await listedPaths(repoPath, 'diff-tree', '-r', '--no-renames', '--name-only', working, tree));
     if (current !== nextIndex) await git(['read-tree', '--reset', nextIndex], repoPath);
   });
   return undeleted;
@@ -1213,7 +1238,7 @@ export async function commitAllIfChanged(repoPath, message, { beforeStage } = {}
       }
       if (beforeStage) await beforeStage();
       await assertNoGitConflicts(repoPath);
-      await assertPushableFiles(repoPath);
+      await flushFiles(repoPath, await assertPushableFiles(repoPath));
       await stageAll(repoPath);
       return hasChanges(repoPath);
     });
