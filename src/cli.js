@@ -819,7 +819,7 @@ async function commitInitialVault(repoPath) {
   // Let syncVault reconcile remote changes before pushing an established vault.
   if (hasUpstream) return;
   await checkVaultForPush(repoPath);
-  await push(repoPath);
+  await push(repoPath, { initial: true });
 }
 
 async function status() {

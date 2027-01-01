@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { lstat, mkdir, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+import { initGitVault, publishGitVault } from '../test-support/git-vault.js';
 import { tempDir } from '../test-support/temp-dir.js';
 import {
   addTarget,
@@ -609,6 +610,33 @@ test('a failed resolution leaves the live checkout and a concurrent Git lock unt
     assert.equal(await readFile(path.join(local, skillPath), 'utf8'), '# Demo\nLocal\n');
     assert.equal(await readFile(path.join(local, 'notes.txt'), 'utf8'), 'uncommitted notes\n');
   }
+});
+
+test('sync publishes a branch only to the vault repository branch it follows', async (t) => {
+  const root = await tempDir(t);
+  const [vaultPath, remote, unrelated] = ['vault', 'remote.git', 'unrelated.git'].map((name) => path.join(root, name));
+  await initGitVault(vaultPath, remote);
+  await ensureVault(vaultPath);
+  await publishGitVault(vaultPath, remote, 'seed');
+  await git(['clone', '--quiet', '--bare', remote, unrelated]);
+  await git(['remote', 'add', 'unrelated', unrelated], vaultPath);
+  await git(['fetch', '--quiet', 'unrelated'], vaultPath);
+  const published = () => Promise.all([remote, unrelated].map((repo) => git(['for-each-ref'], repo).then(({ stdout }) => stdout)));
+  const before = await published();
+
+  for (const track of [['--no-track', 'experiment', 'main'], ['--track', 'local', 'main'], ['--track', 'other', 'unrelated/main']]) {
+    await git(['switch', '--quiet', 'main'], vaultPath);
+    await git(['branch', '--quiet', ...track], vaultPath);
+    await git(['switch', '--quiet', track[1]], vaultPath);
+    await writeFile(path.join(vaultPath, 'notes.txt'), `${track[1]}\n`);
+    await assert.rejects(syncVault({ vaultPath, pull: false }), /does not follow a branch|Cannot check for unpushed commits/);
+    assert.deepEqual(await published(), before);
+  }
+
+  await git(['switch', '--quiet', '-c', 'renamed', '--track', 'origin/main'], vaultPath);
+  await writeFile(path.join(vaultPath, 'notes.txt'), 'published\n');
+  await syncVault({ vaultPath });
+  assert.equal((await git(['show', 'main:notes.txt'], remote)).stdout, 'published\n');
 });
 
 test('sync checks every pending commit on linear and merged histories before pushing', async (t) => {

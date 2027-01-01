@@ -1017,17 +1017,26 @@ export async function restoreUpstreamPaths(repoPath, paths, workTree) {
 }
 
 /**
- * Pushes to the branch this checkout pulls from, or to origin's main branch before it has one. A plain
- * `git push` follows settings such as remote.pushDefault, which can send private skills to another repository.
+ * Pushes the current branch to the branch it pulls from. A plain `git push` follows settings such as
+ * remote.pushDefault, which can send private skills to another repository. `initial` publishes a new vault's main branch.
  */
-export async function push(repoPath) {
+export async function push(repoPath, { initial = false } = {}) {
   if (!await isGitRepo(repoPath)) return;
-  const { stdout: branch } = await git(['symbolic-ref', 'HEAD'], repoPath);
+  const branch = (await git(['symbolic-ref', 'HEAD'], repoPath)).stdout.trim();
   const { stdout: upstream } = await git([
-    'for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', branch.trim(),
+    'for-each-ref', '--format=%(upstream:remotename) %(upstream:remoteref)', branch,
   ], repoPath);
   const [remote, ref] = upstream.trim().split(' ');
-  await networkGit(['push', ...(remote ? [remote, `HEAD:${ref}`] : ['--set-upstream', 'origin', 'HEAD:refs/heads/main'])], repoPath);
+  if (!remote && initial) {
+    await networkGit(['push', '--set-upstream', 'origin', `${branch}:refs/heads/main`], repoPath);
+    return;
+  }
+  // `connect` verified origin. A branch can also follow another repository, or a branch on this device.
+  const remotes = remote === 'origin' ? [] : (await git(['remote'], repoPath)).stdout.split('\n');
+  if (!remote || remote === '.' || remotes.includes('origin')) {
+    throw new Error(`Branch ${branch.replace('refs/heads/', '')} in ${repoPath} does not follow a branch of the vault's origin repository, so SkillSync did not push it. Switch to the vault's branch, or choose one with git branch --set-upstream-to, then sync again.`);
+  }
+  await networkGit(['push', remote, `${branch}:${ref}`], repoPath);
 }
 
 export function isPushRejectedBecauseRemoteHasWork(error) {
