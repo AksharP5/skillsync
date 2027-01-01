@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.19.22](https://github.com/AksharP5/skillsync/compare/v0.19.21...v0.19.22) (2027-01-01)
+
+
+### Bug Fixes
+
+* keep the vault's Git index readable and rejected files out of it ([#539](https://github.com/AksharP5/skillsync/issues/539)) ([24998d1](https://github.com/AksharP5/skillsync/commit/24998d1c2ca7e6b9596c54103c5e767242d26416))
+* push only to the vault repository and retry a failed first push ([#537](https://github.com/AksharP5/skillsync/issues/537)) ([64dad1f](https://github.com/AksharP5/skillsync/commit/64dad1f6168fe971d55e38d51296da377b81ba33))
+* recover when a full disk or crash cuts a synced file short ([#536](https://github.com/AksharP5/skillsync/issues/536)) ([73fc667](https://github.com/AksharP5/skillsync/commit/73fc667d7ac832cbd9329ee235b45bb5b3f0ff7f))
+* stop endless syncs and lost files when names differ only by capitals or accents ([#540](https://github.com/AksharP5/skillsync/issues/540)) ([b40a930](https://github.com/AksharP5/skillsync/commit/b40a930c26f2ce7f3c8c7d460bfebcf199a39351))
+
 ## [0.19.21](https://github.com/AksharP5/skillsync/compare/v0.19.20...v0.19.21) (2027-01-01)
 
 
