@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { lstatSync } from 'node:fs';
-import { chmod, cp, mkdir, mkdtemp, readdir, readlink, realpath, rm } from 'node:fs/promises';
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, readlink, realpath, rm } from 'node:fs/promises';
 import path from 'node:path';
 
 import { withContentCache } from './content-cache.js';
@@ -796,6 +796,40 @@ async function publishCheckout(repoPath, plan, env, { units = new Set(), beforeW
   return undeleted;
 }
 
+async function treeChanges(repoPath, args, env) {
+  const { stdout } = await git([...args, '--raw', '--no-renames', '--no-abbrev', '-z'], repoPath, { env });
+  const entries = stdout.split('\0');
+  const changes = new Map();
+  for (let i = 0; i + 1 < entries.length; i += 2) {
+    const [oldMode, mode, oldBlob, blob] = entries[i].slice(1).split(' ');
+    changes.set(entries[i + 1], { oldMode, mode, oldBlob, blob });
+  }
+  return changes;
+}
+
+// Git removes a file before it writes the new version, so a crash or a full disk can leave the file missing
+// or cut short. Such a piece holds nothing the incoming version lacks, and Git would take it for a local edit.
+async function discardCutFiles(repoPath, { working, tree }, env) {
+  const incoming = await treeChanges(repoPath, ['diff-tree', '-r', working, tree]);
+  const restored = [];
+  for (const [file, { oldMode, oldBlob, blob }] of await treeChanges(repoPath, ['diff-index', '--cached', working], env)) {
+    const next = incoming.get(file);
+    if (!next || next.blob === blob || !/^(?:100|120)/.test(next.mode)) continue;
+    const location = path.join(repoPath, file);
+    const info = await pathInfo(location);
+    if (info) {
+      if (!info.isFile()) continue;
+      const chunks = [];
+      await git(['cat-file', '--filters', `--path=${file}`, next.blob], repoPath, { onStdout: (chunk) => chunks.push(chunk) });
+      const content = await readFile(location);
+      if (!Buffer.concat(chunks).subarray(0, content.length).equals(content)) continue;
+      await rm(location);
+    }
+    restored.push(`${oldMode === '000000' ? 0 : oldMode} ${oldBlob}\t${file}\0`);
+  }
+  if (restored.length) await git(['update-index', '-z', '--index-info'], repoPath, { env, input: restored.join('') });
+}
+
 async function resumeCheckout(repoPath, journal) {
   const plan = await readJson(journal, null);
   if (!plan) return;
@@ -811,6 +845,7 @@ async function resumeCheckout(repoPath, journal) {
       // destination need no work. Git refuses a new edit at a path still to be replaced.
       await git(['read-tree', plan.working], repoPath, { env });
       await git(['add', '-A'], repoPath, { env });
+      await discardCutFiles(repoPath, plan, env);
       await publishCheckout(repoPath, plan, env);
     } finally {
       await rm(folder, { recursive: true, force: true });

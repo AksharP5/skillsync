@@ -552,6 +552,35 @@ for (const stage of ['during checkout', 'before writing', 'after writing']) {
   });
 }
 
+test('a retried pull replaces files that a full disk cut short, but not edits', async (t) => {
+  const { vaultPath, other, options } = await twoDevices(t);
+  await writeFile(path.join(other, '.gitattributes'), 'crlf.md text eol=crlf\n');
+  for (const file of ['crlf.md', 'new.md', 'tool.md', 'missing.md']) {
+    await writeFile(skillFile(other, 'alpha', file), 'first line\nsecond line\n');
+  }
+  await writeFile(skillFile(other, 'beta'), '# beta from the other device\n');
+  await syncVault({ vaultPath: other });
+  await assert.rejects(interruptPull(vaultPath, 'before writing'), /interrupted checkout/);
+
+  await writeFile(path.join(vaultPath, '.gitattributes'), 'crlf.md text eol=crlf\n');
+  await writeFile(skillFile(vaultPath, 'alpha', 'crlf.md'), 'first line\r\nsec');
+  await writeFile(skillFile(vaultPath, 'alpha', 'new.md'), 'first line\nsec');
+  await writeFile(skillFile(vaultPath, 'alpha', 'tool.md'), '');
+  await rm(skillFile(vaultPath, 'beta'));
+  const edit = skillFile(vaultPath, 'alpha', 'missing.md');
+  await writeFile(edit, 'first line, edited here\n');
+  await assert.rejects(syncVault({ ...options, pull: false }), /missing\.md' would be overwritten/);
+  assert.equal(await readFile(edit, 'utf8'), 'first line, edited here\n');
+  await rm(edit);
+
+  assert.equal((await syncVault({ ...options, pull: false })).committed, false);
+  for (const file of ['new.md', 'tool.md', 'missing.md']) {
+    assert.equal(await readFile(skillFile(vaultPath, 'alpha', file), 'utf8'), 'first line\nsecond line\n');
+  }
+  assert.equal(await readFile(skillFile(vaultPath, 'alpha', 'crlf.md'), 'utf8'), 'first line\r\nsecond line\r\n');
+  assert.equal(await readFile(skillFile(vaultPath, 'beta'), 'utf8'), '# beta from the other device\n');
+});
+
 test('adding a skill after an interrupted pull does not stop later syncs', async (t) => {
   const { vaultPath, remote, other, options } = await twoDevices(t);
   await mkdir(path.join(other, 'skills', 'theirs'));
